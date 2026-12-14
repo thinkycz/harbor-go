@@ -32,6 +32,26 @@ The GitHub workflow runs general checks on pushes and pull requests. The larger 
 - **M7**. The clean export passed Go tests and vet, TypeScript, Vite Plus, 41 operations tests, four service tests and an ad hoc Mac build. The prior 18-migration SQLite schema upgraded and reopened with its server record and key intact. Individual scripts were run locally. A hosted CI run remains unverified.
 - **M8**. Both editions can be copied out of a read-only disk image and launched in lab mode. Ad hoc signatures and SHA-256 checksums provide local build evidence only.
 
+## Disposable guest results
+
+| System | ARM64 on Lima | AMD64 under QEMU | PHP | Managed Node |
+| --- | --- | --- | --- | --- |
+| Ubuntu 22.04 | Passed | Passed | 8.1 | 22 |
+| Ubuntu 24.04 | Passed | Passed | 8.3 | 22 |
+| Debian 12 | Passed | Passed | 8.2 | 22 |
+| Debian 13 | Passed | Passed | 8.4 | 24 |
+
+Each row covers base provisioning, PHP-FPM, MySQL or MariaDB, Redis, Node, separate Mailpit and Meilisearch instances, rejection of cross-site credentials, a nested SSH remote, redeployment, a failed build, rollback, retirement and refusal of fresh setup on an occupied machine. The full two-site Laravel 12 and Scout exercise used Ubuntu 24.04 ARM64. Other guests used a small PHP fixture. These checks ran in stages during development. The Debian 13 AMD64 test booted the kernel and initrd from the verified image directly after the emulated bootloader stalled. It does not establish physical bootloader behavior.
+
+## Local build evidence
+
+The tested app source is `78d0c12d95d38c1774e61e5d8139c478532dcafb`. Later changes concern the emulator and this record. The disk images were mounted read-only and the apps copied to a temporary Applications directory. Each was launched twice in lab mode and verified again with codesign. No production profile was opened. The following SHA-256 values identify the locally tested disk images. A rebuild may have different checksums.
+
+| Image | SHA-256 |
+| --- | --- |
+| Harbor-Dev.dmg | `0609ef1734366476d12590ca4f453b9cb1a3480ad87931405c865a25327ec5b4` |
+| Harbor.dmg | `fe15cc50344d7e073ca061d6d512feb4f9b07a8a45b04425db42df601b7106b5` |
+
 ## Gates before distribution
 
 1. Run the full suite on the exact release revision. Resolve any remaining architecture, upgrade and recovery gaps. Keep the original application available during any deployment or recovery exercise.
