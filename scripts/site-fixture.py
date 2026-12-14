@@ -173,11 +173,41 @@ if laravel:
         + """'require "vendor/autoload.php"; $app=require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); if(!app()->environment("development") || config("app.debug")) exit(1); Illuminate\\Support\\Facades\\Mail::raw("Testing",fn($m)=>$m->to("test@example.invalid")->subject("Smoke"));'""",
     )
     print("Laravel deployment and email delivery OK")
+    import time
+
+    run("mysql", owner, "-e", "INSERT INTO users(name,email,password) VALUES ('Fixture', 'test@example.invalid', 'disabled')")
+    helpers = {}
+    exec(addons, helpers)
+    def service(name, action):
+        return helpers["service_action"](dict(name=name, action=action, token=token, owner=owner, domain=domain,
+                                            model=r"App\Models\User", current=cfg["current"]))
+
+    assert service("mailpit", "status")["count"] == 1
+    service("meilisearch", "reindex")
+    meta = Path("/var/lib/harbor/projects", token)
+    info = json.loads((meta / "meilisearch.json").read_text())
+    info["app"] = (meta / "application.key").read_text()
+    def verify_index():
+        for _ in range(40):
+            if service("meilisearch", "status")["count"]:
+                found = helpers["api"](info, "/indexes/users/search", "POST", {"q":"Fixture"}, app=True)
+                if found["hits"]:
+                    assert found["hits"][0]["name"] == "Fixture"
+                    return
+            time.sleep(0.25)
+        raise AssertionError("Search index did not receive the fixture")
+    verify_index()
+    print("Laravel Scout import and authenticated search OK")
     cfg["migrate"] = ""
 commit("second")
 deploy()
 deploy(fail=True)
 deploy(first)
+if laravel:
+    verify_index()
+    assert service("mailpit","status")["count"] == 1
+    assert service("mailpit","clear")["count"] == 0
+    print("Search and captured email survived rollback")
 print("Nested SSH Git, PHP, MySQL, managed services, redeploy, failed build and rollback OK")
 delete = delete.replace(
     "except Exception:\n    pass\nprint(json.dumps(reply))",

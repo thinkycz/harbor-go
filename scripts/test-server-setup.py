@@ -14,13 +14,18 @@ if (
 ):
     raise SystemExit("Use a private /tmp/harbor-check.*/vms directory")
 vm = os.environ.get("TEST_VM", "harbor-test")
-if vm not in ("harbor-test", "harbor-debian", "harbor-bootstrap"):
+if not __debug__ or vm not in ("harbor-test", "harbor-debian", "harbor-bootstrap"):
     raise SystemExit("Expected a disposable fixture")
 
 
 def guest(program):
+    transport = ["limactl", "shell", vm, "--"]
+    if os.environ.get("HARBOR_TEST_NESTED")=="1":
+        if os.uname().nodename not in ("lima-harbor-lab-primary","lima-harbor-lab-secondary") or vm!="harbor-test":
+            raise SystemExit("Expected nested Linux fixture")
+        transport=["ssh","-F",str(home/vm/"ssh.config"),"lima-harbor-test"]
     return subprocess.run(
-        ["limactl", "shell", vm, "--", "sudo", "-n", "python3", "-IB", "-"],
+        [*transport, "sudo", "-n", "python3", "-IB", "-"],
         input=program,
         text=True,
         stdout=subprocess.PIPE,
@@ -82,6 +87,20 @@ for name in ("mailpit","meilisearch"):
         if name=="mailpit":
             assert service_action(dict(name=name,owner=owner,token=token,domain=spec["domain"],action="clear"))["count"]==0
         print(name,owner,status["state"])
+    one,two=[Path("/var/lib/harbor/projects")/(str(i)*32) for i in (1,2)]
+    a,b=[json.loads((folder/(name+".json")).read_text()) for folder in (one,two)]
+    assert {a["port"],a["smtp"]}.isdisjoint({b["port"],b["smtp"]})
+    assert a["key"]!=b["key"] and a["smtpKey"]!=b["smtpKey"]
+    try:
+        if name=="mailpit":
+            api(dict(a,key=b["key"]),"/api/v1/messages")
+        else:
+            api(dict(a,app=(two/"application.key").read_text()),"/indexes",app=True)
+    except urllib.error.HTTPError as error:
+        assert error.code in (401,403)
+    else:
+        raise AssertionError("Accepted credentials from a different site")
+    print(name,"rejects credentials from a different website")
 """
         )
     )
@@ -106,7 +125,7 @@ def website():
     delete = source("actions/remote/nginx.py", "actions/remote/delete.py")
     print(
         guest(
-            "setup,runner,delete=" + repr((setup, runner, delete)) + "\n" + source("scripts/site-fixture.py")
+            "setup,runner,delete,addons=" + repr((setup, runner, delete, source("actions/remote/addons.py"))) + "\n" + source("scripts/site-fixture.py")
         )
     )
 
