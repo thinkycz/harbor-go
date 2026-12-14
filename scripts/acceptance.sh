@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 start_guest() {
     limactl start -y --name "$1" --mount-none --containerd=none --cpus=2 --memory="$3" --disk=14 \
-        --set='.portForwards = [{"guestPortRange":[1,65535],"ignore":true}]' "template:$2"
+        --set='.ssh.overVsock = false | .portForwards = [{"guestPortRange":[1,65535],"ignore":true}]' "template:$2"
     [[ $(limactl shell "$1" -- hostname) == "lima-$1" ]]
 }
 check_release() {

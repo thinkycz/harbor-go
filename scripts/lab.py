@@ -16,7 +16,7 @@ for role in ('primary','secondary','recovery'):
     instance = home / alias
     if not instance.exists():
         subprocess.run(['limactl','start','-y','--name',alias,'--mount-none','--containerd=none',
-                        '--cpus=2','--memory=2','--disk=14','--set=.portForwards = [{"guestPortRange":[1,65535],"ignore":true}]',
+                        '--cpus=2','--memory=2','--disk=14','--set=.ssh.overVsock = false | .portForwards = [{"guestPortRange":[1,65535],"ignore":true}]',
                         'template:ubuntu'],check=True)
     config = (instance/'ssh.config').read_text()
     def field(name):

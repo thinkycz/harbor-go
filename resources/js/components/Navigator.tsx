@@ -114,6 +114,12 @@ export default function Navigator({ server, sections }: { server?: number; secti
             </button>
             <dialog
                 ref={dialog}
+                onKeyDown={(event) => {
+                    if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        event.currentTarget.close();
+                    }
+                }}
                 aria-label="Search workspace"
                 className="m-auto w-[min(94vw,540px)] rounded-xl bg-panel p-3 text-slate-900 shadow-xl backdrop:bg-black/40"
             >
@@ -166,8 +172,22 @@ export default function Navigator({ server, sections }: { server?: number; secti
                         </div>
                     ))}
                 </div>
-                <div className="p-2 text-xs text-slate-500">
-                    {notice || (!matches.length ? 'No matches' : '↑ ↓ Navigate　↵ Open　Esc Close')}
+                <span className="sr-only" role="status" aria-atomic="true">
+                    {notice ||
+                        (matches[cursor]
+                            ? matches[cursor].label + ', ' + (cursor + 1) + ' of ' + matches.length
+                            : 'No matches')}
+                </span>
+                <div className="flex items-center justify-between gap-2 p-2 text-xs text-slate-500">
+                    <span>{notice || (!matches.length ? 'No matches' : '↑ ↓ Navigate　↵ Open')}</span>
+                    <button
+                        type="button"
+                        className="palette-item"
+                        aria-label="Close search"
+                        onClick={() => dialog.current?.close()}
+                    >
+                        Close　Esc
+                    </button>
                 </div>
             </dialog>
         </div>

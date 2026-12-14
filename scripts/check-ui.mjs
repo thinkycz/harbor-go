@@ -61,7 +61,13 @@ try {
     await page.locator('h1').first().waitFor();
     await page.keyboard.press('Meta+k');
     await page.locator('dialog[open]').waitFor();
+    const search = page.getByRole('searchbox', { name: 'Search destinations' });
+    await search.fill('activ');
+    await page.getByRole('dialog').getByRole('status').filter({ hasText: 'Activity, 1 of 1' }).waitFor();
     await page.keyboard.press('Escape');
+    await page.locator('dialog[open]').waitFor({ state: 'hidden' });
+    await page.keyboard.press('Meta+k');
+    await page.getByRole('button', { name: 'Close search' }).click();
     await page.locator('dialog[open]').waitFor({ state: 'hidden' });
     db = new DatabaseSync(profile + '/harbor.sqlite');
     db.exec(`INSERT INTO servers VALUES(1,'Test lab','fixture.invalid',22,'fixture','development','','Ubuntu','fixture',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
