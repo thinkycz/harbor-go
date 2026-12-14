@@ -37,10 +37,16 @@ if [[ $identity != - && ! $identity =~ ^[[:xdigit:]]{40}$ ]]; then
     echo 'Choose the certificate fingerprint of a valid signing identity.' >&2
     exit 1
 fi
-codesign --force --sign "$identity" "$app/Contents/Resources/$service"
-codesign --force --sign "$identity" "$app"
+sign=(--force --sign "$identity")
+if [[ $identity != - ]]; then sign+=(--options runtime --timestamp); fi
+codesign "${sign[@]}" "$app/Contents/Resources/$service"
+codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
 if [[ ${1:-} == --dmg ]]; then
-    hdiutil create -ov -format UDZO -volname "$name" -srcfolder "$app" "dist/${name// /-}.dmg"
+    mkdir "$icons/installer"
+    ditto "$app" "$icons/installer/$name.app"
+    ln -s /Applications "$icons/installer/Applications"
+    hdiutil create -ov -format UDZO -volname "$name" -srcfolder "$icons/installer" "dist/${name// /-}.dmg"
+    if [[ $identity != - ]]; then codesign --force --timestamp --sign "$identity" "dist/${name// /-}.dmg"; fi
     hdiutil verify "dist/${name// /-}.dmg"
 fi
