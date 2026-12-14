@@ -1,0 +1,347 @@
+import base64, fcntl, hashlib, json, os, re, shutil, subprocess
+from pathlib import Path
+
+os.environ.clear()
+os.environ.update(
+    PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C", DEBIAN_FRONTEND="noninteractive", HOME="/root"
+)
+base = "python3 sudo git curl unzip rsync nginx certbot python3-certbot-nginx cron logrotate unattended-upgrades ufw ca-certificates iproute2 xz-utils".split()
+packages = {
+    "mysql": ["default-mysql-server"],
+    "postgresql": ["postgresql"],
+    "redis": ["redis-server"],
+    "go": ["golang-go"],
+    "node": ["nodejs", "npm"],
+    "composer": ["composer"],
+}
+nodes = {
+    "22": (
+        "22.24.0",
+        "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152",
+        "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+    ),
+    "24": (
+        "24.24.0",
+        "1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31",
+        "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+    ),
+}
+
+managers = {
+    "pnpm": (
+        "pnpm/-/pnpm-10.34.10.tgz",
+        "0/VP2B0ZRYbSINWus5ieYnqjzQrYomFiuuKkpuCkF41emQVtjTP2MDSwYz2pQsf1n4Q7q6Nxapg3qCbJqqAeSg==",
+        "pnpm.cjs",
+    ),
+    "yarn": (
+        "yarn/-/yarn-1.22.22.tgz",
+        "prL3kGtyG7o9Z9Sv8IPfBNrWTDmXB4Qbes8A9rEzt6wkJV8mUvoirjU0Mp3GGAU06Y0XQyA3/2/RQFVuK7MTfg==",
+        "yarn.js",
+    ),
+    "yarn-modern": (
+        "@yarnpkg/cli-dist/-/cli-dist-4.19.0.tgz",
+        "jjv4NIPlz974CUxGIdQDuK7mRb1f26BFIdkCkuFcM/64LT9tTRVj7/UqEv9bcB8DKFvtUw680CVo71bEBsHjuA==",
+        "yarn.js",
+    ),
+}
+
+
+def install_manager(name):
+    import tempfile
+
+    asset, checksum, entry = managers[name]
+    dest = Path("/opt/harbor") / name
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    if dest.exists():
+        if dest.is_symlink() or (dest / ".digest").read_text() != checksum:
+            raise ValueError()
+        return
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        archive = Path(tmp) / "manager.tgz"
+        run("curl", "-fsS", "--max-time", "180", "-o", str(archive), "https://registry.npmjs.org/" + asset)
+        if hashlib.sha512(archive.read_bytes()).digest() != base64.b64decode(checksum):
+            raise ValueError()
+        staged = Path(tmp) / "manager"
+        staged.mkdir(mode=0o755)
+        run("tar", "--no-same-owner", "-xzf", str(archive), "--strip-components=1", "-C", str(staged))
+        (staged / "bin" / entry).chmod(0o755)
+        (staged / "bin" / name.split("-")[0]).unlink(missing_ok=True)
+        (staged / "bin" / name.split("-")[0]).symlink_to(entry)
+        (staged / ".digest").write_text(checksum)
+        staged.rename(dest)
+
+
+def run(*cmd):
+    return subprocess.run(
+        cmd, check=True, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900
+    ).stdout.strip()
+
+
+def fresh():
+    if not Path("/run/systemd/system").is_dir():
+        raise ValueError()
+    for pattern in (
+        "var/www/*",
+        "srv/*",
+        "home/*/public_html",
+        "home/*/apps",
+        "etc/nginx/sites-enabled/*",
+        "etc/nginx/conf.d/*.conf",
+        "var/lib/harbor/projects/*",
+        "var/lib/mysql",
+        "var/lib/postgresql",
+        "var/lib/docker",
+        "var/lib/containers",
+        "etc/apache2",
+        "etc/kubernetes",
+        "etc/harbor/continuity.json",
+    ):
+        for path in Path("/").glob(pattern):
+            if path.as_posix() not in ("/var/www/html", "/etc/nginx/sites-enabled/default"):
+                raise ValueError()
+    for path in Path("/var/www/html").glob("*"):
+        if path.name != "index.nginx-debian.html":
+            raise ValueError()
+    if re.search(
+        r"(?:docker|podman|containerd|mysql|postgresql|harbor-web-|apache2|caddy)",
+        run("systemctl", "list-units", "--type=service", "--state=running", "--no-legend"),
+    ):
+        raise ValueError()
+    if Path("/etc/nginx/nginx.conf").exists():
+        for name in re.findall(r"^\s*server_name\s+([^;]+);", run("nginx", "-T"), re.M):
+            if name.strip() != "_":
+                raise ValueError()
+
+
+def resolve(name):
+    if name == "base":
+        fresh()
+        return base
+    if re.fullmatch(r"php8\.[0-9]", name):
+        return [
+            name + "-" + x
+            for x in ("cli", "fpm", "mbstring", "xml", "curl", "mysql", "sqlite3", "zip", "intl", "bcmath")
+        ] + ["composer"]
+    if re.fullmatch(r"php8\.[0-9]-(?:gd|redis|pgsql|soap|gmp|ldap|imagick)", name):
+        return [name]
+    return packages[name]
+
+
+def node_install(major, arch, digest):
+    import tempfile
+
+    dest = Path("/opt/harbor/node-" + major)
+    dest.parent.mkdir(exist_ok=True, parents=True)
+    if dest.exists():
+        if run(str(dest / "bin/node"), "-v") != "v" + nodes[major][0]:
+            raise ValueError()
+        return
+    version = "v" + nodes[major][0]
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        archive = Path(tmp) / "node.tar.xz"
+        run(
+            "curl",
+            "-fsS",
+            "--max-time",
+            "180",
+            "-o",
+            str(archive),
+            f"https://nodejs.org/dist/{version}/node-{version}-linux-{arch}.tar.xz",
+        )
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            raise ValueError()
+        staged = Path(tmp) / "node"
+        staged.mkdir(mode=0o755)
+        run("tar", "--no-same-owner", "-xJf", str(archive), "--strip-components=1", "-C", str(staged))
+        if run(str(staged / "bin/node"), "-v") != version:
+            raise ValueError()
+        staged.rename(dest)
+
+
+def protect_access():
+    path = Path("/etc/ssh/sshd_config.d/00-harbor.conf")
+    run("sshd", "-t")
+    run("systemctl", "is-active", "ssh")
+    run(
+        "systemd-run",
+        "--unit=harbor-access-recovery",
+        "--on-active=3min",
+        "--collect",
+        "/bin/sh",
+        "-c",
+        "unlink /etc/ssh/sshd_config.d/00-harbor.conf; systemctl reload ssh; ufw --force disable",
+    )
+    with path.open("x") as f:
+        f.write(
+            "PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n"
+        )
+    effective = run("sshd", "-T").splitlines()
+    if not {
+        "permitrootlogin no",
+        "passwordauthentication no",
+        "pubkeyauthentication yes",
+        "kbdinteractiveauthentication no",
+    }.issubset(effective):
+        raise ValueError()
+    run("systemctl", "reload", "ssh")
+    run("ufw", "--force", "enable")
+    if "Status: active" not in run("ufw", "status"):
+        raise ValueError()
+
+
+def setup():
+    name = args["software"]
+    apply = args.get("digest", "")
+    if apply:
+        lock = open("/run/harbor-install.lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    arch = run("dpkg", "--print-architecture")
+    if arch not in ("amd64", "arm64"):
+        raise ValueError()
+    if name == "recover":
+        if (
+            not Path("/etc/ssh/sshd_config.d/00-harbor.conf").exists()
+            and not Path("/etc/harbor/continuity.json").exists()
+        ):
+            fresh()
+            if run("dpkg", "--audit"):
+                raise ValueError()
+            return dict(
+                summary="Access change was not committed. Review remaining base packages again.",
+                digest="pending",
+                pending=True,
+            )
+        if (
+            subprocess.run(["systemctl", "is-active", "--quiet", "harbor-access-recovery.timer"]).returncode
+            == 0
+        ):
+            raise ValueError()
+        run("nginx", "-t")
+        run("sshd", "-t")
+        if "Status: active" not in run("ufw", "status"):
+            raise ValueError()
+        for unit in ("nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer"):
+            run("systemctl", "is-active", unit)
+        if not Path("/etc/ssh/sshd_config.d/00-harbor.conf").is_file() or run("dpkg", "--audit"):
+            raise ValueError()
+        monitor = Path("/etc/harbor/continuity.json")
+        if monitor.exists():
+            run("systemctl", "is-active", "harbor-monitor.timer")
+        return dict(
+            summary="Verify existing base services and complete pending monitoring setup",
+            digest="recover",
+            monitor=monitor.exists(),
+            reboot=Path("/run/reboot-required").exists(),
+        )
+    if name == "confirm-access":
+        run("sshd", "-t")
+        run("systemctl", "is-active", "harbor-access-recovery.timer")
+        run("systemctl", "stop", "harbor-access-recovery.timer")
+        return dict(summary="Access confirmed")
+    if name in managers or name.startswith("node-"):
+        for path in (Path("/opt"), Path("/opt/harbor"), Path("/opt/harbor") / name):
+            if path.is_symlink() or path.exists() and (path.stat().st_uid or path.stat().st_mode & 0o022):
+                raise ValueError()
+    if name in managers:
+        plan = (
+            "Install isolated package manager from registry.npmjs.org/"
+            + managers[name][0]
+            + " SHA512 "
+            + managers[name][1]
+        )
+    elif name.startswith("node-"):
+        major = name[5:]
+        version, arm, x64 = nodes[major]
+        checksum = arm if arch == "arm64" else x64
+        plan = f"Node.js {version} from nodejs.org for {arch} · SHA256 {checksum}"
+    elif name == "refresh":
+        fresh()
+        plan = "Refresh distribution package indexes"
+    elif name == "reboot":
+        if not Path("/run/reboot-required").exists():
+            raise ValueError()
+        plan = "Reboot and verify a new boot identity"
+    else:
+        items = resolve(name)
+        apt = ["apt-get", "--no-remove", "--no-install-recommends"]
+        if name != "base":
+            apt.append("--no-upgrade")
+        cmd = ["install", *items]
+        simulation = run(*apt, "-s", *cmd)
+        if name == "base":
+            simulation += "\n" + run(*apt, "-s", "upgrade")
+        if re.search(r"^Remv |^Inst \S+ \[", simulation, re.M) and name != "base":
+            raise ValueError()
+        plan = (
+            "\n".join(line for line in simulation.splitlines() if line.startswith("Inst "))
+            or "Packages already present"
+        )
+        if name == "base":
+            plan += (
+                "\nRequire public-key SSH, disable root login after verifying administrator access and enable nginx, cron, Certbot, security updates, monitoring, time sync and UFW for SSH "
+                + args["port"]
+                + ", HTTP and HTTPS. Timezone "
+                + args["timezone"]
+            )
+            if (
+                Path("/etc/ssh/sshd_config.d/00-harbor.conf").exists()
+                or not Path("/etc/ssh/sshd_config.d").is_dir()
+            ):
+                raise ValueError()
+            if shutil.which("ufw") and "Status: active" in run("ufw", "status"):
+                raise ValueError()
+    digest = hashlib.sha256((name + plan).encode()).hexdigest()
+    if not apply:
+        return dict(summary=plan, digest=digest)
+    if digest != apply:
+        raise ValueError()
+    if name == "refresh":
+        run("apt-get", "update", "--error-on=any")
+    elif name == "reboot":
+        run("systemd-run", "--on-active=5s", "systemctl", "reboot")
+    elif name in managers:
+        install_manager(name)
+    elif name.startswith("node-"):
+        node_install(major, "arm64" if arch == "arm64" else "x64", checksum)
+    else:
+        if name == "base":
+            run(*apt, "-y", "-o", "Dpkg::Options::=--force-confold", "upgrade")
+        run(*apt, "-y", *cmd)
+        if name in ("mysql", "redis", "postgresql"):
+            run(
+                "systemctl",
+                "is-active",
+                {"mysql": "mysql", "redis": "redis-server", "postgresql": "postgresql"}[name],
+            )
+            for port in {"mysql": [3306, 33060], "redis": [6379], "postgresql": [5432]}[name]:
+                for line in run("ss", "-H", "-ltn", "sport", "=", ":" + str(port)).splitlines():
+                    if not line.split()[3].startswith(("127.", "[::1]")):
+                        raise ValueError()
+        if re.fullmatch(r"php8\.[0-9]", name):
+            run("systemctl", "is-active", name + "-fpm")
+        if name == "base":
+            run("timedatectl", "set-timezone", args["timezone"])
+            run("timedatectl", "set-ntp", "true")
+            run("nginx", "-t")
+            run("systemctl", "enable", "--now", "nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer")
+            Path("/etc/apt/apt.conf.d/52harbor").write_text(
+                'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+            )
+            for port in (args["port"], "80", "443"):
+                run("ufw", "allow", port + "/tcp")
+            protect_access()
+            for unit in ("nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer"):
+                run("systemctl", "is-active", unit)
+    return dict(summary="Installation completed", reboot=Path("/run/reboot-required").exists())
+
+
+try:
+    print(json.dumps(setup()))
+except Exception:
+    print(
+        json.dumps(
+            dict(
+                error="Check workloads, firewall, package availability and interrupted installations. Review the current server state before retrying."
+            )
+        )
+    )

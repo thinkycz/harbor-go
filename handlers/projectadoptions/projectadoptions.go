@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 
@@ -202,8 +201,14 @@ func saveMapping(r context.Context, f adoption, p *models.Project) error {
 	if p.ID != 0 && match["owner"] != p.Owner {
 		return mappingError{"root", "Owner changed. Review access before re-adopting this site."}
 	}
-	if f.DeployKey != "" && !regexp.MustCompile(`^git@github[.]com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(f.Repo) {
-		return mappingError{"deployKey", "Select a GitHub SSH repository for a project key."}
+	if f.Repo != "" && actions.Repository(f.Repo) == "" {
+		return mappingError{"repo", "Choose a valid Git origin."}
+	}
+	if f.DeployKey != "" {
+		f.Repo = actions.Repository(f.Repo)
+	}
+	if provider, _ := actions.RepositoryProvider(f.Repo); f.DeployKey != "" && provider == "Git" {
+		return mappingError{"deployKey", "Select a GitHub or GitLab SSH repository for a project key."}
 	}
 	workflow := f.Workflow
 	if workflow == "" {
@@ -262,7 +267,7 @@ func parallelRelease(p models.Project, f adoption, live models.Resource, invento
 		old["current"] == p.Root && old["sites"] == "" && old["owner"] == p.Owner && old["revision"] == revision &&
 		revision != "" && live["revision"] == revision && live["type"] == p.Kind && f.Kind == p.Kind &&
 		live["releases"] == "Yes" && path.Dir(f.Current) == f.Root+"/releases" && path.Clean(f.Current) == f.Current &&
-		live["sites"] == p.Domain && live["branch"] == p.Branch && strings.TrimSuffix(live["repo"], ".git") == strings.TrimSuffix(p.Repo, ".git") &&
+		live["sites"] == p.Domain && live["branch"] == p.Branch && actions.SameRepository(live["repo"], p.Repo) &&
 		live["environment"] == p.Root+"/.env" && live["storage"] == p.Root+"/storage" &&
 		site["state"] == "Enabled" && site["root"] == f.Root+"/current/public" && site["php"] == f.PHP && f.PHP == p.Settings.V["php"]
 }

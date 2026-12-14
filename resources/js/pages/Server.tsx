@@ -1,3 +1,4 @@
+import { Software } from '../components/Software';
 import { useState } from 'react';
 import ServerSetup from '../components/ServerSetup';
 import AdminTasks, { administer } from '../components/AdminTasks';
@@ -24,6 +25,7 @@ import {
 
 const sections: Record<string, [string, string[]]> = {
     overview: ['Overview', []],
+    software: ['Software', []],
 
     monitoring: ['Monitoring', []],
     services: ['Services', ['supervisor', 'systemd']],
@@ -38,6 +40,7 @@ const sections: Record<string, [string, string[]]> = {
 
 type Issue = { check: string; detail: string; tab: string; nextAction: string };
 export default function Server({
+    dependencies = {},
     attention = [],
     server,
     inventory,
@@ -45,6 +48,7 @@ export default function Server({
     websites = {},
     audits = [],
 }: {
+    dependencies?: Record<string, string[]>;
     attention?: Issue[];
     server: Machine;
     inventory: Observation[];
@@ -84,7 +88,9 @@ export default function Server({
                     <Scan privileged server={server.id} />
                 </section>
             )}
-            {section === 'settings' ? (
+            {section === 'software' ? (
+                <Software dependencies={dependencies} server={server} inventory={inventory} />
+            ) : section === 'settings' ? (
                 <>
                     <Panel title="SSH connection">
                         <Connection server={server} close={() => router.visit('/servers/' + server.id)} />

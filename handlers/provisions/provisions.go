@@ -4,8 +4,10 @@ import (
 	"app/handlers/activity"
 	"app/services"
 	"context"
+	"encoding/json"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
+	"os"
 	"strings"
 
 	"app/actions"
@@ -33,7 +35,29 @@ func Store(r *web.Request) *web.Response {
 	}
 	return activity.Run(r, server.ID, "Website setup · "+server.Name, func(ctx context.Context) (any, error) {
 		services.Stage(ctx, "Checking saved setup and completed steps")
-		res, e := actions.Provision(ctx, server, form.Spec, form.ID, form.Phase)
+		spec := form.Spec
+		if form.ID != 0 {
+			draft, err := model.Query[models.Provision]().WhereEq("server_id", server.ID).Find(ctx, form.ID)
+			if err != nil {
+				return nil, err
+			}
+			spec = draft.Spec.V
+		}
+		if form.Phase != "check" && (os.Getenv("HARBOR_DESKTOP") == "1" || spec.Mailpit || spec.Meilisearch || spec.Environment != "") {
+			spec.Repo = actions.Repository(spec.Repo)
+			if !actions.ValidSite(spec) || spec.ServerID != server.ID {
+				return actions.Preparation{Message: "Check website configuration."}, nil
+			}
+			review, _ := json.MarshalIndent(spec, "", "  ")
+			title := "Prepare deploy key"
+			if form.Phase == "finish" {
+				title = "Configure website and run first deployment including migrations"
+			}
+			if _, err := services.Dialog(ctx, title+" · "+server.Name, string(review), "approve"); err != nil {
+				return nil, err
+			}
+		}
+		res, e := actions.Provision(ctx, server, spec, form.ID, form.Phase)
 		if e != nil {
 			return nil, e
 		}
@@ -55,7 +79,7 @@ func Detect(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	d, err := actions.Detect(form.Path, s.ID, "")
+	d, err := actions.DetectForServer(form.Path, s, "", "")
 	if err != nil {
 		return web.Abort(422)
 	}

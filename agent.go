@@ -27,18 +27,27 @@ type object = map[string]any
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 type toolArgs struct {
-	Snapshot  string `json:"snapshot"`
-	Server    int64  `json:"serverId"`
-	Project   int64  `json:"projectId"`
-	Task      string `json:"task"`
-	Operation int64  `json:"operationId"`
-	Path      string `json:"path"`
-	Domain    string `json:"domain"`
-	Ticket    string `json:"ticket"`
-	Fix       string `json:"fix"`
-	Provision int64  `json:"provisionId"`
+	Timezone    string `json:"timezone"`
+	Software    string `json:"software"`
+	Service     string `json:"service"`
+	Action      string `json:"action"`
+	Class       string `json:"class"`
+	Environment string `json:"environment"`
+	Mailpit     *bool  `json:"mailpit"`
+	Meilisearch *bool  `json:"meilisearch"`
+	Snapshot    string `json:"snapshot"`
+	Server      int64  `json:"serverId"`
+	Project     int64  `json:"projectId"`
+	Task        string `json:"task"`
+	Operation   int64  `json:"operationId"`
+	Path        string `json:"path"`
+	Domain      string `json:"domain"`
+	Ticket      string `json:"ticket"`
+	Fix         string `json:"fix"`
+	Provision   int64  `json:"provisionId"`
 }
 type proposal struct {
+	Setup                actions.ServerSetup
 	Tool, Scope, Summary string
 	Backup               services.LocalBackup
 	BackupReviewID       int64
@@ -51,8 +60,9 @@ type proposal struct {
 var proposals sync.Map
 var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
 var toolsList = map[string]string{
+	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
 	"match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
-	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId?", "plan_backup": "projectId", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
+	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
 func toolSchemas() []object {
@@ -63,10 +73,22 @@ func toolSchemas() []object {
 		for _, field := range strings.Fields(fields) {
 			key := strings.TrimSuffix(field, "?")
 			typ := "string"
+			if key == "mailpit" || key == "meilisearch" {
+				typ = "boolean"
+			}
 			if strings.HasSuffix(key, "Id") {
 				typ = "integer"
 			}
 			properties[key] = object{"type": typ}
+			if key == "service" {
+				properties[key] = object{"type": "string", "enum": []string{"mailpit", "meilisearch"}}
+			}
+			if key == "environment" {
+				properties[key] = object{"type": "string", "enum": []string{"development", "staging", "production"}}
+			}
+			if key == "action" {
+				properties[key] = object{"type": "string", "enum": []string{"status", "start", "stop", "restart", "open", "clear", "reindex"}}
+			}
 			if key == "fix" {
 				properties[key] = object{"type": "string", "enum": []string{"test_renewal", "renew_if_due", "local_backups_only"}}
 			}
@@ -253,7 +275,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		return executeAgent(ctx, a.Ticket)
 	}
 	var p models.Project
-	if name != "plan_provision" && name != "get_server_health" && name != "list_issues" {
+	if !serverTool(name) && name != "get_server_health" && name != "list_issues" {
 		var err error
 		p, err = model.Find[models.Project](ctx, a.Project)
 		if err != nil {
@@ -268,7 +290,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	switch name {
 	case "get_deployment_history", "get_recovery_status", "compare_revisions":
 		return projectHistory(ctx, name, p)
-	case "plan_backup", "plan_deployment", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
+	case "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
 		ctx = services.Begin(ctx, s.ID, 0, "Codex", strings.ReplaceAll(name, "_", " ")+" · "+s.Name)
 		defer func() { services.Finish(ctx, failure) }()
 		services.Stage(ctx, "Checking current mapping and access")
@@ -283,6 +305,23 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	}
 	q := proposal{Tool: name, Args: a, Scope: models.PlanDigest(s, p, name), Expires: time.Now().Add(10 * time.Minute)}
 	switch name {
+	case "get_server_provision_status":
+		h, e := actions.ServerHistory(ctx, s.ID)
+		return object{"history": h}, e
+	case "plan_server_provision", "plan_software_install":
+		if (name == "plan_software_install") != (a.Software != "") {
+			return nil, unavailable
+		}
+		q.Setup, err = actions.PlanSetup(ctx, s, a.Software, a.Timezone)
+		if err != nil {
+			return nil, err
+		}
+		q.Summary = q.Setup.Summary
+	case "plan_service_action":
+		q.Summary, err = actions.ServiceReview(p, a.Service, a.Action, a.Class)
+		if err != nil {
+			return nil, err
+		}
 	case "plan_verify_backup":
 		files, e := services.LocalBackups(s.ID)
 		if e != nil {
@@ -322,7 +361,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			q.Summary += "\nSave an encrypted backup on this Mac before updating the release." + q.Release.MigrationSummary()
 		}
 	case "plan_provision":
-		q.Site, err = actions.Detect(a.Path, a.Server, a.Domain)
+		q.Site, err = agentSite(a, s)
 		if err != nil || !actions.ValidSite(q.Site.Spec) {
 			return nil, errors.New("Check the repository, domain and runtime in Add Website.")
 		}
@@ -397,8 +436,22 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 			}
 		}
 	}
+	servicesHealthy := true
 	if p.ID > 0 {
 		out["project"] = projectInfo(p)
+		out["environment"] = p.Settings.V["environment"]
+		managed := object{}
+		for _, name := range []string{"mailpit", "meilisearch"} {
+			if p.Settings.V[name] == "yes" {
+				status, e := actions.ServiceAction(ctx, s, p, name, "status", "")
+				if e != nil {
+					status.State = "unverified"
+				}
+				servicesHealthy = servicesHealthy && status.State == "active"
+				managed[name] = status
+			}
+		}
+		out["services"] = managed
 	}
 	if verify {
 		route := actions.VerifyRoute(ctx, p)
@@ -407,7 +460,7 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 		d, e := model.Query[models.Deployment]().WhereEq("project_id", p.ID).OrderByDesc("id").First(ctx)
 		rev, _ := out["revision"].(string)
 		matches := rev == d.Revision || p.Settings.V["interactive"] == "postgres" && len(rev) == 12 && strings.HasPrefix(d.Revision, rev)
-		out["latestReleaseVerified"] = e == nil && d.Status == "success" && rev != "" && matches && route["state"] == "Healthy"
+		out["latestReleaseVerified"] = servicesHealthy && e == nil && d.Status == "success" && rev != "" && matches && route["state"] == "Healthy"
 		if e != nil && p.Settings.V["interactive"] == "postgres" {
 			out["nextAction"] = "Compare the running release with the published commit in Deployments. No Harbor deployment record yet."
 		}
@@ -440,7 +493,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		return nil, unavailable
 	}
 	var p models.Project
-	if q.Tool != "plan_provision" {
+	if !serverTool(q.Tool) {
 		p, e = model.Query[models.Project]().WhereEq("server_id", s.ID).Find(ctx, a.Project)
 		if e != nil {
 			return nil, unavailable
@@ -450,6 +503,12 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		return nil, unavailable
 	}
 	switch q.Tool {
+	case "plan_server_provision", "plan_software_install":
+		message, e := actions.ApplySetup(ctx, s, q.Setup)
+		return object{"message": message}, e
+	case "plan_service_action":
+		result, e := actions.ServiceAction(ctx, s, p, a.Service, a.Action, a.Class)
+		return object{"service": result}, e
 	case "plan_verify_backup":
 		engine := "mysql"
 		if strings.HasSuffix(q.Backup.File, ".tar.gz.age") {
@@ -474,7 +533,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		}
 		return object{"status": "queued", "operationId": id}, nil
 	case "plan_provision":
-		d, e := actions.Detect(a.Path, a.Server, a.Domain)
+		d, e := agentSite(a, s)
 		if e != nil || d.Revision != q.Site.Revision || d.Spec != q.Site.Spec || services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return nil, unavailable
 		}
@@ -493,7 +552,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		if e != nil {
 			return nil, unavailable
 		}
-		return object{"operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}, nil
+		return object{"deployKeysURL": d.DeployKeysURL, "operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}, nil
 	case "plan_fix":
 		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
 			name, err := services.SaveBackup(ctx, s, p, 0)
@@ -537,4 +596,24 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		return object{"operationId": op.ID, "status": op.Status, "nextAction": "Verify certificate inventory after the scan."}, nil
 	}
 	return nil, unavailable
+}
+
+func serverTool(name string) bool {
+	return name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status"
+}
+func agentSite(a toolArgs, s models.Server) (actions.Detection, error) {
+	d, e := actions.DetectForServer(a.Path, s, a.Domain, a.Environment)
+	if e != nil {
+		return d, e
+	}
+	if d.Spec.Kind != "Laravel PHP" && a.Environment != "" {
+		return d, unavailable
+	}
+	if a.Mailpit != nil {
+		d.Spec.Mailpit = *a.Mailpit
+	}
+	if a.Meilisearch != nil {
+		d.Spec.Meilisearch = *a.Meilisearch
+	}
+	return d, nil
 }

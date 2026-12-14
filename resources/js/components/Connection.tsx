@@ -6,6 +6,8 @@ import { useState } from 'react';
 export default function Connection({ close, server }: { close: () => void; server?: Machine }) {
     const { laboratory } = usePage<{ laboratory: boolean }>().props;
     const prefs = useDefaults();
+    const [fresh, setFresh] = useState(false);
+    const [zone, setZone] = useState('UTC');
     const form = useForm({
         name: server?.name ?? '',
         host: server?.host ?? '',
@@ -34,7 +36,13 @@ export default function Connection({ close, server }: { close: () => void; serve
     );
     function submit() {
         setSaving(Boolean(verified));
-        form.transform((data) => ({ ...data, port: Number(data.port), keyPath: file ? data.keyPath : '' }));
+        form.transform((data) => ({
+            ...data,
+            fresh: !server && fresh,
+            timezone: zone,
+            port: Number(data.port),
+            keyPath: file ? data.keyPath : '',
+        }));
         form.submit(
             verified && server ? 'put' : 'post',
             verified ? (server ? '/servers/' + server.id : '/servers') : '/server-connection-tests',
@@ -69,6 +77,26 @@ export default function Connection({ close, server }: { close: () => void; serve
             }}
         >
             <fieldset className="grid gap-4 p-6" disabled={form.processing}>
+                {!server && (
+                    <>
+                        <label>
+                            Setup
+                            <select
+                                value={fresh ? 'fresh' : 'existing'}
+                                onChange={(e) => setFresh(e.target.value === 'fresh')}
+                            >
+                                <option value="existing">Connect an existing server</option>
+                                <option value="fresh">Provision a fresh server</option>
+                            </select>
+                        </label>
+                        {fresh && (
+                            <label>
+                                Timezone
+                                <input value={zone} onChange={(e) => setZone(e.target.value)} />
+                            </label>
+                        )}
+                    </>
+                )}
                 {server && (
                     <p>
                         Retest the same host and port. Select the authentication method again and re-enter any key path

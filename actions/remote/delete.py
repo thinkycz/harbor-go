@@ -90,6 +90,13 @@ def runtime(spec):
         unit = "harbor-" + owner + "-worker-" + str(i) + ".service"
         expected.add("systemd:" + unit)
         units[unit] = (meta / (unit + ".sha256")).read_text()
+    managed={}
+    for addon in ("mailpit","meilisearch"):
+        if spec.get(addon):
+            unit="harbor-"+owner+"-"+addon+".service"
+            managed[unit]="harbor-"+hashlib.sha256(unit.encode()).hexdigest()[:16]
+            expected.add("managed:"+unit)
+            units[unit]=(meta/(unit+".sha256")).read_text()
     if p["links"] != {link: "exclusive" for link in expected}:
         raise ValueError()
     if kind == "Laravel PHP":
@@ -123,7 +130,9 @@ def runtime(spec):
                 raise ValueError()
             continue
         directory = p["settings"]["current"] if unit.startswith("harbor-web-") else str(root / "current")
-        if (info["User"] != owner or info["WorkingDirectory"] != directory or info.get("DropInPaths")
+        if unit in managed:
+            directory="/var/lib/"+managed[unit]
+        if (info["User"] != managed.get(unit,owner) or info["WorkingDirectory"] != directory or info.get("DropInPaths")
                 or info["ActiveState"] != "active" or info["UnitFileState"] != "enabled"):
             raise ValueError()
         seen.add(unit)
@@ -187,6 +196,8 @@ def review():
         plan += "\nRemove and archive the " + p["owner"] + " schedule " + cron.strip()
     if units:
         plan += "\nStop and disable " + ", ".join(sorted(units))
+    if spec.get("mailpit") or spec.get("meilisearch"):
+        plan+="\nRetain private service data in systemd StateDirectory storage. Shared binaries remain installed."
     if pool_service:
         plan += "\nReload " + pool_service + " after retiring the dedicated pool."
     for path in sorted(files):

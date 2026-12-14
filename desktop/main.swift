@@ -273,7 +273,24 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
          let key=q["key"],let kind=q["kind"],let title=q["title"],let body=q["body"] {
         let alert=NSAlert()
         alert.messageText=title
-        alert.informativeText=body
+        if kind == "approve" && (body.count > 650 || body.filter({ $0 == "\n" }).count > 12) {
+          let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 540, height: 300))
+          scroll.hasVerticalScroller = true
+          let review = NSTextView(frame: scroll.contentView.bounds)
+          review.isEditable = false
+          review.isSelectable = true
+          review.isVerticallyResizable = true
+          review.autoresizingMask = [.width]
+          review.textContainer?.widthTracksTextView = true
+          review.textContainerInset = NSSize(width: 8, height: 8)
+          review.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+          review.string = body
+          scroll.documentView = review
+          alert.accessoryView = scroll
+          alert.informativeText = "Review all changes before approving."
+        } else {
+          alert.informativeText = body
+        }
         let field:NSTextField = kind=="secret" ? NSSecureTextField() : NSTextField()
         if kind=="input" || kind=="secret" {
           field.frame=NSRect(x:0,y:0,width:380,height:26)

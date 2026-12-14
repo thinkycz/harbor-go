@@ -56,6 +56,44 @@ def step(name, detail="", state="success"):
     write("running", name)
 
 
+def runtime_path():
+    path="/usr/local/bin:/usr/bin:/bin"
+    node=project["settings"].get("node")
+    if node:
+        if not re.fullmatch("[1-9][0-9]",node):
+            raise ValueError()
+        path="/opt/harbor/node-"+node+"/bin:"+path
+    manager=project["settings"].get("packageManager")
+    if manager in ("pnpm","yarn"):
+        folder="yarn-modern" if project["settings"].get("modernYarn")=="yes" else manager
+        path="/opt/harbor/"+folder+"/bin:"+path
+    return path
+
+def check_runtime():
+    settings=project["settings"]
+    if settings.get("node") or settings.get("packageManager"):
+        version=user("node","-v",cwd=candidate)
+        if settings.get("node") and not version.startswith("v"+settings["node"]+"."):
+            raise ValueError()
+        for filename in (".node-version",".nvmrc"):
+            if (candidate/filename).is_file():
+                wanted=user("cat",filename,cwd=candidate).lstrip("v")
+                if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}",wanted) or not (version+".").startswith("v"+wanted+"."):
+                    raise ValueError()
+        if (candidate/"package.json").is_file():
+            pkg=json.loads(user("cat","package.json",cwd=candidate))
+            pm=settings.get("packageManager","npm")
+            if pkg.get("packageManager",pm).split("@")[0]!=pm:
+                raise ValueError()
+            for lock,expected in (("pnpm-lock.yaml","pnpm"),("yarn.lock","yarn"),("package-lock.json","npm")):
+                if (candidate/lock).exists() and pm!=expected:
+                    raise ValueError()
+            constraint=pkg.get("engines",{}).get("node")
+            if constraint:
+                user("node","-e","const semver=require(require.resolve('semver',{paths:[require('path').dirname(process.execPath)+'/../lib/node_modules/npm','/usr/share/nodejs']}));if(!semver.satisfies(process.version,process.argv[1]))process.exit(1)","--",constraint,cwd=candidate)
+    if project["kind"]=="Laravel PHP" and settings.get("environment") and (candidate/"composer.lock").is_file():
+        user("php"+settings["php"],shutil.which("composer"),"--no-plugins","--no-scripts","check-platform-reqs","--lock","--no-dev",cwd=candidate)
+
 def user(*cmd, cwd=None, timeout=900, capture=True):
     # Project hooks must not inherit sudo access from the SSH management account.
     args = [
@@ -75,7 +113,7 @@ def user(*cmd, cwd=None, timeout=900, capture=True):
         "HOME": account.pw_dir,
         "USER": owner,
         "LOGNAME": owner,
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "PATH": runtime_path(),
         "LANG": "C.UTF-8",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no",
@@ -192,7 +230,7 @@ def start_proxy():
             [str(candidate / "app"), "serve"]
             if project["kind"] == "Laravel Go"
             else [
-                "/usr/bin/node",
+                shutil.which("node",path=runtime_path()) or "/usr/bin/node",
                 str(candidate / "node_modules/next/dist/bin/next"),
                 "start",
                 "-H",
@@ -388,6 +426,8 @@ try:
             stage = "Review changed database migrations under Deployments"
             if user("git","diff","--name-only",user("git","rev-parse","HEAD",cwd=prior),ref,"--","database/migrations",cwd=candidate):
                 raise ValueError()
+        stage = "Verify runtime requirements against pinned checkout"
+        check_runtime()
         stage = "Link shared files"
         write("running", "Running · " + stage)
         if owner_mode and ((candidate / ".env").exists() or (candidate / ".env").is_symlink()):

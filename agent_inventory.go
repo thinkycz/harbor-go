@@ -40,7 +40,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 		}
 		list := []object{}
 		for _, p := range projects {
-			if strings.TrimSuffix(p.Repo, ".git") == strings.TrimSuffix(d.Spec.Repo, ".git") {
+			if actions.SameRepository(p.Repo, d.Spec.Repo) {
 				list = append(list, projectInfo(p))
 			}
 		}
@@ -72,7 +72,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 			continue
 		}
 		if kind == "runtimes" {
-			list = append(list, object{"name": v["name"], "state": v["state"]})
+			list = append(list, object{"name": v["name"], "state": v["state"], "version": v["version"]})
 			continue
 		}
 		if name == "plan_adoption" && (a.Domain == "" || !strings.Contains(" "+v["domains"]+" ", " "+a.Domain+" ")) {

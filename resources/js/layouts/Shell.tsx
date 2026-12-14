@@ -79,6 +79,7 @@ export default function Shell({
               ['Backups', HardDrive, 'backups'],
 
               ['Security', KeyRound, 'security'],
+              ['Software', Cpu, 'software'],
               ['Maintenance', Wrench, 'maintenance'],
               ['Settings', SlidersHorizontal, 'settings'],
           ];

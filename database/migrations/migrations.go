@@ -21,4 +21,5 @@ var All = []db.Migration{
 	{Name: "2026_12_13_000005_script_versions", Run: createScriptVersions},
 	{Name: "2026_12_14_000001_issue_history", Run: addIssueHistory},
 	{Name: "2026_12_14_000002_activity_records", Run: createActivityRecords},
+	{Name: "2026_12_14_000003_server_provisions", Run: createServerProvisions},
 }

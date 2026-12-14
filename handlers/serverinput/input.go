@@ -8,6 +8,8 @@ import (
 )
 
 type Form struct {
+	Fresh       bool   `json:"fresh"`
+	Timezone    string `json:"timezone"`
 	Name        string `json:"name"`
 	Host        string `json:"host"`
 	Username    string `json:"username"`

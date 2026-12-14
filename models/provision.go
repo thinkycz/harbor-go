@@ -7,6 +7,14 @@ import (
 )
 
 type Plan struct {
+	Revision       string `json:"revision,omitempty"`
+	Environment    string `json:"environment,omitempty"`
+	Mailpit        bool   `json:"mailpit,omitempty"`
+	Meilisearch    bool   `json:"meilisearch,omitempty"`
+	Node           string `json:"node,omitempty"`
+	PackageManager string `json:"packageManager,omitempty"`
+	ModernYarn     bool   `json:"modernYarn,omitempty"`
+
 	Output    string `json:"output,omitempty"`
 	SQLite    bool   `json:"sqlite,omitempty"`
 	ServerID  int64  `json:"serverId"`
@@ -36,4 +44,16 @@ type Provision struct {
 	Status      string        `json:"status"`
 	CreatedAt   time.Time     `json:"-"`
 	UpdatedAt   time.Time     `json:"-"`
+}
+
+type ServerProvision struct {
+	ID          int64             `json:"id"`
+	ServerID    int64             `json:"serverId"`
+	OperationID int64             `json:"operationId"`
+	Identity    string            `json:"-"`
+	Stage       string            `json:"stage"`
+	Status      string            `json:"status"`
+	Spec        db.JSON[Resource] `json:"spec"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	UpdatedAt   time.Time         `json:"updatedAt"`
 }

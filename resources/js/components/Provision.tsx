@@ -1,3 +1,4 @@
+import { InstallSoftware } from './Software';
 import { unlock } from './SudoSession';
 import GoRelease from './GoRelease';
 import { useDefaults } from '../useDefaults';
@@ -16,6 +17,7 @@ function defaults(serverId: number) {
         domain: '',
         repo: '',
         branch: 'main',
+        revision: '',
         php: '8.4',
         output: '',
         sqlite: false,
@@ -24,7 +26,13 @@ function defaults(serverId: number) {
         static: false,
         database: false,
         instances: 1,
-        tls: false,
+        tls: true,
+        environment: '',
+        mailpit: false,
+        meilisearch: false,
+        node: '',
+        packageManager: '',
+        modernYarn: false,
     };
 }
 export interface Plan {
@@ -46,16 +54,39 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
     const prefs = useDefaults();
     const [directory, choose] = useState('');
     const [hint, explain] = useState('');
+    const [extensions, setExtensions] = useState<string[]>([]);
     async function detect() {
         setPending(true);
         explain('Checking the repository and runtime…');
         try {
-            const d = await postLocal<{ spec: typeof spec; requirements: string[]; health: string; revision: string }>(
-                '/servers/' + spec.serverId + '/detect',
-                { path: directory },
+            const d = await postLocal<{
+                spec: typeof spec;
+                requirements: string[];
+                health: string;
+                revision: string;
+                missingKeys?: string[];
+            }>('/servers/' + spec.serverId + '/detect', { path: directory });
+            setExtensions(
+                (d.requirements ?? [])
+                    .filter((v) => /^ext-(gd|redis|pgsql|soap|gmp|ldap|imagick)$/.test(v))
+                    .map((v) => v.slice(4)),
             );
-            set({ ...defaults(spec.serverId), ...d.spec, php: d.spec.php || prefs.php });
-            explain([d.revision.slice(0, 8), d.health, ...(d.requirements ?? [])].join(' · '));
+            const environment = d.spec.kind === 'Laravel PHP' ? d.spec.environment || servers[0].environment : '';
+            set({
+                ...defaults(spec.serverId),
+                ...d.spec,
+                environment,
+                mailpit: d.spec.environment ? !!d.spec.mailpit : ['development', 'staging'].includes(environment),
+                php: d.spec.php || prefs.php,
+            });
+            explain(
+                [
+                    d.revision.slice(0, 8),
+                    d.health,
+                    ...(d.requirements ?? []),
+                    d.missingKeys?.length ? 'Review empty settings ' + d.missingKeys.join(', ') : '',
+                ].join(' · '),
+            );
         } catch {
             explain(
                 'Choose a Git checkout in your Developer folder with a supported origin and valid harbor.yaml settings.',
@@ -65,7 +96,13 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
         }
     }
     const [step, setStep] = useState(plans.length ? 0 : 1);
-    const [spec, set] = useState({ ...defaults(servers[0]?.id), php: prefs.php });
+    const [spec, set] = useState({
+        ...defaults(servers[0]?.id),
+        php: prefs.php,
+        environment: servers[0]?.environment || 'production',
+        mailpit: ['development', 'staging'].includes(servers[0]?.environment),
+        database: true,
+    });
     const [pending, setPending] = useState(false);
     const [result, setResult] = useState<Result>();
     const [plan, setPlan] = useState<Plan>();
@@ -96,7 +133,12 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
             }
             if (res.ok && phase === 'finish') router.visit('/operations/' + res.operationId);
         } catch {
-            setResult({ ok: false, message: 'Verify the plan in Projects before retrying.', id: 0, operationId: 0 });
+            setResult({
+                ok: false,
+                message: 'Verify the plan in Projects before retrying.',
+                id: 0,
+                operationId: 0,
+            });
         } finally {
             setPending(false);
         }
@@ -125,7 +167,10 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
             </label>
         );
     }
-    function toggle(key: 'sqlite' | 'tls' | 'database' | 'scheduler' | 'static', label: string) {
+    function toggle(
+        key: 'mailpit' | 'meilisearch' | 'sqlite' | 'tls' | 'database' | 'scheduler' | 'static',
+        label: string,
+    ) {
         return (
             <label className="flex items-center">
                 <input
@@ -160,7 +205,13 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                     className="primary"
                     disabled={!servers.length}
                     onClick={() => {
-                        set({ ...defaults(servers[0].id), php: prefs.php });
+                        set({
+                            ...defaults(servers[0].id),
+                            php: prefs.php,
+                            environment: servers[0].environment,
+                            database: true,
+                            mailpit: ['development', 'staging'].includes(servers[0].environment),
+                        });
                         setPlan(undefined);
                         setResult(undefined);
                         setStep(1);
@@ -248,6 +299,9 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                         set({
                                             ...spec,
                                             kind: e.target.value,
+                                            environment: e.target.value === 'Laravel PHP' ? 'production' : '',
+                                            mailpit: false,
+                                            meilisearch: false,
                                             output: '',
                                             sqlite: false,
                                             workers: 0,
@@ -301,7 +355,36 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             {php && (
                                 <>
                                     {field('php', 'PHP version')}
-                                    {toggle('database', 'Create MySQL database')}
+                                    <label>
+                                        Environment
+                                        <select
+                                            value={spec.environment || 'production'}
+                                            onChange={(e) =>
+                                                set({
+                                                    ...spec,
+                                                    environment: e.target.value,
+                                                    mailpit: e.target.value !== 'production',
+                                                    meilisearch: false,
+                                                    database: true,
+                                                })
+                                            }
+                                        >
+                                            {['development', 'staging', 'production'].map((n) => (
+                                                <option key={n}>{n}</option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                    {['development', 'staging'].includes(spec.environment) && (
+                                        <>
+                                            {toggle('mailpit', 'Capture outgoing mail with Mailpit')}
+                                            {toggle('meilisearch', 'Dedicated Meilisearch instance')}
+                                            <p>
+                                                Requires a dedicated database. Search indexes are separate from backups.
+                                            </p>
+                                        </>
+                                    )}
+                                    {(!spec.environment || spec.environment === 'production') &&
+                                        toggle('database', 'Create MySQL database')}
                                 </>
                             )}
                             {laravel && (
@@ -314,10 +397,31 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             {(spec.kind === 'Laravel Go' || (spec.kind === 'Next.js' && !spec.static)) &&
                                 number('instances', 'Instances · automatic ports', 1, 8)}
                             {toggle('tls', 'Request a TLS certificate')}
-                            <p>
-                                Harbor creates an nginx site and manages long-running processes with systemd. Required
-                                software must already be installed.
-                            </p>
+                            <div className="col-span-full space-y-2">
+                                <p>Review missing software before preparing the website.</p>
+                                {servers[0] &&
+                                    [
+                                        php && 'php' + spec.php,
+                                        ...(php ? extensions.map((ext) => 'php' + spec.php + '-' + ext) : []),
+                                        spec.database && 'mysql',
+                                        spec.kind === 'Laravel Go' && 'go',
+                                        spec.node
+                                            ? 'node-' + spec.node
+                                            : (spec.packageManager || spec.kind === 'Next.js') && 'node',
+                                        spec.modernYarn
+                                            ? 'yarn-modern'
+                                            : spec.packageManager !== 'npm' && spec.packageManager,
+                                    ]
+                                        .filter(Boolean)
+                                        .map((n) => (
+                                            <InstallSoftware
+                                                key={String(n)}
+                                                server={servers[0]}
+                                                software={String(n)}
+                                                label={'Review ' + n}
+                                            />
+                                        ))}
+                            </div>
                         </>
                     )}
                     {step === 4 && (
@@ -331,13 +435,19 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                     Create {spec.owner}, {spec.root} and a dedicated deploy key.
                                 </li>
                                 <li>
-                                    Pause for Git registration, then verify {spec.repo} · {spec.branch}.
+                                    Pause for Git registration, then verify {spec.repo} · {spec.branch}{' '}
+                                    {spec.revision?.slice(0, 12)}.
                                 </li>
                                 <li>
                                     Prepare {spec.kind} {php ? spec.php : ''} {spec.static ? 'static export' : ''}{' '}
                                     {spec.database ? 'and MySQL' : php || spec.sqlite ? 'with shared SQLite' : ''}
                                     {spec.output ? ' from ' + spec.output : ''}.
-                                    {laravel && ' Create shared storage and a production .env file.'}
+                                    {laravel &&
+                                        ' Create shared storage and a ' +
+                                            (spec.environment || 'production') +
+                                            ' .env file.'}
+                                    {spec.mailpit && ' Capture mail in Mailpit.'}
+                                    {spec.meilisearch && ' Install Meilisearch.'}
                                     {spec.kind === 'Laravel Go' &&
                                         !spec.sqlite &&
                                         ' First deployment skips migrations. Configure an external database separately.'}
@@ -361,6 +471,11 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                 Add this public key to {spec.repo} as a read-only deploy key. Verify the Git host in the
                                 new user's SSH configuration. Continuing will run the first deployment.
                             </p>
+                            {keyURL(spec.repo) && (
+                                <a href={keyURL(spec.repo)} target="_blank" rel="noreferrer">
+                                    Register read-only deploy key ↗
+                                </a>
+                            )}
                             <textarea readOnly value={plan.publicKey} rows={3} />
                         </div>
                     )}
@@ -421,4 +536,15 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
             </form>
         </Panel>
     );
+}
+
+function keyURL(repo: string) {
+    const m = /^git@([a-z0-9.-]+):([a-zA-Z0-9_./-]+)$/.exec(repo);
+    if (!m) return '';
+    const base = 'https://' + m[1] + '/' + m[2].replace(/\.git$/, '');
+    return m[1] === 'github.com'
+        ? base + '/settings/keys'
+        : m[1].startsWith('gitlab.')
+          ? base + '/-/settings/repository#js-deploy-keys-settings'
+          : '';
 }

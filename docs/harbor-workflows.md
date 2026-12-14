@@ -87,3 +87,34 @@ Use Keychain authenticates the Mac owner. A second permission dialog is controll
 ## Verification
 
 Run the standard Go, vet and frontend checks. Enable HARBOR_TEST_RESTORE=1 to run disposable encrypted restore tests. The dedicated three-VM check-lab.sh harness includes a static release and MCP deploy/rollback test with a fixture-only native approval responder. The password fixture registers a fourth alias on the secondary VM. Run it after registering the three hosts. scripts/release-fixture.py exercises the release runner on the recovery VM with prebuilt framework fixtures and a test-only configuration binding. scripts/test-overlap.py samples HTTPS during handoff and recovery.
+
+## Preparing a fresh server
+
+Start with a VPS you have already created. Choose **Add server → Provision a fresh server**, verify the SSH identity against your provider console and open **Software**. Use **Connect an existing server** for any machine with websites, databases, containers or custom firewall rules. A fresh setup targets Ubuntu 22.04 or 24.04 and Debian 12 or 13 on amd64 or arm64, with systemd and key-based SSH.
+
+Review each stage in the Mac app. A root connection creates a new administrator named harboradmin using the authorized public keys from root and a password entered in the native dialog. An existing account needs sudo. Harbor rechecks the new login and sudo access. A separate review refreshes package indexes. The base review lists apt changes, timezone, nginx, cron, Certbot, monitoring, automatic security updates, SSH policy and firewall rules. Public-key SSH on the actual server port, HTTP and HTTPS remain available. Direct root and password SSH logins are disabled. Keep provider console access available during setup. Harbor schedules a three-minute recovery timer before applying the access changes and cancels it after an independent connection succeeds. Review any required reboot separately. The base monitor checks services before any website exists.
+
+After an interruption, inspect **Activity** and **Software**. Check any pending access recovery timer before continuing. Harbor rechecks installed services, package state and boot identity. An unresolved package transaction, changed account, unsupported firewall or unverified reboot requires inspection. Never assume a missing response means no changes occurred.
+
+## Adding application software
+
+Use **Software** or **Add Website → Runtime** for separate, reviewed installations. Package availability depends on the configured distribution repositories. PHP includes Composer and a versioned PHP-FPM pool for each site. Select a PHP version available on the host that satisfies the project. Major versions 22 and 24 of Node.js and the dedicated pnpm, Yarn Classic and modern Yarn builds use isolated directories under /opt/harbor. Choose the distribution Node.js option for the system runtime. Harbor does not replace existing application runtimes to resolve a conflict. The MySQL-compatible package can resolve to MariaDB on Debian.
+
+GitLab nested groups work with SSH and HTTPS checkout origins. Detected HTTPS origins become SSH URLs. Register only the displayed public key with read access. Verify the Git host in the site's SSH known hosts before resuming the pinned revision. For custom host names without a recognized provider, register the key directly in the repository settings.
+
+New Laravel PHP websites support these additional version 1 manifest suggestions.
+
+```yaml
+version: 1
+environment: staging
+php: 8.3
+node: 22
+mailpit: true
+meilisearch: true
+workers: 2
+scheduler: true
+```
+
+Development and staging default to captured email and require a dedicated database. Production excludes both development services. Debug mode stays off. Harbor previews empty setting names from the corresponding example template and falls back to .env.example. It never evaluates the template or imports its secrets. Provisioning generates the managed values once. Routine releases preserve shared configuration. Review application-specific settings before relying on the first release.
+
+Use **Workers & services** on a managed site to refresh authenticated status. Mailpit retains 500 messages. **Open inbox** opens a read-only local browser session over SSH for up to ten minutes, ending when administrator access is locked. Clearing all messages needs separate approval. Reindexing requires an installed Laravel Scout package and a model such as App\Models\Product. Application rollback leaves captured mail and search data in place. Database backups exclude both. Retirement keeps private systemd state directories and shared binaries. Review certificate retirement separately for active TLS sites.

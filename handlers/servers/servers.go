@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
+	"net/url"
 	"time"
 
 	"app/actions"
@@ -42,6 +43,9 @@ func Store(r *web.Request) *web.Response {
 	}
 	if _, err := actions.QueueScan(r, server); err != nil {
 		return web.Fail(err)
+	}
+	if form.Fresh {
+		return web.Redirect(fmt.Sprintf("/servers/%d?tab=software&fresh=1&timezone=%s", server.ID, url.QueryEscape(form.Timezone)))
 	}
 	return web.Redirect("/servers")
 }
@@ -107,8 +111,12 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	hosts := map[string]int64{}
+	dependencies := map[string][]string{}
 	for _, p := range projects {
 		hosts[p.Domain] = p.ID
+		for _, tool := range actions.ProjectSoftware(p) {
+			dependencies[tool] = append(dependencies[tool], p.Domain)
+		}
 	}
-	return inertia.Render("Server", inertia.Props{"attention": actions.Attention(inventory, time.Now()), "websites": hosts, "audits": audits, "server": s, "inventory": inventory, "operations": ops})
+	return inertia.Render("Server", inertia.Props{"dependencies": dependencies, "attention": actions.Attention(inventory, time.Now()), "websites": hosts, "audits": audits, "server": s, "inventory": inventory, "operations": ops})
 }

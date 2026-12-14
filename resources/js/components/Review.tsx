@@ -166,9 +166,9 @@ export default function Review({
                         <input value={form.data[key]} onChange={(e) => form.setData(key, e.target.value)} />
                     </label>
                 ))}
-                {(form.data.repo.startsWith('git@github.com:') || form.data.deployKey) && (
+                {(form.data.repo || form.data.deployKey) && (
                     <label className="md:col-span-2">
-                        GitHub deploy key on the server
+                        Git deploy key on the server
                         <input
                             value={form.data.deployKey}
                             placeholder="harbor-project"

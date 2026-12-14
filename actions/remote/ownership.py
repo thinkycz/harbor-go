@@ -84,7 +84,7 @@ def git_environment(project):
     if not name:
         return {}
     if not re.fullmatch(r"harbor-[A-Za-z0-9_-]{1,64}", name) or not re.fullmatch(
-        r"git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", project["repo"]
+        r"git@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*:(?:(?!(?:\.{1,2}|\.git)(?:/|$))[A-Za-z0-9_.][A-Za-z0-9_.-]*/)+(?!(?:\.{1,2}|\.git)$)[A-Za-z0-9_.][A-Za-z0-9_.-]*", project["repo"]
     ):
         raise ValueError()
     account = pwd.getpwnam(project["owner"])

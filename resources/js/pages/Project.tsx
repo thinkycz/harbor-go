@@ -1,3 +1,4 @@
+import { ManagedServices } from '../components/Software';
 import DeployNow from '../components/DeployNow';
 import { HelperStatus } from '../components/SudoSession';
 import { DatabaseAccess, SchedulerPolicy, type ReviewRecord } from '../components/ProjectControls';
@@ -107,9 +108,12 @@ export default function Detail({
     return (
         <Shell
             title={tab === 'overview' ? p.domain : titles[tab]}
-            subtitle={[p.kind, p.settings.php, p.branch, live?.revision?.slice(0, 8)].filter(Boolean).join(' · ')}
+            subtitle={[p.settings.environment, p.kind, p.settings.php, p.branch, live?.revision?.slice(0, 8)]
+                .filter(Boolean)
+                .join(' · ')}
             action={<DeployNow project={p} deployments={deployments} />}
         >
+            {['overview', 'services'].includes(tab) && <ManagedServices project={p} server={server} />}
             {['overview', 'deployments'].includes(tab) &&
                 databaseReview?.id > 0 &&
                 (databaseReview.scope !== reviewScope || databaseReview.state !== 'verified') && (

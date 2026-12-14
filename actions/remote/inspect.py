@@ -145,10 +145,18 @@ def check():
         (root / "storage").is_dir() or (root / "shared/storage").is_dir() or p["kind"] != "Laravel PHP"
     )
     php = "php" + p["settings"].get("php", "")
+    node=p["settings"].get("node","")
+    if re.fullmatch("[1-9][0-9]",node):
+        os.environ["PATH"]="/opt/harbor/node-"+node+"/bin:"+os.environ["PATH"]
+    manager=p["settings"].get("packageManager")
+    if manager in ("pnpm","yarn"):
+        folder="yarn-modern" if p["settings"].get("modernYarn")=="yes" else manager
+        os.environ["PATH"]="/opt/harbor/"+folder+"/bin:"+os.environ["PATH"]
     tools = {"Laravel PHP": [php, "composer"], "Laravel Go": ["go"], "Next.js": ["node", "npm"]}
     required = tools.get(p["kind"], [])
     if (live / "package.json").is_file() and "npm" not in required:
         required += ["node", "npm"]
+    required=[p["settings"].get("packageManager","npm") if item=="npm" else item for item in required]
     checks["Runtime"] = p["kind"] != "Unknown" and all(shutil.which(x) for x in required)
     scripts = "\n".join(p["settings"].get(key, "") for key in ("build", "migrate", "post"))
     if scripts.strip():
@@ -179,6 +187,9 @@ def check():
     for tool in required:
         try:
             path = shutil.which(tool)
+            if path and path.startswith("/opt/harbor/"):
+                checks[tool+" · Node.js "+node]=True
+                continue
             package = output(["dpkg-query", "-S", str(Path(path).resolve())]).split(":", 1)[0]
             version = output(["dpkg-query", "-W", "-f=${Version}", package]).strip()
             checks[tool + " · installed " + version] = bool(version)

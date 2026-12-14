@@ -103,8 +103,17 @@ def validate():
         )
     if kind == "Laravel Go":
         required += ["go"]
-    if kind == "Next.js":
-        required += ["node", "npm"]
+    if kind == "Next.js" or spec.get("node") or spec.get("packageManager"):
+        node=spec.get("node","")
+        if node:
+            require(re.fullmatch("[1-9][0-9]",node),"Check Node.js major version.")
+            os.environ["PATH"]="/opt/harbor/node-"+node+"/bin:"+os.environ["PATH"]
+            require(shutil.which("node") and run("node","-v").startswith("v"+node+"."),"Install Node.js "+node+" in Software.")
+        manager=spec.get("packageManager") or "npm"
+        if manager in ("pnpm","yarn"):
+            folder="yarn-modern" if spec.get("modernYarn") else manager
+            os.environ["PATH"]="/opt/harbor/"+folder+"/bin:"+os.environ["PATH"]
+        required += ["node",manager]
     if spec["tls"]:
         required += ["certbot"]
         require(
@@ -172,7 +181,8 @@ def prepare():
             created = pwd.getpwnam(owner)
         except KeyError:
             require(not os.path.lexists(Path("/home") / owner), "Review existing home directory.")
-            run("useradd", "--create-home", "--comment", marker, "--shell", "/bin/bash", owner)
+            # Site accounts never need subordinate ID ranges for rootless containers.
+            run("useradd", "-K","SUB_UID_COUNT=0","-K","SUB_GID_COUNT=0","--create-home", "--comment", marker, "--shell", "/bin/bash", owner)
             created = pwd.getpwnam(owner)
         require(
             created.pw_gecos == marker and created.pw_dir == "/home/" + owner
@@ -225,13 +235,22 @@ def setup():
     completed.append("Repository and branch verified")
     as_user("mkdir", "-p", str(root / "releases"), str(root / "shared"))
     completed.append("Release and shared directories ready")
+    service_env=""
+    if spec.get("mailpit") or spec.get("meilisearch"):
+        install_lock=open("/run/harbor-install.lock","a")
+        fcntl.flock(install_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    for name in ("mailpit","meilisearch"):
+        if spec.get(name):
+            require(kind=="Laravel PHP" and spec.get("environment") in ("development","staging"),"Check site environment.")
+            service_env+=install_service(metadata,owner,name)
+            completed.append(name+" verified")
     if kind.startswith("Laravel"):
         for sub in ["app/public", "framework/cache/data", "framework/sessions", "framework/views", "logs"]:
             as_user("mkdir", "-p", str(root / "shared/storage" / sub))
         if not (metadata / "environment").exists():
             require(not os.path.lexists(root / "shared/.env"), "Existing environment requires manual review.")
             env = (
-                "APP_ENV=production\nAPP_DEBUG=false\nAPP_KEY=base64:"
+                "APP_ENV=" + (spec.get("environment") or "production") + "\nAPP_DEBUG=false\nAPP_KEY=base64:"
                 + base64.b64encode(secrets.token_bytes(32)).decode()
                 + "\nAPP_URL="
                 + ("https" if spec["tls"] else "http")
@@ -239,6 +258,7 @@ def setup():
                 + domain
                 + "\n"
             )
+            env += service_env
             if spec.get("sqlite"):
                 env += "DATABASE_URL=sqlite:storage/database.sqlite\n"
             if kind == "Laravel PHP" and not spec["database"]:

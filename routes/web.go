@@ -39,6 +39,10 @@ import (
 func Web(route *routing.Router, _ *config.Config) {
 	route.Post("/servers/{server}/backup-checks", backups.Check)
 	route.Post("/servers/{server}/setup", setup.Store)
+	route.Get("/servers/{server}/setup-prerequisites", setup.Prerequisites)
+	route.Post("/servers/{server}/server-provisions", setup.Server)
+	route.Get("/servers/{server}/server-provisions", setup.Status)
+	route.Post("/projects/{project}/managed-services", setup.Service)
 	route.Post("/activity/cancel", activity.Cancel)
 	route.Post("/activity/results", activity.Result)
 	route.Get("/activity/live", activity.Index)

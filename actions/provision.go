@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -33,10 +34,10 @@ type Preparation struct {
 }
 
 func validPlan(p models.Plan) bool {
-	if p.Name == "" || len(p.Name) > 100 || !regexp.MustCompile(`^[a-z][a-z0-9_]{1,25}$`).MatchString(p.Owner) {
+	if p.Revision != "" && !shaPattern.MatchString(p.Revision) || !validRuntime(p) || p.Name == "" || len(p.Name) > 100 || !regexp.MustCompile(`^[a-z][a-z0-9_]{1,25}$`).MatchString(p.Owner) {
 		return false
 	}
-	if len(p.Domain) > 253 || !regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`).MatchString(p.Domain) || !regexp.MustCompile(`^git@[a-zA-Z0-9.-]+:[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`).MatchString(p.Repo) || !regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$`).MatchString(p.Branch) {
+	if len(p.Domain) > 253 || !regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`).MatchString(p.Domain) || p.Repo == "" || Repository(p.Repo) != p.Repo || !regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$`).MatchString(p.Branch) {
 		return false
 	}
 	if path.Clean(p.Root) != p.Root || !strings.HasPrefix(p.Root, "/var/www/"+p.Owner+"/") || !regexp.MustCompile(`^/[a-zA-Z0-9_/-]+$`).MatchString(p.Root) {
@@ -63,6 +64,8 @@ func Provision(ctx context.Context, s models.Server, spec models.Plan, id int64,
 	return ProvisionPinned(ctx, s, spec, id, phase, "")
 }
 func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id int64, phase, revision string) (Preparation, error) {
+	fromAgent := revision != ""
+	spec.Repo = Repository(spec.Repo)
 	var attempt models.Provision
 	var op models.Operation
 	var err error
@@ -92,6 +95,12 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 		}
 		attempt = models.Provision{ServerID: s.ID, Token: hex.EncodeToString(token), Root: spec.Root, Spec: db.NewJSON(spec), Status: "prepare"}
 	}
+	if spec.Revision != "" {
+		if revision != "" && revision != spec.Revision {
+			return Preparation{Message: "Review the changed revision."}, nil
+		}
+		revision = spec.Revision
+	}
 	if phase != "check" && phase != "prepare" && phase != "finish" {
 		return Preparation{Message: "Invalid provisioning phase."}, nil
 	}
@@ -101,7 +110,7 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 	if phase == "prepare" && id == 0 {
 		now := date.Now(ctx)
 		target := spec.Name
-		if revision != "" {
+		if fromAgent {
 			target += " · Codex"
 		}
 		op = models.Operation{ServerID: s.ID, Target: target, Kind: "Create project", StartedAt: &now, Status: "running"}
@@ -124,7 +133,7 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 	}
 	services.Stage(ctx, map[string]string{"check": "Verify website requirements", "prepare": "Prepare website directories and repository access", "finish": "Verify the revision and configure website services"}[phase])
 	var res Preparation
-	err = privileged(ctx, s, mysqlHelper+"\n"+provisionScript, map[string]any{"revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}, &res)
+	err = privilegedWithin(ctx, s, mysqlHelper+"\n"+addonScript+"\n"+provisionScript, map[string]any{"revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}, &res, 10*time.Minute)
 	if err != nil {
 		res = Preparation{Message: "No verified response. Check sudo access and retry the same plan."}
 	}
@@ -203,7 +212,25 @@ func newProject(p models.Plan) (models.Project, models.Resource) {
 	if p.TLS {
 		settings["scheme"] = "https"
 	}
-	frontend := "if [ -f package.json ]; then npm ci; npm run build; fi"
+	if p.Environment != "" {
+		settings["environment"] = p.Environment
+	}
+	if p.Node != "" {
+		settings["node"] = p.Node
+	}
+	if p.ModernYarn {
+		settings["modernYarn"] = "yes"
+	}
+	if p.PackageManager != "" {
+		settings["packageManager"] = p.PackageManager
+	}
+	for service, enabled := range map[string]bool{"mailpit": p.Mailpit, "meilisearch": p.Meilisearch} {
+		if enabled {
+			settings[service] = "yes"
+			links["managed:harbor-"+p.Owner+"-"+service+".service"] = "exclusive"
+		}
+	}
+	frontend := "if [ -f package.json ]; then\n" + frontendBuild(p) + "\nfi"
 	switch p.Kind {
 	case "Laravel PHP":
 		php := "php" + p.PHP
@@ -218,7 +245,7 @@ func newProject(p models.Plan) (models.Project, models.Resource) {
 			settings["migrate"] = "./app migrate --force"
 		}
 	case "Next.js":
-		settings["build"] = "npm ci\nnpm run build"
+		settings["build"] = frontendBuild(p)
 	default:
 		settings["build"] = frontend
 	}

@@ -36,11 +36,20 @@ func monitorBundle(data []byte) (string, error) {
 	}
 	return "cd / && exec sudo -k -- /usr/bin/python3 -IB -c '" + body + "'", nil
 }
-func monitorProgram(data []byte) (string, error) {
+func monitorProgram(data []byte) (string, error) { return monitorConfigProgram(data, false) }
+func (a *AdminSession) ApplyBaseMonitor(ctx context.Context, s models.Server) error {
+	body, err := monitorConfigProgram([]byte(`{"mode":"local","routes":{},"services":["nginx.service","cron.service","certbot.timer"],"diskWarning":80,"diskCritical":90,"memoryWarning":90}`), true)
+	if err != nil {
+		return err
+	}
+	_, err = a.Run(ctx, s, []byte(body), nil)
+	return err
+}
+func monitorConfigProgram(data []byte, base bool) (string, error) {
 	var cfg MonitorConfig
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if !json.Valid(data) || len(data) > 16384 || dec.Decode(&cfg) != nil || cfg.Mode != "local" || len(cfg.Routes) == 0 || len(cfg.Routes) > 16 || cfg.DiskWarning <= 0 || cfg.DiskWarning >= cfg.DiskCritical || cfg.DiskCritical > 100 || cfg.MemoryWarning < 1 || cfg.MemoryWarning > 100 {
+	if !json.Valid(data) || len(data) > 16384 || dec.Decode(&cfg) != nil || cfg.Mode != "local" || !base && len(cfg.Routes) == 0 || len(cfg.Routes) > 16 || cfg.DiskWarning <= 0 || cfg.DiskWarning >= cfg.DiskCritical || cfg.DiskCritical > 100 || cfg.MemoryWarning < 1 || cfg.MemoryWarning > 100 {
 		return "", errors.New("invalid local monitor configuration")
 	}
 	name := regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,251}$`)

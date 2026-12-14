@@ -11,13 +11,21 @@ import (
 )
 
 type Detection struct {
-	Spec         models.Plan `json:"spec"`
-	Revision     string      `json:"revision"`
-	Health       string      `json:"health"`
-	Requirements []string    `json:"requirements"`
+	Provider      string      `json:"provider"`
+	DeployKeysURL string      `json:"deployKeysURL,omitempty"`
+	MissingKeys   []string    `json:"missingKeys,omitempty"`
+	Spec          models.Plan `json:"spec"`
+	Revision      string      `json:"revision"`
+	Health        string      `json:"health"`
+	Requirements  []string    `json:"requirements"`
 }
 
 func Detect(dir string, server int64, domain string) (Detection, error) {
+	return DetectForServer(dir, models.Server{ID: server}, domain, "")
+}
+
+func DetectForServer(dir string, s models.Server, domain, environment string) (Detection, error) {
+	server := s.ID
 	var d Detection
 	invalid := errors.New("Choose a local Git repository with a supported runtime, branch and SSH origin")
 	home, _ := os.UserHomeDir()
@@ -48,6 +56,14 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 		return d, invalid
 	}
 	d.Revision = strings.TrimSpace(read(".git/refs/heads/" + branch))
+	if d.Revision == "" {
+		for _, line := range strings.Split(read(".git/packed-refs"), "\n") {
+			if hash, ref, ok := strings.Cut(line, " "); ok && ref == "refs/heads/"+branch {
+				d.Revision = hash
+				break
+			}
+		}
+	}
 	if !shaPattern.MatchString(d.Revision) {
 		return Detection{}, invalid
 	}
@@ -56,11 +72,12 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 	if len(user) > 26 {
 		user = user[:26]
 	}
-	repo := strings.Replace(origin[1], "https://github.com/", "git@github.com:", 1)
-	if !regexp.MustCompile(`^git@[a-zA-Z0-9.-]+:[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`).MatchString(repo) {
+	repo := Repository(origin[1])
+	if repo == "" {
 		return Detection{}, invalid
 	}
-	p := models.Plan{ServerID: server, Name: name, Domain: domain, Owner: user, Root: "/var/www/" + user + "/" + user, Repo: repo, Branch: branch, TLS: true, Instances: 1}
+	d.Provider, d.DeployKeysURL = RepositoryProvider(repo)
+	p := models.Plan{Revision: d.Revision, ServerID: server, Name: name, Domain: domain, Owner: user, Root: "/var/www/" + user + "/" + user, Repo: repo, Branch: branch, TLS: true, Instances: 1}
 	d.Health = "/"
 	var pkg struct{ Dependencies, DevDependencies map[string]string }
 	_ = json.Unmarshal([]byte(read("package.json")), &pkg)
@@ -76,13 +93,13 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 		d.Requirements = []string{"Go build", "systemd", "Verify database, workers and scheduler"}
 	case read("artisan") != "" && strings.Contains(read("composer.json"), "laravel/framework"):
 		p.Kind = "Laravel PHP"
-		p.PHP = "8.4"
+
 		p.Database = true
 		d.Requirements = []string{"Composer", "PHP-FPM", "public/", "Verify database and queue requirements"}
 	case pkg.Dependencies["next"] != "" || pkg.DevDependencies["next"] != "":
 		p.Kind = "Next.js"
 		p.Static = regexp.MustCompile(`output\s*:\s*['"]export['"]`).MatchString(read("next.config.js") + read("next.config.ts") + read("next.config.mjs"))
-		d.Requirements = []string{"Node.js", "npm ci", "npm run build"}
+		d.Requirements = []string{"Node.js"}
 	case read("index.html") != "":
 		p.Kind = "Static site"
 		if pkg.DevDependencies["vite"] != "" {
@@ -91,8 +108,8 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 	default:
 		return d, invalid
 	}
+	seen := map[string]bool{}
 	if _, err := root.Lstat("harbor.yaml"); err == nil {
-		seen := map[string]bool{}
 		for _, line := range strings.Split(read("harbor.yaml"), "\n") {
 			if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
 				continue
@@ -109,6 +126,14 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 				if p.Domain == "" {
 					p.Domain = v
 				}
+			case k == "environment" && p.Kind == "Laravel PHP" && (v == "development" || v == "staging" || v == "production"):
+				p.Environment = v
+			case k == "node" && regexp.MustCompile(`^[1-9][0-9]$`).MatchString(v):
+				p.Node = v
+			case k == "mailpit" && (v == "true" || v == "false"):
+				p.Mailpit = v == "true"
+			case k == "meilisearch" && (v == "true" || v == "false"):
+				p.Meilisearch = v == "true"
 			case k == "php" && p.Kind == "Laravel PHP" && regexp.MustCompile(`^8\.[0-9]$`).MatchString(v):
 				p.PHP = v
 			case k == "scheduler" && (v == "true" || v == "false"):
@@ -125,6 +150,37 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 		if !seen["version"] {
 			return Detection{}, invalid
 		}
+	}
+	if p.Kind == "Laravel PHP" {
+		if p.Environment == "" {
+			p.Environment = s.Environment
+		}
+		if environment != "" {
+			p.Environment = environment
+		}
+		if !seen["mailpit"] {
+			p.Mailpit = p.Environment == "development" || p.Environment == "staging"
+		}
+	}
+	if err := runtimeRequirements(&d, &p, read); err != nil {
+		return Detection{}, err
+	}
+	if !seen["php"] && p.Kind == "Laravel PHP" {
+		for os, php := range map[string]string{"Ubuntu 24.04": "8.3", "Ubuntu 22.04": "8.1", "Debian GNU/Linux 12": "8.2", "Debian GNU/Linux 13": "8.4"} {
+			if strings.HasPrefix(s.OS, os) {
+				for _, r := range d.Requirements {
+					if (strings.HasPrefix(r, "PHP ^8.") || strings.HasPrefix(r, "PHP >=8.")) && php >= p.PHP {
+						p.PHP = php
+					}
+				}
+				if !strings.Contains(read("composer.json"), `"php"`) {
+					p.PHP = php
+				}
+			}
+		}
+	}
+	if !validRuntime(p) {
+		return Detection{}, invalid
 	}
 	d.Spec = p
 	return d, nil

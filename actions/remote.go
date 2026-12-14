@@ -17,6 +17,9 @@ var ownership string
 
 // Privileged scripts are fixed at build time. Send the payload through stdin.
 func privileged(ctx context.Context, s models.Server, script string, input any, result any) error {
+	return privilegedWithin(ctx, s, script, input, result, 90*time.Second)
+}
+func privilegedWithin(ctx context.Context, s models.Server, script string, input any, result any, timeout time.Duration) error {
 	const run = `import subprocess,sys
 data=json.dumps(args['payload'])
 program='import json\nargs=json.loads('+repr(data)+')\n'+args['script']
@@ -30,7 +33,7 @@ sys.exit(subprocess.run(['sudo','-n','/usr/bin/python3','-IB','-'],input=program
 			return e
 		}
 		program := "import base64,json\nargs=json.loads(base64.b64decode('" + base64.StdEncoding.EncodeToString(payload) + "'))\n" + nginxHelper + "\n" + script
-		deadline, cancel := context.WithTimeout(ctx, 90*time.Second)
+		deadline, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		out, err = svc.Administrator.Run(deadline, s, []byte(program), nil)
 	} else {

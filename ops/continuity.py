@@ -184,7 +184,7 @@ def monitor(config, state):
     failures = []
     local = config.get("mode") == "local"
     routes = {}
-    if not config["routes"]:
+    if not config["routes"] and not config.get("services"):
         raise ValueError("Specify monitored routes")
     for url, expected in config["routes"].items():
         name = check_url(url).hostname

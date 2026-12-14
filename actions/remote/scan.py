@@ -39,11 +39,25 @@ def health():
 
 
 def runtimes():
+    for binary in Path("/opt/harbor").glob("node-*/bin/node"):
+        yield dict(name=binary.parent.parent.name, state="Installed",path=str(binary),version=binary.parent.parent.name[5:])
+    for name in ("pnpm","yarn","yarn-modern"):
+        binary=Path("/opt/harbor")/name/"bin"/name.split("-")[0]
+        if binary.is_file():
+            yield dict(name=name,state="Installed",path=str(binary),version="Harbor")
+    for name in ("mailpit","meilisearch"):
+        versions=[p.name.split("-v",1)[1] for p in Path("/opt/harbor").glob(name+"-v*") if re.fullmatch(name+r"-v[0-9]+\.[0-9]+\.[0-9]+",p.name)]
+        yield dict(name=name,state="Installed" if versions else "Missing",version=", ".join(sorted(versions)),path="")
+
     for tool in [
         "php",
         "go",
         "node",
         "npm",
+        "pnpm",
+        "yarn",
+        "redis-server",
+        *sorted(x.name for x in Path("/usr/bin").glob("php8.?") if x.is_file()),
         "composer",
         "git",
         "nginx",
@@ -56,6 +70,8 @@ def runtimes():
         "python3",
         "crontab",
     ]:
+        if tool in ("yarn","pnpm") and (Path("/opt/harbor")/tool/"bin"/tool).is_file():
+            continue
         binary = shutil.which(tool)
         version = ""
         if binary:

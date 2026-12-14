@@ -1,0 +1,181 @@
+package actions
+
+import (
+	"app/models"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+var major = regexp.MustCompile(`^v?([1-9][0-9])(?:\.[0-9]+){0,2}$`)
+var managerName = regexp.MustCompile(`^(npm|pnpm|yarn)(?:@([0-9]+)\.[0-9]+\.[0-9]+(?:\+sha[0-9]+\.[a-f0-9]+)?)?$`)
+var envKey = regexp.MustCompile(`^[A-Z][A-Z_0-9]{0,80}$`)
+var versionConstraint = regexp.MustCompile(`^[0-9vXx.*~^<>=| ,+-]{1,80}$`)
+
+func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string) error {
+	var pkg struct {
+		PackageManager string
+		Engines        map[string]string
+	}
+	if raw := read("package.json"); raw != "" {
+		if json.Unmarshal([]byte(raw), &pkg) != nil {
+			return errors.New("Invalid package.json")
+		}
+		pm := ""
+		if pkg.PackageManager != "" {
+			m := managerName.FindStringSubmatch(pkg.PackageManager)
+			if m == nil {
+				return errors.New("Unsupported packageManager declaration")
+			}
+			pm = m[1]
+			if pm == "yarn" && m[2] != "" && m[2] != "1" {
+				p.ModernYarn = true
+			}
+		}
+		for _, pair := range [][2]string{{"pnpm-lock.yaml", "pnpm"}, {"yarn.lock", "yarn"}, {"package-lock.json", "npm"}, {"npm-shrinkwrap.json", "npm"}} {
+			if raw := read(pair[0]); raw != "" {
+				if pm != "" && pm != pair[1] {
+					return errors.New("Conflicting package manager and lockfiles")
+				}
+				pm = pair[1]
+				if pm == "yarn" && strings.Contains(raw, "__metadata:") {
+					p.ModernYarn = true
+				}
+			}
+		}
+		if pm == "" {
+			pm = "npm"
+		}
+		p.PackageManager = pm
+		d.Requirements = append(d.Requirements, pm)
+	}
+	for _, file := range []string{".nvmrc", ".node-version"} {
+		if v := strings.TrimSpace(read(file)); v != "" {
+			m := major.FindStringSubmatch(v)
+			if m == nil || p.Node != "" && p.Node != m[1] {
+				return errors.New("Check Node.js version files and manifest")
+			}
+			p.Node = m[1]
+		}
+	}
+	if v := pkg.Engines["node"]; v != "" {
+		if !versionConstraint.MatchString(v) {
+			return errors.New("Unsupported Node.js engines constraint")
+		}
+		d.Requirements = append(d.Requirements, "Node.js "+v)
+		if m := major.FindStringSubmatch(v); m != nil {
+			if p.Node != "" && p.Node != m[1] {
+				return errors.New("Conflicting Node.js requirements")
+			}
+			p.Node = m[1]
+		}
+	}
+	if p.Node != "" {
+		d.Requirements = append(d.Requirements, "Node.js "+p.Node)
+	}
+	if m := regexp.MustCompile(`(?m)^go ([0-9.]+)`).FindStringSubmatch(read("go.mod")); m != nil {
+		d.Requirements = append(d.Requirements, "Go "+m[1])
+	}
+	if p.Kind != "Laravel PHP" {
+		return nil
+	}
+	var composer struct{ Require map[string]string }
+	_ = json.Unmarshal([]byte(read("composer.json")), &composer)
+	var ext []string
+	for k, v := range composer.Require {
+		if k == "php" && versionConstraint.MatchString(v) {
+			d.Requirements = append(d.Requirements, "PHP "+v)
+			if m := regexp.MustCompile(`^(?:\^|~|>=)?(8\.[0-9])(?:\.[0-9]+)?$`).FindStringSubmatch(v); m != nil && p.PHP == "" {
+				p.PHP = m[1]
+			}
+		}
+		if regexp.MustCompile(`^ext-[a-z0-9_]{1,32}$`).MatchString(k) {
+			ext = append(ext, k)
+		}
+	}
+	if p.PHP == "" {
+		p.PHP = "8.4"
+	}
+	sort.Strings(ext)
+	d.Requirements = append(d.Requirements, ext...)
+	template := read(".env." + p.Environment + ".example")
+	if template == "" {
+		template = read(".env.example")
+	}
+	for _, line := range strings.Split(template, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && envKey.MatchString(k) && strings.Trim(strings.TrimSpace(v), "'\"") == "" && !strings.HasPrefix(k, "DB_") && !strings.HasPrefix(k, "MAIL_") && k != "APP_KEY" && k != "APP_URL" && len(d.MissingKeys) < 100 {
+			d.MissingKeys = append(d.MissingKeys, k)
+		}
+	}
+	return nil
+}
+
+func validRuntime(p models.Plan) bool {
+	if p.Node != "" && !regexp.MustCompile(`^[1-9][0-9]$`).MatchString(p.Node) || p.ModernYarn && p.PackageManager != "yarn" {
+		return false
+	}
+	switch p.PackageManager {
+	case "", "npm", "pnpm", "yarn":
+	default:
+		return false
+	}
+	switch p.Environment {
+	case "", "production":
+		return !p.Mailpit && !p.Meilisearch
+	case "development", "staging":
+		return p.Kind == "Laravel PHP" && p.Database
+	}
+	return false
+}
+func frontendBuild(p models.Plan) string {
+	switch p.PackageManager {
+	case "pnpm":
+		return "pnpm install --frozen-lockfile\npnpm run build"
+	case "yarn":
+		if p.ModernYarn {
+			return "yarn install --immutable\nyarn run build"
+		}
+		return "yarn install --frozen-lockfile\nyarn run build"
+	}
+	return "npm ci\nnpm run build"
+}
+
+func ProjectSoftware(p models.Project) []string {
+	tools := []string{"nginx"}
+	cfg := p.Settings.V
+	if p.Kind == "Laravel PHP" {
+		tools = append(tools, "composer", "php"+cfg["php"])
+	}
+	if strings.HasPrefix(p.Kind, "Laravel Go") {
+		tools = append(tools, "go")
+	}
+	if cfg["packageManager"] != "" || cfg["node"] != "" || p.Kind == "Next.js" {
+		node := "node"
+		if cfg["node"] != "" {
+			node += "-" + cfg["node"]
+		}
+		pm := cfg["packageManager"]
+		if pm == "" {
+			pm = "npm"
+		}
+		if cfg["modernYarn"] == "yes" {
+			pm = "yarn-modern"
+		}
+		tools = append(tools, node, pm)
+	}
+	for _, name := range []string{"mailpit", "meilisearch"} {
+		if cfg[name] == "yes" {
+			tools = append(tools, name)
+		}
+	}
+	if p.Links.V["mysql:"+p.Owner] != "" {
+		tools = append(tools, "mysql")
+	}
+	if cfg["interactive"] == "postgres" {
+		tools = append(tools, "psql")
+	}
+	return tools
+}
