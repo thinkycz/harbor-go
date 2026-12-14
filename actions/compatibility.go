@@ -54,7 +54,7 @@ func DetectCompatible(ctx context.Context, dir string, s models.Server, domain, 
 
 func (d *Detection) resolve(o models.Observation) {
 	d.Compatibility = nil
-	if o.CheckedAt == nil || time.Since(*o.CheckedAt) > 15*time.Minute || o.Issue != "" {
+	if o.CheckedAt == nil || o.CheckedAt.After(time.Now()) || time.Since(*o.CheckedAt) > 15*time.Minute || o.Issue != "" {
 		d.Compatibility = []Requirement{{Name: "Inventory", State: "unverified", Reason: "Refresh the server inventory to check software versions."}}
 		return
 	}
@@ -168,12 +168,21 @@ func (d *Detection) resolve(o models.Observation) {
 	}
 	if p.Node != "" || p.PackageManager != "" || p.Kind == "Next.js" {
 		selected := ""
+		// npm is part of each verified Node archive. A new Node selection must satisfy both pins.
+		bundledNPM := map[string]string{"24.24.0": "11.21.3", "22.24.0": "10.9.9"}
+		matches := func(version, npm string) bool {
+			return satisfies(version, d.nodeConstraint) && satisfies(version, d.nodeEngines) && satisfies(version, p.Node) && (p.PackageManager != "npm" || satisfies(npm, d.managerConstraint))
+		}
 		for _, key := range []string{"node", "node-24", "node-22"} {
 			x := installed[key]
 			if key == "node" && p.Node != "" && installed["node-"+p.Node]["state"] == "Installed" {
 				continue
 			}
-			if x["state"] == "Installed" && satisfies(x["version"], d.nodeConstraint) && satisfies(x["version"], p.Node) {
+			npm := bundledNPM[x["version"]]
+			if key == "node" {
+				npm = installed["npm"]["version"]
+			}
+			if x["state"] == "Installed" && matches(x["version"], npm) {
 				selected = key
 				if key != "node" {
 					p.Node = strings.TrimPrefix(key, "node-")
@@ -184,15 +193,19 @@ func (d *Detection) resolve(o models.Observation) {
 		}
 		if selected == "" {
 			for _, v := range []string{"24.24.0", "22.24.0"} {
-				if satisfies(v, d.nodeConstraint) && satisfies(v, p.Node) && installed["node-"+v[:2]]["state"] != "Installed" {
+				if matches(v, bundledNPM[v]) && installed["node-"+v[:2]]["state"] != "Installed" {
 					p.Node = v[:2]
 					selected = "node-" + p.Node
-					add(selected, v, "missing", selected, "Includes npm.")
+					add(selected, v, "missing", selected, "Includes npm "+bundledNPM[v]+".")
 					break
 				}
 			}
 			if selected == "" {
-				add("Node.js "+p.Node, "", "blocked", "", "No isolated version satisfies "+d.nodeConstraint+". Review the project's Node version files.")
+				reason := "No supported Node.js version matches the version files and engines constraint."
+				if p.PackageManager == "npm" && d.managerConstraint != "" {
+					reason += " Check the npm pin " + d.managerConstraint + " against the bundled versions."
+				}
+				add("Node.js "+p.Node, "", "blocked", "", reason)
 			}
 		}
 		pm := p.PackageManager

@@ -152,3 +152,40 @@ func TestRuntimeResolverPrefersCompatibleInstalledVersions(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestNodeSelectionChecksEachVersionFileEnginesAndBundledNPM(t *testing.T) {
+	now := time.Now()
+	inventory := models.Observation{CheckedAt: &now}
+	inventory.Items.V = []models.Resource{{"name": "nginx", "state": "Installed", "service": "active"}}
+	for _, tc := range []struct{ nvm, node, engines, manager, want string }{
+		{"22.24.0", "22", "^20 || ^22", "npm@10.9.9", "22"},
+		{"22", "22.24.0", "^20 || ^23", "npm@10.9.9", "blocked"},
+		{"22.24.0", "22.23", "^22", "npm", "conflict"},
+		{"", "", "^22 || ^24", "npm@10.9.9", "22"},
+		{"", "", "^24", "npm@11.21.3", "24"},
+		{"", "", "^24", "npm@10.9.9", "blocked"},
+	} {
+		d := Detection{Spec: models.Plan{Kind: "Static site"}}
+		files := map[string]string{".nvmrc": tc.nvm, ".node-version": tc.node, "package.json": `{"packageManager":"` + tc.manager + `","engines":{"node":"` + tc.engines + `"}}`}
+		err := runtimeRequirements(&d, &d.Spec, func(name string) string { return files[name] })
+		if tc.want == "conflict" {
+			if err == nil {
+				t.Fatal(tc)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(tc, err)
+		}
+		d.resolve(inventory)
+		if tc.want == "blocked" {
+			if d.CompatibilityStatus() != "blocked" {
+				t.Fatal(tc, d.Compatibility)
+			}
+			continue
+		}
+		if d.Spec.Node != tc.want || d.CompatibilityStatus() != "requires_configuration" {
+			t.Fatal(tc, d.Compatibility)
+		}
+	}
+}

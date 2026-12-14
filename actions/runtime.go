@@ -61,18 +61,23 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 				return errors.New("Check Node.js version files and manifest")
 			}
 			p.Node = m[1]
-			d.nodeConstraint = strings.TrimPrefix(v, "v")
+			wanted := strings.TrimPrefix(v, "v")
+			if previous := d.nodeConstraint; previous != "" {
+				if !strings.HasPrefix(wanted+".", previous+".") && !strings.HasPrefix(previous+".", wanted+".") {
+					return errors.New("Conflicting Node.js version files")
+				}
+				if len(previous) > len(wanted) {
+					wanted = previous
+				}
+			}
+			d.nodeConstraint = wanted
 		}
 	}
 	if v := pkg.Engines["node"]; v != "" {
 		if !versionConstraint.MatchString(v) {
 			return errors.New("Unsupported Node.js engines constraint")
 		}
-		if d.nodeConstraint == "" {
-			d.nodeConstraint = v
-		} else if !strings.Contains(v, "|") {
-			d.nodeConstraint += " " + v
-		}
+		d.nodeEngines = v
 		d.Requirements = append(d.Requirements, "Node.js "+v)
 		if m := major.FindStringSubmatch(v); m != nil {
 			if p.Node != "" && p.Node != m[1] {

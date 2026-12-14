@@ -11,16 +11,16 @@ import (
 )
 
 type Detection struct {
-	Compatibility                                                  []Requirement `json:"compatibility,omitempty"`
-	fixedPHP                                                       bool
-	phpConstraint, nodeConstraint, goConstraint, managerConstraint string
-	Provider                                                       string      `json:"provider"`
-	DeployKeysURL                                                  string      `json:"deployKeysURL,omitempty"`
-	MissingKeys                                                    []string    `json:"missingKeys,omitempty"`
-	Spec                                                           models.Plan `json:"spec"`
-	Revision                                                       string      `json:"revision"`
-	Health                                                         string      `json:"health"`
-	Requirements                                                   []string    `json:"requirements"`
+	Compatibility                                                               []Requirement `json:"compatibility,omitempty"`
+	fixedPHP                                                                    bool
+	phpConstraint, nodeConstraint, nodeEngines, goConstraint, managerConstraint string
+	Provider                                                                    string      `json:"provider"`
+	DeployKeysURL                                                               string      `json:"deployKeysURL,omitempty"`
+	MissingKeys                                                                 []string    `json:"missingKeys,omitempty"`
+	Spec                                                                        models.Plan `json:"spec"`
+	Revision                                                                    string      `json:"revision"`
+	Health                                                                      string      `json:"health"`
+	Requirements                                                                []string    `json:"requirements"`
 }
 
 func Detect(dir string, server int64, domain string) (Detection, error) {
