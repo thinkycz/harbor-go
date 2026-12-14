@@ -35,6 +35,7 @@ func Store(r *web.Request) *web.Response {
 	}
 	return activity.Run(r, server.ID, "Website setup · "+server.Name, func(ctx context.Context) (any, error) {
 		services.Stage(ctx, "Checking saved setup and completed steps")
+		var pin actions.GitHost
 		spec := form.Spec
 		if form.ID != 0 {
 			draft, err := model.Query[models.Provision]().WhereEq("server_id", server.ID).Find(ctx, form.ID)
@@ -50,6 +51,10 @@ func Store(r *web.Request) *web.Response {
 			}
 			review, _ := json.MarshalIndent(spec, "", "  ")
 			title := "Prepare deploy key"
+			if form.Phase == "prepare" {
+				pin = actions.TrustedGitHost(ctx, spec.Repo)
+				review = append(review, pin.Review()...)
+			}
 			if form.Phase == "finish" {
 				title = "Configure website and run first deployment including migrations"
 			}
@@ -57,7 +62,7 @@ func Store(r *web.Request) *web.Response {
 				return nil, err
 			}
 		}
-		res, e := actions.Provision(ctx, server, spec, form.ID, form.Phase)
+		res, e := actions.ProvisionPinned(ctx, server, spec, form.ID, form.Phase, "", pin)
 		if e != nil {
 			return nil, e
 		}

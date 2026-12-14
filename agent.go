@@ -50,6 +50,7 @@ type toolArgs struct {
 	Provision int64  `json:"provisionId"`
 }
 type proposal struct {
+	GitHost              actions.GitHost
 	Setup                actions.ServerSetup
 	Tool, Scope, Summary string
 	Backup               services.LocalBackup
@@ -417,6 +418,10 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		}
 		raw, _ := json.MarshalIndent(q.Site, "", "  ")
 		q.Summary = s.Name + " · " + phase + "\n" + string(raw) + actions.ServiceInstallReview(q.Site.Spec)
+		if phase == "Prepare deploy key" {
+			q.GitHost = actions.TrustedGitHost(ctx, q.Site.Spec.Repo)
+			q.Summary += q.GitHost.Review()
+		}
 	case "plan_fix":
 		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
 			if _, err := services.BackupReview(ctx, s, p); err != nil {
@@ -632,7 +637,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		if a.Provision != 0 {
 			phase = "finish"
 		}
-		result, e := actions.ProvisionPinned(ctx, s, d.Spec, a.Provision, phase, d.Revision)
+		result, e := actions.ProvisionPinned(ctx, s, d.Spec, a.Provision, phase, d.Revision, q.GitHost)
 		if e != nil {
 			return nil, unavailable
 		}

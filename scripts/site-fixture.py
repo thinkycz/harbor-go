@@ -48,7 +48,8 @@ spec = dict(
 laravel = Path("/opt/larafixture/artisan").is_file()
 if laravel:
     spec.update(workers=1, scheduler=True)
-args = dict(phase="prepare", token=token, spec=spec)
+pin="localhost " + " ".join(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()[:2])
+args = dict(phase="prepare", token=token, spec=spec, gitHost=pin)
 result = execute(setup, args)
 assert result["ok"], result["message"]
 home = Path("/home", owner)
@@ -62,7 +63,7 @@ ssh = home / ".ssh"
 (ssh / "authorized_keys").write_text(
     'restrict,command="git-upload-pack group/team/site.git" ' + result["publicKey"] + "\n"
 )
-(ssh / "known_hosts").write_text("localhost " + Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
+assert (ssh / "known_hosts").read_text().strip()==pin
 user("mkdir", "-p", "group/team/site.git/public")
 
 

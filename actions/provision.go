@@ -61,9 +61,9 @@ func validPlan(p models.Plan) bool {
 }
 
 func Provision(ctx context.Context, s models.Server, spec models.Plan, id int64, phase string) (Preparation, error) {
-	return ProvisionPinned(ctx, s, spec, id, phase, "")
+	return ProvisionPinned(ctx, s, spec, id, phase, "", GitHost{})
 }
-func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id int64, phase, revision string) (Preparation, error) {
+func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id int64, phase, revision string, pin GitHost) (Preparation, error) {
 	fromAgent := revision != ""
 	spec.Repo = Repository(spec.Repo)
 	var attempt models.Provision
@@ -107,6 +107,9 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 	if phase == "finish" && attempt.Status != "finish" || phase == "prepare" && attempt.Status != "prepare" {
 		return Preparation{Message: "Refresh Projects and resume the current step."}, nil
 	}
+	if pin.entry != "" && (phase != "prepare" || TrustedGitHost(ctx, spec.Repo) != pin) {
+		return Preparation{Message: "Git host trust changed. Request a new review."}, nil
+	}
 	if phase == "prepare" && id == 0 {
 		now := date.Now(ctx)
 		target := spec.Name
@@ -133,7 +136,7 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 	}
 	services.Stage(ctx, map[string]string{"check": "Verify website requirements", "prepare": "Prepare website directories and repository access", "finish": "Verify the revision and configure website services"}[phase])
 	var res Preparation
-	err = privilegedWithin(ctx, s, mysqlHelper+"\n"+addonScript+"\n"+provisionScript, map[string]any{"revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}, &res, 10*time.Minute)
+	err = privilegedWithin(ctx, s, mysqlHelper+"\n"+addonScript+"\n"+provisionScript, map[string]any{"gitHost": pin.entry, "revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}, &res, 10*time.Minute)
 	if err != nil {
 		res = Preparation{Message: "No verified response. Check sudo access and retry the same plan."}
 	}

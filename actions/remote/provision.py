@@ -207,6 +207,20 @@ def prepare():
     home = Path(account.pw_dir)
     key = home / ".ssh/id_ed25519"
     as_user("mkdir", "-p", "-m", "700", str(key.parent))
+    pin = args.get("gitHost")
+    if pin:
+        host = spec["repo"].split("@", 1)[1].split(":", 1)[0]
+        require(re.fullmatch(r"[a-z0-9.-]+", host) and
+                re.fullmatch(re.escape(host) + r" ssh-ed25519 [A-Za-z0-9+/]{68}", pin),
+                "Check the reviewed Git host key.")
+        known = key.parent / "known_hosts"
+        try:
+            as_user("python3", "-IB", "-c",
+                    "import sys; f=open(sys.argv[1],'x'); f.write(sys.stdin.read()); f.close()",
+                    str(known), data=pin+"\n")
+        except subprocess.CalledProcessError:
+            require(as_user("cat", str(known)) == pin, "Existing Git host key differs. Review it before continuing.")
+        completed.append("Git host key verified")
     if not key.exists():
         require(not (metadata / "key").exists(), "Restore the original key before continuing.")
         as_user("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "harbor-" + owner, "-f", str(key))
