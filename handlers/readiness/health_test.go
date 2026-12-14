@@ -1,6 +1,7 @@
 package readiness
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ func TestManagedCertificateScope(t *testing.T) {
 
 func TestOfflineWindowsRemainSelectable(t *testing.T) {
 	m := models.Resource{"healthySince": "1000", "history": "[[1000,1,1,0],[1900,1,1,0],[2800,1,1,0],[3700,1,1,0],[4600,1,1,0],[5500,1,1,0]]"}
+	m["history"] = "[" + strings.Repeat("[999,1,1,1],", 420) + m["history"][1:]
 	windows := offlineWindows(m, 5500)
 	if len(windows) != 2 || windows[0] != (Interval{1900, 5500}) || windows[1] != (Interval{1000, 4600}) {
 		t.Fatal(windows)

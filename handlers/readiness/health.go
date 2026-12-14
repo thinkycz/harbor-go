@@ -97,8 +97,11 @@ func (r *Report) evidence(s models.Server, records []models.HandoverCheck, now t
 func offlineWindows(m models.Resource, checked int64) []Interval {
 	var rows [][]float64
 	since, _ := strconv.ParseInt(m["healthySince"], 10, 64)
-	if since <= 0 || json.Unmarshal([]byte(m["history"]), &rows) != nil || len(rows) == 0 || len(rows) > 288 {
+	if since <= 0 || json.Unmarshal([]byte(m["history"]), &rows) != nil || len(rows) == 0 {
 		return nil
+	}
+	if len(rows) > 288 {
+		rows = rows[len(rows)-288:]
 	}
 	var windows []Interval
 	prev := checked
