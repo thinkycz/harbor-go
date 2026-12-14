@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
+	"app/handlers/readiness"
 	"app/models"
 )
 
@@ -29,7 +30,19 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	var report strings.Builder
-	fmt.Fprintf(&report, "Harbor handover · %s · %s\n\n", label(server.Name), date.Now(r).UTC().Format(time.RFC3339))
+	fmt.Fprintf(&report, "Harbor inventory and recovery · %s · %s\n\n", label(server.Name), date.Now(r).UTC().Format(time.RFC3339))
+	health, err := readiness.Build(r, server)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if h := health.History; h != nil {
+		fmt.Fprintf(&report, "Server history · Forge retired and subscription cancelled · Owner confirmation recorded %s\n", h.RecordedAt.UTC().Format(time.RFC3339))
+	}
+	fmt.Fprintf(&report, "Operational health · %s · %s\n", health.Status, health.NextAction)
+	for _, b := range health.Recovery {
+		fmt.Fprintf(&report, "%s · %s · last restore verification %s · key available %t\n", label(b.Domain), b.Scope, label(b.Verified), b.Key)
+	}
+	report.WriteString("Confirm environment, shared uploads and revision separately. A database export alone cannot rebuild a website.\n")
 	report.WriteString("PRIVATE WORKING COPY · Keep credentials outside this report.\n[ ] Verify SSH, console access, release rollback and local backup restoration.\n[ ] Review sites, DNS, schedules, monitoring and external triggers.\n")
 	if len(observations) == 0 {
 		report.WriteString("Inventory unavailable. Run a server scan.\n")
@@ -80,7 +93,7 @@ func Show(r *web.Request) *web.Response {
 		if err == nil {
 			fmt.Fprintf(&report, "Last recorded attempt #%d · %s · %s · previous %s\n", last.OperationID, label(last.Status), label(last.Revision), label(last.Previous))
 		}
-		report.WriteString("[ ] Review linked resources, shared files, Git access and migration compatibility.\n[ ] Record approved window and rollback procedure. Pause competing deploy triggers.\n[ ] Verify manual deployment, revision, HTTPS, storage, database and logs.\n[ ] Confirm one worker and scheduler authority and independent renewal independently.\nRecovery contact and instructions ____________________\nExceptions and dated evidence ____________________\n")
+		report.WriteString("[ ] Review linked resources, shared files, Git access and migration compatibility.\n[ ] Record approved window and rollback procedure. Pause competing deploy triggers.\n[ ] Verify manual deployment, revision, HTTPS, storage, database and logs.\n[ ] Check worker and scheduler ownership and automatic certificate renewal.\nRecovery contact and instructions ____________________\nExceptions and dated evidence ____________________\n")
 	}
 	report.WriteString("\nRecovery guide\nKeep independent provider console and SSH access. If an attempt is unknown, reconnect, inspect the recorded operation and compare current with the last known healthy target. Never replay a migration on an unknown result.\nOn failed activation, verify restored nginx, worker ownership and the previous target. Use the reviewed rollback only with a compatible database. Restore backups into isolation before considering any production restore. Resume external triggers only when Harbor is idle and the original workflow is safe.\n[ ] Verify local monitoring, certificate renewal and public TLS. No external outage notification.\n[ ] Verify a staging renewal for each managed certificate, its timer, reload hook and live names.\n")
 	report.WriteString("\nLast recovery test and operator ____________________\n")

@@ -14,6 +14,7 @@ import (
 )
 
 type BackupReceipt struct {
+	RestoreMS int64  `json:"restoreMs,omitempty"`
 	Engine    string `json:"engine"`
 	Project   int64  `json:"project"`
 	Operation int64  `json:"operation"`
@@ -67,12 +68,13 @@ func verifyLocal(ctx context.Context, home string, server int64, name, engine st
 	if info.Manifest != "" && engine != "mysql" {
 		return errors.New("wrong database engine")
 	}
+	start := time.Now()
 	if err := restoreSnapshot(ctx, home, server, name, info.Manifest, engine, "", nil); err != nil {
 		return err
 	}
 	backupMu.Lock()
 	defer backupMu.Unlock()
-	if err := rememberBackup(backupDir(home, server), name, BackupReceipt{Project: project, Engine: engine, Operation: info.Operation}); err != nil {
+	if err := rememberBackup(backupDir(home, server), name, BackupReceipt{Project: project, Engine: engine, Operation: info.Operation, RestoreMS: time.Since(start).Milliseconds()}); err != nil {
 		return err
 	}
 	if info.Operation > 0 {
@@ -214,6 +216,7 @@ func Reverify(ctx context.Context, server int64, row LocalBackup, project int64,
 		return errors.New("snapshot changed")
 	}
 	Stage(ctx, "Restoring the encrypted snapshot in isolation")
+	start := time.Now()
 	err = restoreSnapshot(ctx, home, server, row.File, "", engine, "", nil)
 	backupMu.Lock()
 	defer backupMu.Unlock()
@@ -227,7 +230,7 @@ func Reverify(ctx context.Context, server int64, row LocalBackup, project int64,
 		}
 		return err
 	}
-	return rememberBackup(dir, row.File, BackupReceipt{Project: project, Operation: row.Operation, Engine: engine})
+	return rememberBackup(dir, row.File, BackupReceipt{Project: project, Operation: row.Operation, Engine: engine, RestoreMS: time.Since(start).Milliseconds()})
 }
 func SnapshotProject(row LocalBackup) int64 {
 	m := snapshotPattern.FindStringSubmatch(row.File)

@@ -73,9 +73,9 @@ def collect(scope, now):
         db.close()
     lineages = json.loads(Path('/etc/harbor/renewals.json').read_text())
     names = [name for domains in lineages.values() for name in domains]
-    require(sorted(names)==sorted(config['renewals']) and len(names)==len(set(names))==12
-            and len(lineages)==10 and all(re.fullmatch('[a-z0-9][a-z0-9.-]+',n) for n in names)
-            and all(lineages.values()), 'Expected ten lineages with twelve distinct hostnames')
+    require(sorted(names)==sorted(config['renewals']) and len(names)==len(set(names))
+            and lineages and all(re.fullmatch('[a-z0-9][a-z0-9.-]+',n) for n in names)
+            and all(lineages.values()), 'Expected one tracked lineage per configured hostname')
     proofs = {}
     pending = []
     for lineage, domains in lineages.items():
@@ -91,8 +91,8 @@ def collect(scope, now):
                 workers=config['workers'], schedulers=list(config['schedulers']),
                 services=config['services'], renewals=config['renewals'],
                 pending=pending, decision='NO-GO' if pending or not result['complete'] else 'REVIEW REQUIRED',
-                manualChecks=['Harbor offline','Worker and scheduler execution','Recovery access',
-                              'Fresh inventory and handovers','Account terms and billing'])
+                manualChecks=['Separate one-hour Harbor-offline test','Worker and scheduler execution','Recovery access',
+                              'Fresh inventory and recovery evidence'])
 
 
 if __name__ == '__main__':

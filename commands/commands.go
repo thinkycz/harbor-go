@@ -8,5 +8,5 @@ var All = []laravel.Command{
 	&GoRelease{},
 	&AdminTask{},
 	&Continuity{},
-	&Monitor{}, &Control{},
+	&RetirementHistory{}, &Monitor{}, &Control{},
 }

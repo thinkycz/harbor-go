@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"app/models"
+	"app/services"
 	"go.laravel.com/date"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 )
 
 type Check struct {
+	Status        string `json:"status"`
 	EvidenceScope string `json:"evidenceScope,omitempty"`
 	Key           string `json:"key"`
 	Label         string `json:"label"`
@@ -31,6 +33,14 @@ type Group struct {
 	Checks []Check `json:"checks"`
 }
 type Report struct {
+	Status       string      `json:"status"`
+	NextAction   string      `json:"nextAction"`
+	History      *History    `json:"history,omitempty"`
+	ForgeRetired bool        `json:"forgeRetired"`
+	Observation  Observation `json:"observation"`
+	Renewals     []Check     `json:"renewals"`
+	Recovery     []Recovery  `json:"recovery"`
+
 	Decision string  `json:"decision"`
 	Blockers int     `json:"blockers"`
 	Groups   []Group `json:"groups"`
@@ -72,6 +82,7 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 	if err != nil {
 		return out, err
 	}
+	out.evidence(s, records, now)
 	inv := map[string][]models.Resource{}
 	for _, o := range rows {
 		if o.CheckedAt != nil && o.Issue == "" && !o.CheckedAt.After(now) && now.Sub(*o.CheckedAt) <= 15*time.Minute {
@@ -108,7 +119,10 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		}
 	}
 	server.add("schedules", "Legacy renewal jobs retired", jobs == 0 && len(inv["systemCron"]) > 0, fmt.Sprintf("%d legacy schedules", jobs))
-	for _, pair := range [][2]string{{"console", "Provider recovery session tested"}, {"ssh", "SSH ownership and interactive administration verified"}, {"dependencies", "Cron, database grants and Forge dependencies reconciled"}, {"queues", "Worker processing and scheduled work verified"}, {"terms", "Account terms, billing and disconnection effects reviewed"}} {
+	for _, pair := range [][2]string{{"console", "Provider recovery session tested"}, {"ssh", "SSH ownership and interactive administration verified"}, {"dependencies", "Scheduled tasks, database permissions and external dependencies reviewed"}, {"queues", "Worker processing and scheduled work verified"}, {"terms", "Account terms, billing and disconnection effects reviewed"}} {
+		if pair[0] == "terms" && out.ForgeRetired {
+			continue
+		}
 		server.witness(pair[0], pair[1], records, now)
 	}
 	monitor := models.Resource{}
@@ -158,9 +172,13 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			server.add("alias-"+name, "Review certificate coverage for "+name, false, "Link the hostname to a managed website or correct the monitor configuration.")
 		}
 	}
+	out.continuity(&server, monitor, records, now, supervised && schedules > 0 && fresh)
+	out.renewals(inv["certificates"], now)
+	files, backupErr := services.LocalBackups(s.ID)
 	out.Groups = append(out.Groups, server)
 	seen := map[string]bool{}
 	for _, p := range projects {
+		b := recovery(p, files, backupErr == nil, now)
 		live := models.Resource{}
 		for _, v := range inv["projects"] {
 			if v["root"] == p.Root {
@@ -175,6 +193,8 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		if len(ds) > 0 {
 			d = ds[0]
 		}
+		b.PreviousRecorded = d.Status == "success" && d.Previous != ""
+		out.Recovery = append(out.Recovery, b)
 		g := Group{Name: p.Name, ID: p.ID, Scope: scope(server.Scope, p.ID, p.Domain, p.Repo, p.Branch, p.Root, live["revision"], live["current"], p.Settings.V["trigger"], p.Settings.V["workflow"])}
 		if key := p.Settings.V["deployKey"]; key != "" {
 			g.Scope = scope(g.Scope, key)
@@ -186,6 +206,21 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			g.add("release", "Live Harbor revision", !seen[p.Root] && d.Status == "success" && d.Revision != "" && (d.Revision == live["revision"] || p.Settings.V["interactive"] == "postgres" && len(live["revision"]) == 12 && strings.HasPrefix(d.Revision, live["revision"])) && d.Candidate != "" && d.Candidate == live["current"] && p.Owner == live["owner"] && !strings.HasPrefix(p.Settings.V["workflow"], "blocked-"), live["revision"])
 		}
 		seen[p.Root] = true
+		if p.Settings.V["interactive"] == "postgres" && p.Kind == "Laravel Go" {
+			names := strings.Fields(monitor["serviceNames"])
+			prefix := "harbor-" + p.Owner + "-"
+			var missing []string
+			for _, suffix := range []string{"web.service", "worker-0.service", "schedule.timer"} {
+				if !slices.Contains(names, prefix+suffix) {
+					missing = append(missing, prefix+suffix)
+				}
+			}
+			message := "Web, worker and scheduler timer included in monitoring."
+			if len(missing) > 0 {
+				message = "Review service coverage in Monitoring. Missing " + strings.Join(missing, ", ")
+			}
+			g.add("serviceCoverage", "Application service monitoring", fresh && len(missing) == 0, message)
+		}
 		if p.Settings.V["trigger"] == "" && p.Settings.V["interactive"] == "postgres" {
 			g.witness("independent", "Confirm this site has no external deployment trigger", records, now)
 		} else {
@@ -211,7 +246,14 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		}
 		g.add("tls", "Independent certificate and active timer", active, cert["localTLS"]+" "+cert["renewalFailure"])
 		g.add("rehearsal", "Independent renewal tested", active && rehearsed(cert, now), "Run a staging renewal in Certificates and verify all names.")
-		g.add("monitor", "Monitor covers route and all certificate names", active && covered(monitor, p.Domain, cert["domains"]), cert["domains"])
+		detail := cert["domains"]
+		for _, host := range strings.Fields(cert["domains"]) {
+			if !slices.Contains(strings.Fields(monitor["renewalHosts"]), host) {
+				detail = "Missing renewal monitoring for " + host + ". Review certificate coverage before updating Monitoring."
+				break
+			}
+		}
+		g.add("monitor", "Monitor covers route and all certificate names", active && covered(monitor, p.Domain, cert["domains"]), detail)
 		if p.Kind == "Laravel PHP" {
 			dbReview := latest[p.ID]["database"]
 			policy := latest[p.ID]["schedule"]
@@ -240,6 +282,8 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 					label += " · Compare the declared policy with current cron entries"
 				}
 				g.add("schedulePolicy", "Scheduler policy", match, label)
+			} else {
+				g.add("schedulePolicy", "Scheduler policy", false, "Review whether this site should run scheduled tasks.")
 			}
 		}
 		for _, pair := range [][2]string{{"git", "Independent repository access verified"}, {"recovery", "Rollback and shared files verified"}, {"resources", "Application data, workers and schedules verified"}} {
@@ -252,6 +296,13 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			if !c.Passed {
 				out.Blockers++
 			}
+		}
+	}
+	out.summarize(complete, monitor)
+	for _, item := range inv["monitoring"] {
+		if item["severity"] == "critical" {
+			out.Status = "critical"
+			out.NextAction = "Open Monitoring to investigate the failed check."
 		}
 	}
 	out.Decision = "NO-GO"
@@ -293,6 +344,8 @@ func Store(r *web.Request) *web.Response {
 		Scope          string `json:"scope"`
 		Reference      string `json:"reference"`
 		Evidence       string `json:"evidence"`
+		Start          int64  `json:"start"`
+		End            int64  `json:"end"`
 		ConfirmOffline bool   `json:"confirmOffline"`
 		Revoke         bool   `json:"revoke"`
 	}]()
@@ -301,7 +354,7 @@ func Store(r *web.Request) *web.Response {
 	}
 	if f.Revoke {
 		f.Reference = ""
-	} else if f.Key != "offline" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{2,79}$`).MatchString(f.Reference) {
+	} else if f.Key != "offline_hour" && f.Key != "observation" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{2,79}$`).MatchString(f.Reference) {
 		return web.Invalid("reference", "Enter a private record label without credentials.")
 	}
 	report, err := Build(r, s)
@@ -318,10 +371,17 @@ func Store(r *web.Request) *web.Response {
 				expected = c.EvidenceScope
 			}
 			if c.Manual && c.Key == f.Key && expected == f.Scope {
-				if c.Key == "offline" && !f.Revoke {
+				if c.Key == "offline_hour" && !f.Revoke {
+					o := report.Observation
+					if !f.ConfirmOffline || o.OfflineStart == 0 || o.OfflineStart != f.Start || o.OfflineEnd != f.End {
+						return web.Invalid("reference", "Confirm the exact interval with Harbor closed.")
+					}
+					f.Reference = offlineReference(f.Start, f.End)
+				}
+				if c.Key == "observation" && !f.Revoke {
 					f.Reference = reviewedSamples(f.Evidence, g.Scope, expected, date.Now(r))
-					if f.Reference == "" || !f.ConfirmOffline {
-						return web.Invalid("reference", "Review the scoped observation report and confirm Harbor stayed offline.")
+					if f.Reference == "" || report.Observation.HealthyHours < 168 {
+						return web.Invalid("reference", "Review the seven-day report for this monitoring configuration.")
 					}
 				}
 				e := models.HandoverCheck{ServerID: s.ID, ProjectID: g.ID, Scope: expected, Criterion: c.Key, Reference: f.Reference}
@@ -339,7 +399,7 @@ func Store(r *web.Request) *web.Response {
 func BeforeObservation(report Report) error {
 	for _, g := range report.Groups {
 		for _, c := range g.Checks {
-			if !c.Passed && !slices.Contains([]string{"rotation", "observation", "offline", "terms"}, c.Key) {
+			if !c.Passed && !slices.Contains([]string{"rotation", "observation", "offline", "offline_hour", "terms"}, c.Key) {
 				return fmt.Errorf("complete %s · %s before starting observation", g.Name, c.Label)
 			}
 		}

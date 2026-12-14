@@ -81,7 +81,7 @@ func TestRestoreEngines(t *testing.T) {
 				t.Fatal(e)
 			}
 			rows, e := LocalBackups(1)
-			if e != nil || len(rows) != 1 || rows[0].Verified == "" || rows[0].Project != 7 {
+			if e != nil || len(rows) != 1 || rows[0].Verified == "" || rows[0].Project != 7 || rows[0].RestoreMS <= 0 {
 				t.Fatal(rows, e)
 			}
 			dest := filepath.Join(home, "copy.sparseimage")
@@ -90,6 +90,17 @@ func TestRestoreEngines(t *testing.T) {
 			}
 			if st, err := os.Stat(dest); err != nil || st.Size() == 0 {
 				t.Fatal("missing recovery image")
+			}
+			path := filepath.Join(backupDir(home, 1), name)
+			if err := os.Truncate(path, rows[0].Size/2); err != nil {
+				t.Fatal(err)
+			}
+			damaged, err := LocalBackups(1)
+			if err != nil || len(damaged) != 1 || damaged[0].Verified != "" {
+				t.Fatal("changed snapshot kept verification", err)
+			}
+			if Reverify(t.Context(), 1, damaged[0], 7, engine) == nil {
+				t.Fatal("accepted truncated encrypted snapshot")
 			}
 		})
 	}

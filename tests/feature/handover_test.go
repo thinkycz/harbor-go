@@ -46,3 +46,42 @@ func TestObservationWaitsForHandoverButNotScheduledRenewal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRetirementIsHistoricalAndScoped(t *testing.T) {
+	c := tests.New(t)
+	ctx := c.Context()
+	for _, host := range []string{"original", "new"} {
+		s := models.Server{Name: host, Host: host, CheckedAt: date.Now(ctx)}
+		if err := model.Create(ctx, &s); err != nil {
+			t.Fatal(err)
+		}
+		if host == "original" {
+			for range 2 {
+				if err := readiness.RecordRetirement(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		r, err := readiness.Build(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, item := range r.Groups[0].Checks {
+			if item.Key == "terms" {
+				found = true
+			}
+		}
+		if r.ForgeRetired != (host == "original") || found == r.ForgeRetired || r.Status != "unknown" {
+			t.Fatalf("history or health leaked on %s", host)
+		}
+	}
+	rows, err := model.Query[models.HandoverCheck]().Get(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatal("history is not idempotent", err)
+	}
+	c.GetJSON("/servers/1/readiness").AssertJSONPath("history.ownerConfirmed", true).AssertJSONPath("history.provider", "Forge")
+	c.GetJSON("/servers/2/readiness").AssertJSONPath("forgeRetired", false)
+	c.PostJSON("/servers/2/readiness", map[string]any{"key": "forge-retired", "reference": "test"}).AssertStatus(422)
+	c.PostJSON("/servers/1/readiness", map[string]any{"key": "offline_hour", "confirmOffline": true}).AssertStatus(422)
+}

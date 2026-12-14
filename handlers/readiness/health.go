@@ -1,0 +1,244 @@
+package readiness
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"app/models"
+	"app/services"
+	"go.laravel.com/model"
+)
+
+const retired = "forge-retired"
+
+type History struct {
+	Provider       string    `json:"provider"`
+	RecordedAt     time.Time `json:"recordedAt"`
+	OwnerConfirmed bool      `json:"ownerConfirmed"`
+}
+
+func RecordRetirement(ctx context.Context, s models.Server) error {
+	records, err := model.Query[models.HandoverCheck]().WhereEq("server_id", s.ID).WhereEq("criterion", retired).Get(ctx)
+	if err != nil || len(records) > 0 {
+		return err
+	}
+	return model.Create(ctx, &models.HandoverCheck{ServerID: s.ID, Criterion: retired, Scope: scope(s.ID, s.Host, s.Port), Reference: "Owner confirmed Forge retirement and subscription cancellation"})
+}
+
+type Observation struct {
+	Active          bool  `json:"active"`
+	Since           int64 `json:"since,omitempty"`
+	Checked         int64 `json:"checked"`
+	HealthyHours    int   `json:"healthyHours"`
+	RequiredHours   int   `json:"requiredHours"`
+	Verified        bool  `json:"verified"`
+	OfflineVerified bool  `json:"offlineVerified"`
+	OfflineStart    int64 `json:"offlineStart,omitempty"`
+	OfflineEnd      int64 `json:"offlineEnd,omitempty"`
+	Routes          int   `json:"routes"`
+	Alerts          int   `json:"alerts"`
+}
+type Recovery struct {
+	RestoreMS        int64      `json:"restoreMs,omitempty"`
+	PreviousRecorded bool       `json:"previousRecorded"`
+	ProjectID        int64      `json:"projectId"`
+	Domain           string     `json:"domain"`
+	Latest           *time.Time `json:"latest,omitempty"`
+	Verified         string     `json:"verified,omitempty"`
+	Scope            string     `json:"scope"`
+	Key              bool       `json:"keyAvailable"`
+	Readable         bool       `json:"readable"`
+}
+
+func recovery(p models.Project, files []services.LocalBackup, readable bool, now time.Time) Recovery {
+	r := Recovery{ProjectID: p.ID, Domain: p.Domain, Scope: "Unknown", Readable: readable}
+	for _, f := range files {
+		if services.SnapshotProject(f) != p.ID || f.Created.After(now) || r.Latest != nil && !f.Created.After(*r.Latest) {
+			continue
+		}
+		r.Latest = &f.Created
+		r.Key = f.Key
+		r.Scope = "Database"
+		if strings.HasSuffix(f.File, ".tar.gz.age") {
+			r.Scope = "Release files"
+		}
+		r.Verified = ""
+		r.RestoreMS = 0
+		if t, e := time.Parse(time.RFC3339, f.Verified); e == nil && !t.After(now) && t.Unix() >= f.Created.Unix() && f.Project == p.ID {
+			r.Verified = f.Verified
+			r.RestoreMS = f.RestoreMS
+		}
+	}
+	return r
+}
+
+func (r *Report) evidence(s models.Server, records []models.HandoverCheck, now time.Time) {
+	for _, e := range records {
+		if e.Criterion == retired && e.ProjectID == 0 && e.ServerID == s.ID && e.Reference != "" && !e.CreatedAt.After(now) {
+			r.ForgeRetired = true
+			r.History = &History{"Forge", e.CreatedAt, true}
+			return
+		}
+	}
+}
+
+// Use only the contiguous tail of successful host samples for an offline review.
+// An operator must separately confirm that the desktop was closed for the interval.
+func offlineWindow(m models.Resource, checked int64) (int64, int64) {
+	var rows [][]float64
+	since, _ := strconv.ParseInt(m["healthySince"], 10, 64)
+	if since <= 0 || json.Unmarshal([]byte(m["history"]), &rows) != nil || len(rows) == 0 {
+		return 0, 0
+	}
+	prev := checked
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		if len(row) < 4 || row[3] != 0 || row[0] != float64(int64(row[0])) {
+			break
+		}
+		at := int64(row[0])
+		if at < since || i == len(rows)-1 && at != checked || i < len(rows)-1 && (at >= prev || prev-at > 900) {
+			break
+		}
+		if checked-at >= 3600 {
+			return at, checked
+		}
+		prev = at
+	}
+	return 0, 0
+}
+
+func (r *Report) continuity(g *Group, m models.Resource, records []models.HandoverCheck, now time.Time, ok bool) {
+	o := &r.Observation
+	o.RequiredHours = 168
+	o.Checked, _ = strconv.ParseInt(m["checked"], 10, 64)
+	o.Routes, _ = strconv.Atoi(m["routes"])
+	o.Alerts, _ = strconv.Atoi(m["alerts"])
+	since, _ := strconv.ParseInt(m["healthySince"], 10, 64)
+	active := ok && m["state"] == "Healthy" && m["observing"] == "yes" && since > 0 && since <= o.Checked && o.Routes > 0 && o.Alerts == 0
+	o.Active = active
+	if active {
+		o.Since = since
+		o.HealthyHours = int((o.Checked - since) / 3600)
+		o.OfflineStart, o.OfflineEnd = offlineWindow(m, o.Checked)
+	}
+	expected := observationScope(g.Scope, m)
+	for _, key := range []string{"observation", "offline_hour"} {
+		c := Check{Key: key, Manual: true, EvidenceScope: expected, Label: "Seven days of continuous monitoring", Detail: "Collecting server samples. A scope change, incident or gap over 15 minutes resets continuity."}
+		if key == "offline_hour" {
+			c.Label = "Harbor closed for one hour"
+			c.Detail = "Close Harbor for at least 65 minutes, reopen and refresh inventory. Confirm a full hour of successful samples while it was closed."
+		}
+		for _, e := range records {
+			if e.ProjectID != 0 || e.Criterion != key {
+				continue
+			}
+			if active && e.Scope == expected && e.Reference != "" && !e.CreatedAt.After(now) && now.Sub(e.CreatedAt) < 90*24*time.Hour {
+				c.Passed = true
+				c.Detail = "Evidence reviewed " + e.CreatedAt.Format("2006-01-02")
+				if key == "offline_hour" {
+					c.Detail += " · " + e.Reference
+				}
+			}
+			break
+		}
+		if key == "observation" {
+			c.Passed = c.Passed && o.HealthyHours >= 168
+			o.Verified = c.Passed
+		} else {
+			o.OfflineVerified = c.Passed
+		}
+		g.Checks = append(g.Checks, c)
+	}
+}
+
+func (r *Report) renewals(certs []models.Resource, now time.Time) {
+	for _, c := range certs {
+		names := strings.Fields(c["domains"])
+		if len(names) == 0 {
+			continue
+		}
+		passed := true
+		for _, n := range names {
+			passed = passed && servedRotation(n, certs, now)
+		}
+		item := Check{Key: "rotation", Label: strings.Join(names, ", "), Passed: passed, Detail: "Waiting for a scheduled renewal and verified reload on every name.", Status: "collecting_evidence"}
+		if passed {
+			item.Status = "healthy"
+			item.Detail = "Scheduled renewal verified " + c["lastRenewal"]
+		}
+		if c["renewalFailure"] != "" || c["timer"] != "Enabled" || c["review"] != "" {
+			item.Passed = false
+			item.Status = "review"
+			item.Detail = "Review the timer and certificate in Certificates. " + c["renewalFailure"]
+		}
+		if days, err := strconv.Atoi(c["days"]); err == nil && days < 0 {
+			item.Status = "critical"
+			item.Detail = "Certificate expired. Review Certificates now."
+			item.Passed = false
+		}
+		r.Renewals = append(r.Renewals, item)
+	}
+}
+
+func (r *Report) summarize(fresh bool, monitor models.Resource) {
+	r.Status = "healthy"
+	rank := []string{"healthy", "collecting_evidence", "review", "unknown", "warning", "critical"}
+	raise := func(status string) {
+		if slices.Index(rank, status) > slices.Index(rank, r.Status) {
+			r.Status = status
+		}
+	}
+	if !fresh || len(r.Renewals) == 0 || len(r.Recovery) == 0 {
+		raise("unknown")
+	}
+	for _, c := range r.Renewals {
+		raise(c.Status)
+	}
+	for _, b := range r.Recovery {
+		if !b.Readable {
+			raise("unknown")
+		} else if !b.Key || b.Verified == "" {
+			raise("review")
+		}
+	}
+	for i := range r.Groups {
+		for j := range r.Groups[i].Checks {
+			c := &r.Groups[i].Checks[j]
+			c.Status = "healthy"
+			if !c.Passed {
+				c.Status = "review"
+				switch {
+				case c.Key == "monitoring" && monitor["state"] == "Degraded":
+					c.Status = "warning"
+					c.Detail = "Open Monitoring for incident details."
+				case !fresh && !c.Manual, c.Key == "inventory":
+					c.Status = "unknown"
+					c.Detail = "Refresh inventory to check this item."
+				case (c.Key == "observation" || c.Key == "offline_hour") && !r.Observation.Active:
+					c.Status = "unknown"
+					c.Detail = "Refresh inventory and check server monitoring."
+				case c.Key == "observation" || c.Key == "offline_hour":
+					c.Status = "collecting_evidence"
+
+				case c.Key == "monitoring" && (monitor["state"] == "" || monitor["state"] == "Stale"):
+					c.Status = "unknown"
+				}
+				raise(c.Status)
+			}
+		}
+	}
+	if r.Observation.Alerts > 0 {
+		raise("warning")
+	}
+	r.NextAction = map[string]string{"healthy": "Keep monitoring enabled.", "unknown": "Refresh inventory and check local backup access.", "review": "Review the listed website checks and recovery coverage.", "collecting_evidence": "Check observation progress and wait for scheduled renewals.", "warning": "Open Monitoring to investigate current incidents.", "critical": "Review the affected certificate or service immediately."}[r.Status]
+}
+
+func offlineReference(start, end int64) string {
+	return fmt.Sprintf("%s – %s UTC", time.Unix(start, 0).UTC().Format("2006-01-02 15:04"), time.Unix(end, 0).UTC().Format("2006-01-02 15:04"))
+}

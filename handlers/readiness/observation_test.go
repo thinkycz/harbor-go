@@ -43,3 +43,52 @@ func TestAliasActivationEvidence(t *testing.T) {
 		t.Fatal("future event")
 	}
 }
+
+func TestIndependentWindows(t *testing.T) {
+	now := time.Unix(4600, 0)
+	m := models.Resource{"checked": "4600", "state": "Healthy", "observing": "yes", "healthySince": "1000", "routes": "14", "alerts": "0", "history": "[[1000,1,1,0],[1900,1,1,0],[2800,1,1,0],[3700,1,1,0],[4600,1,1,0]]"}
+	review := models.HandoverCheck{Criterion: "offline_hour", Scope: observationScope("test", m), Reference: "confirmed interval", CreatedAt: now}
+	read := func() Observation {
+		var r Report
+		r.continuity(&Group{Scope: "test"}, m, []models.HandoverCheck{review}, now, true)
+		return r.Observation
+	}
+	o := read()
+	if !o.OfflineVerified || o.OfflineStart != 1000 || o.OfflineEnd != 4600 || o.HealthyHours != 1 || o.Verified {
+		t.Fatal(o)
+	}
+	m["routeHosts"] = "changed.test"
+	if read().OfflineVerified {
+		t.Fatal("review survived changed scope")
+	}
+	for _, bad := range []string{"[1901,1,1,0]", "[1900,1,1,1]", "[1900]"} {
+		copy := m["history"]
+		m["history"] = strings.Replace(copy, "[1900,1,1,0]", bad, 1)
+		if read().OfflineStart != 0 {
+			t.Fatal(bad)
+		}
+		m["history"] = copy
+	}
+	m["state"] = "Degraded"
+	if read().HealthyHours != 0 || read().OfflineStart != 0 {
+		t.Fatal("unhealthy interval credited")
+	}
+}
+
+func TestMonitoringAlertsAndStaleChecks(t *testing.T) {
+	r := Report{Groups: []Group{{Checks: []Check{{Key: "monitoring"}, {Key: "release"}}}}}
+	r.summarize(false, models.Resource{})
+	if r.Status != "unknown" || r.Groups[0].Checks[1].Status != "unknown" {
+		t.Fatal(r)
+	}
+	r.Observation.Alerts = 1
+	r.summarize(true, models.Resource{"state": "Degraded"})
+	if r.Status != "warning" {
+		t.Fatal(r)
+	}
+	r.renewals([]models.Resource{{"domains": "app.test", "days": "-1"}}, time.Now())
+	r.summarize(true, models.Resource{})
+	if r.Status != "critical" {
+		t.Fatal(r)
+	}
+}
