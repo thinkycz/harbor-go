@@ -40,6 +40,7 @@ const sections: Record<string, [string, string[]]> = {
 
 type Issue = { check: string; detail: string; tab: string; nextAction: string };
 export default function Server({
+    readiness,
     dependencies = {},
     attention = [],
     server,
@@ -48,6 +49,7 @@ export default function Server({
     websites = {},
     audits = [],
 }: {
+    readiness?: { status: string; nextAction: string; checks: { label: string; state: string; tab: string }[] };
     dependencies?: Record<string, string[]>;
     attention?: Issue[];
     server: Machine;
@@ -74,6 +76,32 @@ export default function Server({
             subtitle={server.name + ' · ' + server.remoteUser + '@' + server.host}
             action={!restricted && section !== 'settings' && <Scan server={server.id} />}
         >
+            {readiness && (section === 'overview' || section === 'software') && (
+                <details className="surface p-5" open={section === 'software'}>
+                    <summary className="cursor-pointer font-medium">
+                        Server readiness · {readiness.status.replaceAll('_', ' ')}
+                        <span className="ml-2 text-sm text-slate-500">
+                            {readiness.checks.filter((c) => c.state === 'Verified').length} of {readiness.checks.length}{' '}
+                            verified
+                        </span>
+                    </summary>
+                    <p className="my-3 text-sm">{readiness.nextAction}</p>
+                    <div className="grid gap-x-6 md:grid-cols-2">
+                        {readiness.checks.map((c) => (
+                            <Link
+                                key={c.label}
+                                className="flex justify-between gap-3 border-t py-2 text-sm"
+                                href={'/servers/' + server.id + '?tab=' + c.tab}
+                            >
+                                <span>{c.label}</span>
+                                <span className={c.state === 'Verified' ? 'text-teal-700' : 'text-right font-medium'}>
+                                    {c.state} →
+                                </span>
+                            </Link>
+                        ))}
+                    </div>
+                </details>
+            )}
             {(section === 'overview' || section === 'maintenance') && (
                 <ServerSetup server={server} inventory={inventory} />
             )}

@@ -113,6 +113,32 @@ export default function Detail({
                 .join(' · ')}
             action={<DeployNow project={p} deployments={deployments} />}
         >
+            {tab === 'overview' && p.settings.provision && (
+                <section className="surface space-y-3 p-5">
+                    <strong>Website resources</strong>
+                    {Object.entries(groups).map(([key, kinds]) => {
+                        const linked = resources.filter((o) => kinds.includes(o.kind));
+                        const states = linked.flatMap((o) =>
+                            o.items.map(
+                                (item) =>
+                                    item.name +
+                                    ' · ' +
+                                    (o.issue ? 'Unverified' : item.state || item.status || 'Linked'),
+                            ),
+                        );
+                        return (
+                            <Link
+                                key={key}
+                                href={base + '?tab=' + key}
+                                className="flex flex-wrap justify-between gap-2 border-t pt-3 text-sm"
+                            >
+                                <span>{titles[key]} →</span>
+                                <span className="min-w-0 break-all">{states.join(', ') || 'Review associations'}</span>
+                            </Link>
+                        );
+                    })}
+                </section>
+            )}
             {['overview', 'services'].includes(tab) && <ManagedServices project={p} server={server} />}
             {['overview', 'deployments'].includes(tab) &&
                 databaseReview?.id > 0 &&

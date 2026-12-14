@@ -37,7 +37,7 @@ export function InstallSoftware({
                 timezone,
             });
             set(r.message);
-            router.reload({ only: ['server', 'operations', 'inventory'] });
+            router.reload({ only: ['server', 'operations', 'inventory', 'readiness', 'attention'] });
         } catch {
             set('Check administrator access and Activity before continuing.');
         } finally {
@@ -64,7 +64,9 @@ export function Software({
     dependencies: Record<string, string[]>;
 }) {
     const [zone, setZone] = useState(new URLSearchParams(location.search).get('timezone') || 'UTC');
-    const [history, save] = useState<{ stage: string; status: string; spec: Record<string, string> }[]>([]);
+    const [history, save] = useState<
+        { stage: string; operationId: number; updatedAt: string; status: string; spec: Record<string, string> }[]
+    >([]);
     const [software, pick] = useState('php8.4');
     useEffect(() => {
         void fetch('/servers/' + server.id + '/server-provisions', { cache: 'no-store' })
@@ -73,12 +75,11 @@ export function Software({
             .catch(() => save([]));
     }, [server.id, inventory]);
     const tools = inventory.find((i) => i.kind === 'runtimes')?.items ?? [];
-    const latest = history.find(
-        (h) => h.status === 'success' && ['base', 'recover', 'refresh', 'reboot', 'bootstrap'].includes(h.stage),
-    );
+    const latest = history.find((h) => ['base', 'recover', 'refresh', 'reboot', 'bootstrap'].includes(h.stage));
     const ready =
-        latest?.stage === 'reboot' ||
-        ((latest?.stage === 'base' || latest?.stage === 'recover') && latest.spec.reboot !== 'yes');
+        latest?.status === 'success' &&
+        (latest.stage === 'reboot' ||
+            ((latest?.stage === 'base' || latest?.stage === 'recover') && latest.spec.reboot !== 'yes'));
     return (
         <div className="space-y-4">
             <details className="surface space-y-3 p-5" open={location.search.includes('fresh=1') && !ready}>
@@ -100,18 +101,20 @@ export function Software({
                             software=""
                             timezone={zone}
                             label={
-                                latest?.stage === 'base' || latest?.stage === 'recover'
-                                    ? 'Review reboot'
-                                    : latest?.stage === 'refresh'
-                                      ? 'Review base installation'
-                                      : 'Review next step'
+                                latest && latest.status !== 'success'
+                                    ? 'Review recovery'
+                                    : latest?.stage === 'base' || latest?.stage === 'recover'
+                                      ? 'Review reboot'
+                                      : latest?.stage === 'refresh'
+                                        ? 'Review base installation'
+                                        : 'Review next step'
                             }
                         />
                     </>
                 )}
                 {history.map((h, i) => (
                     <p key={i}>
-                        {h.stage} · {h.status}
+                        {h.stage} · {h.status} · Activity #{h.operationId} · {new Date(h.updatedAt).toLocaleString()}
                     </p>
                 ))}
             </details>

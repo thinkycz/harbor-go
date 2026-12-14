@@ -118,5 +118,9 @@ func Show(r *web.Request) *web.Response {
 			dependencies[tool] = append(dependencies[tool], p.Domain)
 		}
 	}
-	return inertia.Render("Server", inertia.Props{"dependencies": dependencies, "attention": actions.Attention(inventory, time.Now()), "websites": hosts, "audits": audits, "server": s, "inventory": inventory, "operations": ops})
+	history, err := actions.ServerHistory(r, s.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	return inertia.Render("Server", inertia.Props{"readiness": actions.ServerReadiness(inventory, history, time.Now()), "dependencies": dependencies, "attention": actions.Attention(inventory, time.Now()), "websites": hosts, "audits": audits, "server": s, "inventory": inventory, "operations": ops})
 }

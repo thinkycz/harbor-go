@@ -147,6 +147,8 @@ func (t Task) recovery() string {
 	switch {
 	case strings.Contains(title, "backup") || strings.Contains(title, "back up") || strings.Contains(title, "restore"):
 		return "Check the snapshot and recovery key, then test the restore on this Mac."
+	case strings.Contains(title, "server setup"):
+		return "Verify SSH access and the last completed step in Software before reviewing recovery."
 	case strings.Contains(title, "provision") || strings.Contains(title, "setup"):
 		return "Inspect completed steps before resuming the saved website setup."
 	case strings.Contains(title, "deploy") || strings.Contains(title, "rollback"):

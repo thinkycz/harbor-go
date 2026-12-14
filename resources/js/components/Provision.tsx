@@ -61,11 +61,13 @@ interface Result {
 export default function Provision({ servers, plans }: { servers: Machine[]; plans: Plan[] }) {
     const prefs = useDefaults();
     const [directory, choose] = useState('');
+    const [missingKeys, setMissingKeys] = useState<string[]>([]);
     const [hint, explain] = useState('');
     const [extensions, setExtensions] = useState<string[]>([]);
     const [requirements, compare] = useState<Requirement[]>([]);
     async function detect(refresh = false) {
         setPending(true);
+        if (refresh) compare([]);
         explain('Checking the repository and runtime…');
         try {
             const d = await postLocal<{
@@ -80,6 +82,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                 environment: refresh ? spec.environment : '',
             });
             compare(d.compatibility ?? []);
+            setMissingKeys(d.missingKeys ?? []);
             setExtensions(
                 (d.requirements ?? [])
                     .filter((v) => /^ext-(gd|redis|pgsql|soap|gmp|ldap|imagick)$/.test(v))
@@ -96,7 +99,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                     ...spec,
                     node: d.spec.node || '',
                     goVersion: d.spec.goVersion || '',
-                    php: d.spec.php || spec.php,
+                    php: spec.php,
                 });
             } else
                 set({
@@ -133,7 +136,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
     const [pending, setPending] = useState(false);
     const [result, setResult] = useState<Result>();
     const [plan, setPlan] = useState<Plan>();
-    const title = ['', 'Project', 'Repository', 'Runtime', 'Review', 'Deploy key'][step];
+    const stages = ['Repository', 'Application', 'Environment', 'Infrastructure', 'Configuration', 'Deploy'];
     const selected = servers.find((s) => s.id === spec.serverId) ?? servers[0];
     const postgres = spec.kind === 'Laravel Go + PostgreSQL';
     const php = spec.kind === 'Laravel PHP';
@@ -157,7 +160,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                     publicKey: res.publicKey ?? '',
                     status: res.ok ? 'finish' : 'prepare',
                 });
-                setStep(5);
+                setStep(6);
             }
             if (res.ok && phase === 'finish') router.visit('/operations/' + res.operationId);
         } catch {
@@ -254,7 +257,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             set(item.spec);
                             setPlan(item);
                             setResult(undefined);
-                            setStep(5);
+                            setStep(6);
                         }}
                     >
                         Resume {item.spec.name}
@@ -263,17 +266,44 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
             </div>
         );
     return (
-        <Panel title={step === 5 ? 'Deploy key' : postgres ? step + ' / 3 · ' + title : step + ' / 4 · ' + title}>
+        <Panel title={plan ? 'Deploy key' : step + ' / 6 · ' + stages[step - 1]}>
+            <ol className="grid grid-cols-3 gap-1 border-b p-4 text-xs sm:grid-cols-6" aria-label="Website setup">
+                {stages.map((label, i) => (
+                    <li
+                        key={label}
+                        aria-current={step === i + 1 ? 'step' : undefined}
+                        className={
+                            'border-t-2 pt-2 ' +
+                            (step >= i + 1 ? 'border-blue-500 font-medium' : 'border-slate-200 text-slate-500')
+                        }
+                    >
+                        {label}
+                    </li>
+                ))}
+            </ol>
             <form
                 className="space-y-4 p-5"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (postgres && step === 3) return;
-                    if (step < 4) {
+                    if (postgres && step === 6) return;
+                    if (step === 3 && directory && spec.revision) void detect(true);
+                    if (
+                        step === 4 &&
+                        directory &&
+                        spec.revision &&
+                        (!requirements.length ||
+                            requirements.some(
+                                (r) => r.state === 'blocked' || r.state === 'missing' || r.name === 'Inventory',
+                            ))
+                    ) {
+                        explain('Resolve outstanding requirements and check again before continuing.');
+                        return;
+                    }
+                    if (step < 6) {
                         setStep(step + 1);
                         return;
                     }
-                    void submit(step === 5 ? (plan?.status ?? 'prepare') : result?.ok ? 'prepare' : 'check');
+                    void submit(plan ? plan.status : result?.ok ? 'prepare' : 'check');
                 }}
             >
                 <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
@@ -285,7 +315,13 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                     <input
                                         placeholder="/Users/…/Developer/website"
                                         value={directory}
-                                        onChange={(e) => choose(e.target.value)}
+                                        onChange={(e) => {
+                                            choose(e.target.value);
+                                            set({ ...spec, revision: '' });
+                                            compare([]);
+                                            setMissingKeys([]);
+                                            explain('');
+                                        }}
                                     />
                                 </label>
                                 <p className="text-sm text-slate-500">
@@ -305,7 +341,6 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                 </button>
                                 <p role="status">{hint}</p>
                             </div>
-                            {field('name', 'Project name')}
                             <label>
                                 Server
                                 <select
@@ -313,7 +348,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                     onChange={(e) => {
                                         compare([]);
                                         explain('');
-                                        set({ ...spec, serverId: Number(e.target.value) });
+                                        set({ ...spec, revision: '', serverId: Number(e.target.value) });
                                     }}
                                 >
                                     {servers.map((s) => (
@@ -323,6 +358,13 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                     ))}
                                 </select>
                             </label>
+                            {field('repo', 'Git SSH URL', 'git@github.com:org/repo.git')}
+                            {field('branch', 'Branch')}
+                        </>
+                    )}
+                    {step === 2 && (
+                        <>
+                            {field('name', 'Project name')}
                             <label>
                                 Type
                                 <select
@@ -356,50 +398,9 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                 </select>
                             </label>
                             {field('owner', 'Dedicated Linux user', 'example_web')}
-                            {field('domain', 'Domain', 'example.com')}
-                        </>
-                    )}
-                    {step === 2 && (
-                        <>
-                            {field('repo', 'Git SSH URL', 'git@github.com:org/repo.git')}
-                            {field('branch', 'Branch')}
                             {!postgres && field('root', 'Release root')}
                         </>
                     )}
-                    {step === 3 && directory && (
-                        <section className="col-span-full space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <strong>Website requirements · {selected.name}</strong>
-                                <button type="button" className="quick" onClick={() => void detect(true)}>
-                                    Check again
-                                </button>
-                            </div>
-                            <p role="status" className="text-sm">
-                                {hint}
-                            </p>
-                            {requirements.map((item) => (
-                                <div
-                                    key={item.name}
-                                    className="flex flex-wrap items-center justify-between gap-3 border-t py-2"
-                                >
-                                    <div>
-                                        <strong>{item.name}</strong> {item.version}
-                                        {item.reason && <small className="block">{item.reason}</small>}
-                                    </div>
-                                    {item.install ? (
-                                        <InstallSoftware
-                                            server={selected}
-                                            software={item.install}
-                                            label={'Review ' + item.install}
-                                        />
-                                    ) : (
-                                        <span>{item.state}</span>
-                                    )}
-                                </div>
-                            ))}
-                        </section>
-                    )}
-                    {step === 3 && postgres && <GoRelease project={spec} directory={directory} />}
                     {step === 3 && !postgres && (
                         <>
                             {spec.kind === 'Static site' && (
@@ -461,7 +462,49 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             {spec.kind === 'Next.js' && toggle('static', 'Static export')}
                             {(spec.kind === 'Laravel Go' || (spec.kind === 'Next.js' && !spec.static)) &&
                                 number('instances', 'Instances · automatic ports', 1, 8)}
-                            {toggle('tls', 'Request a TLS certificate')}
+                        </>
+                    )}
+                    {step === 3 && postgres && (
+                        <p className="col-span-full">
+                            PostgreSQL uses a dedicated database, one worker, scheduling and HTTPS. Verify the local
+                            checkout and DNS before deployment.
+                        </p>
+                    )}
+                    {step === 4 && directory && spec.revision && (
+                        <section className="col-span-full space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <strong>Website requirements · {selected.name}</strong>
+                                <button type="button" className="quick" onClick={() => void detect(true)}>
+                                    Check again
+                                </button>
+                            </div>
+                            <p role="status" className="text-sm">
+                                {hint}
+                            </p>
+                            {requirements.map((item) => (
+                                <div
+                                    key={item.name}
+                                    className="flex flex-wrap items-center justify-between gap-3 border-t py-2"
+                                >
+                                    <div>
+                                        <strong>{item.name}</strong> {item.version}
+                                        {item.reason && <small className="block">{item.reason}</small>}
+                                    </div>
+                                    {item.install ? (
+                                        <InstallSoftware
+                                            server={selected}
+                                            software={item.install}
+                                            label={'Review ' + item.install}
+                                        />
+                                    ) : (
+                                        <span>{item.state}</span>
+                                    )}
+                                </div>
+                            ))}
+                        </section>
+                    )}
+                    {step === 4 && (
+                        <>
                             <div className="col-span-full space-y-2">
                                 <p>Review missing software before preparing the website.</p>
                                 {selected &&
@@ -470,7 +513,8 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                         php && 'php' + spec.php,
                                         ...(php ? extensions.map((ext) => 'php' + spec.php + '-' + ext) : []),
                                         spec.database && 'mysql',
-                                        spec.kind === 'Laravel Go' && 'go',
+                                        (postgres || spec.kind === 'Laravel Go') && 'go-1.27.5',
+                                        postgres && 'postgresql',
                                         spec.node
                                             ? 'node-' + spec.node
                                             : (spec.packageManager || spec.kind === 'Next.js') && 'node',
@@ -490,7 +534,35 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             </div>
                         </>
                     )}
-                    {step === 4 && (
+                    {step === 5 && (
+                        <>
+                            {field('domain', 'Domain', 'example.com')}
+                            {!postgres && toggle('tls', 'Request a TLS certificate')}
+                            <div className="col-span-full space-y-2">
+                                <strong>Configuration</strong>
+                                <p>
+                                    {spec.tls
+                                        ? 'Verify that DNS points to this server and ports 80 and 443 are reachable.'
+                                        : 'This website will use plain HTTP.'}
+                                </p>
+                                {php && (
+                                    <p>
+                                        Harbor generates the application key and managed credentials. Debug mode stays
+                                        off.
+                                    </p>
+                                )}
+                                {missingKeys.length > 0 && (
+                                    <p>
+                                        Review empty settings in the application configuration ·{' '}
+                                        {missingKeys.join(', ')}
+                                    </p>
+                                )}
+                                {spec.meilisearch && <p>Search data is separate from database backups.</p>}
+                            </div>
+                        </>
+                    )}
+                    {step === 6 && postgres && <GoRelease project={spec} directory={directory} />}
+                    {step === 6 && !plan && !postgres && (
                         <div className="space-y-2 break-all sm:col-span-2">
                             <p>
                                 Create <strong>{spec.name}</strong> on{' '}
@@ -531,7 +603,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             </ol>
                         </div>
                     )}
-                    {step === 5 && plan?.publicKey && (
+                    {step === 6 && plan?.publicKey && (
                         <div className="space-y-3 sm:col-span-2">
                             <p>
                                 Add this public key to {spec.repo} as a read-only deploy key. Verify the Git host in the
@@ -573,7 +645,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                     >
                         Close
                     </button>
-                    {step > 1 && step < 5 && (
+                    {step > 1 && !plan && (
                         <button
                             type="button"
                             disabled={pending}
@@ -585,12 +657,12 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             Back
                         </button>
                     )}
-                    <button hidden={postgres && step === 3} type="submit" className="primary" disabled={pending}>
+                    <button hidden={postgres && step === 6} type="submit" className="primary" disabled={pending}>
                         {pending
                             ? 'Working…'
-                            : step < 4
+                            : step < 6
                               ? 'Continue'
-                              : step === 4
+                              : !plan
                                 ? result?.ok
                                     ? 'Create project'
                                     : 'Check prerequisites'
