@@ -53,6 +53,14 @@ func additionalPreview(ctx context.Context, name string, s models.Server, p mode
 		a.Task = "monitor"
 		return "Run the configured monitoring check.", nil
 	case "plan_admin_action":
+		if a.Task == "db-verify" && p.ID != 0 {
+			check, err := commands.PrepareDatabaseCheck(ctx, s, p)
+			if err != nil {
+				return "", err
+			}
+			a.DatabaseCheckDigest = check.Digest
+			return check.Summary, nil
+		}
 		scope := actions.AdminScope(a.Task)
 		if scope == "server" && p.ID == 0 || scope == "project" && p.ID > 0 {
 			return "Administrator task: " + a.Task + ". Further prompts appear on this Mac.", nil
@@ -215,7 +223,18 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 		if services.From(ctx).Administrator.Status(s) == "locked" {
 			return nil, services.ErrLocked
 		}
-		if q.Tool == "plan_monitoring_update" || q.Tool == "plan_monitoring_patch" {
+		if q.Tool == "plan_admin_action" && a.Task == "db-verify" {
+			e = commands.VerifyDatabase(ctx, s.ID, p.ID, a.DatabaseCheckDigest)
+			if errors.Is(e, services.ErrDatabaseLayout) || errors.Is(e, commands.ErrDatabaseChanged) || errors.Is(e, actions.ErrBusy) || errors.Is(e, services.ErrLocked) {
+				return nil, e
+			}
+			if e != nil {
+				return nil, errors.New("Database verification incomplete. Check the release paths and account record in Databases.")
+			}
+			done["projectId"] = p.ID
+			done["permissionsVerified"] = true
+			done["releaseAccessVerified"] = true
+		} else if q.Tool == "plan_monitoring_update" || q.Tool == "plan_monitoring_patch" {
 			_, e = commands.ApplyReviewedMonitor(ctx, s, models.MonitorDraft{ServerID: s.ID, Configuration: a.Configuration}, a.MonitorRevision)
 			if e != nil {
 				return nil, errors.New("Monitoring update unconfirmed. Read get_live_monitoring_config and compare_monitoring_config before requesting a fresh review.")

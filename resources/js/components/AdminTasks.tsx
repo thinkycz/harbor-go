@@ -102,6 +102,7 @@ export async function administer(server: number, task: string, projectId = 0, dr
             ? { draft, revision }
             : await postLocal<{ ticket: string }>(base + '/admin-plans', { task, projectId });
         const result = await postLocal<{ ok: boolean; output: string }>(base + '/admin-executions', input);
+        if (task === 'db-verify' && result.output) return result.output;
         if (result.ok)
             return (result.output || 'Completed.') + ' Inventory refresh requested. Check Activity for results.';
     } catch {

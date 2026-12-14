@@ -306,6 +306,38 @@ try {
     db.exec(
         `INSERT INTO projects VALUES(2,1,'PHP','/srv/php','php','Laravel PHP','php.test','','main','{"managed:harbor-php-mailpit.service":"exclusive"}','{"mailpit":"yes","provision":"0123456789abcdef0123456789abcdef"}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
     );
+    db.exec(`INSERT INTO projects VALUES(3,1,'Review site','/srv/verify','fixture','Laravel PHP','verify.test','','main','{}','{"trigger":"paused","current":"/srv/verify/releases/now"}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+    INSERT INTO project_reviews VALUES(1,1,3,'database','old','review','sample_site','runtime','migration','old',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`);
+    const verifyPage = await context.newPage();
+    await verifyPage.addInitScript(() => {
+        Object.defineProperty(window, 'webkit', {
+            value: {
+                messageHandlers: {
+                    sudoSession: {
+                        postMessage() {
+                            throw Error('Already unlocked');
+                        },
+                    },
+                },
+            },
+        });
+    });
+    await verifyPage.route('**/sudo-session', (r) => r.fulfill({ json: { state: 'unlocked' } }));
+    const calls = [];
+    await verifyPage.route('**/admin-plans', (r) => {
+        calls.push(r.request().postDataJSON());
+        return r.fulfill({ json: { ticket: 'fixture' } });
+    });
+    await verifyPage.route('**/admin-executions', (r) => {
+        calls.push(r.request().postDataJSON());
+        return r.fulfill({ json: { ok: true, output: 'Permission check passed' } });
+    });
+    await verifyPage.goto(origin + '/projects/3?tab=databases');
+    await verifyPage.getByRole('button', { name: 'Verify permissions' }).click({ timeout: 5000 });
+    await verifyPage.getByText('Permission check passed').waitFor({ timeout: 5000 });
+    assert.deepEqual(calls, [{ task: 'db-verify', projectId: 3 }, { ticket: 'fixture' }]);
+    await verifyPage.close();
+    db.exec('DELETE FROM project_reviews WHERE project_id=3; DELETE FROM projects WHERE id=3');
     const mapping = {
         serverId: 1,
         root: '/srv/other',

@@ -317,6 +317,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         case "An agent requests permission to run a custom SSH command": action = "Approve command"
         case "Allow administrator execution as root?": action = "Run as administrator"
         case "Share command output with the agent?": action = "Share output"
+        case "Verify database permissions": action = "Verify permissions"
         default: action = kind == "approve" ? "Approve" : "Continue"
         }
         let ok=alert.addButton(withTitle:action)

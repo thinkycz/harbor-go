@@ -127,10 +127,11 @@ def database(task, project, program, schema=None):
     root, owner = project["root"], project["owner"]
     account = pwd.getpwnam(owner)
     require(account.pw_uid > 0 and re.fullmatch(r"[a-z_][a-z0-9_-]*", owner), "Invalid owner")
+    saved_check = schema is not None and task == "db-verify"
     if schema is None:
         schema = input("Existing MySQL schema · ").strip()
     else:
-        require(task == "db-isolate", "Unsupported grouped operation")
+        require(task == "db-isolate" or saved_check, "Unsupported grouped operation")
     key = identity(root, schema)
     require(sql(f"SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='{schema}'") == schema,
             "Missing schema")
@@ -156,6 +157,8 @@ def database(task, project, program, schema=None):
             "--regid="+str(account.pw_gid), "--init-groups", "--", "/usr/bin/python3", "-IB", "-c", program],
             input=json.dumps(payload), text=True, capture_output=True, timeout=600,
             env=dict(HOME=account.pw_dir, USER=owner, PATH="/usr/local/bin:/usr/bin:/bin", LC_ALL="C.UTF-8"))
+        if task == "db-verify" and mode == "verify" and result.returncode == 42:
+            print("HARBOR_DB_ENVIRONMENT_MISMATCH", flush=True)
         require(result.returncode == 0, "Owner check failed at "+mode+". Inspect shared files, cache and health.")
         return json.loads(result.stdout)
     if task!="db-recover": supervisor(project)
@@ -188,9 +191,29 @@ def database(task, project, program, schema=None):
             print("Run php artisan migrate --force on the pinned current revision. Schema changes cannot be rolled back by switching releases.")
         else:
             require(task == "db-verify", "Unsupported database task")
-    confirmation = task+" "+schema
-    require(input("Type "+confirmation+" to continue · ") == confirmation, "Cancelled")
-    if task in ("db-stage","db-isolate"):
+    if not saved_check:
+        confirmation = task+" "+schema
+        require(input("Type "+confirmation+" to continue · ") == confirmation, "Cancelled")
+    if saved_check and project.get("previousSchema"):
+        previous = project["previousSchema"]
+        require(re.fullmatch("hbnew[a-f0-9]{16}", schema) and record["state"] == "verified",
+                "Review rebuilt schema")
+        require(record["runtime"][0] == key and record["migration"][0] == key+"_ddl", "Wrong account")
+        old_key = identity(root, previous)
+        if previous != schema:
+            require(previous == record["previousSchema"], "Wrong previous schema")
+            old_file = VAULT / (old_key+".json")
+            require(old_file.resolve(strict=True) == old_file and old_file.is_file()
+                    and not old_file.stat().st_uid and not old_file.stat().st_mode & 0o077, "Unsafe previous receipt")
+            old = json.loads(old_file.read_text())
+            require((old["root"],old["owner"],old["schema"],old["runtime"][0],old["migration"][0])
+                    == (root,owner,previous,old_key,old_key+"_ddl") and old["state"]=="verified",
+                    "Review retained accounts")
+            verify_accounts(old)
+        stamp = child("verify_pair", storage=record["storage"],
+                      previousStorage=record["previousStorage"] if previous!=schema else record["storage"],
+                      currentUser=key, previousUser=old_key)
+    elif task in ("db-stage","db-isolate"):
         stage(file, record)
     if task in ("db-activate","db-isolate"):
         record["restore"] = child("preflight")
@@ -211,7 +234,8 @@ def database(task, project, program, schema=None):
         supervisor(project,True)
         record["state"] = "recovered"
     elif task == "db-verify":
-        child("verify", credentials=record["runtime"])
+        if not (saved_check and project.get("previousSchema")):
+            child("verify", credentials=record["runtime"])
         record["state"] = "verified"
     elif task=="db-migrate":
         with migration_access(record):
@@ -220,7 +244,8 @@ def database(task, project, program, schema=None):
     if task!="db-verify":
         persist(file, record)
     print("Completed", task, schema)
-    stamp=child("generation")
+    if not (saved_check and project.get("previousSchema")):
+        stamp=child("generation")
     require(re.fullmatch("[a-f0-9]{64}", stamp),"Invalid verification timestamp")
     print("\n\x1eHARBOR_DB_1 "+schema+" "+key+" "+record["state"]+" "+stamp)
 

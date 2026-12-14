@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"app/actions"
 	"app/models"
 	"app/services"
 	"go.laravel.com/console"
@@ -160,6 +159,22 @@ func (a *AdminTask) Run(ctx context.Context, c *console.Console) error {
 		if err != nil {
 			return err
 		}
+		if a.task == "db-verify" {
+			check, e := PrepareDatabaseCheck(ctx, s, p)
+			if e != nil {
+				return e
+			}
+			if a.prompt == nil {
+				return runDatabaseCheck(ctx, s, check)
+			}
+			if _, e = services.Dialog(ctx, "Verify database permissions", check.Summary, "approve"); e != nil {
+				return e
+			}
+			if !reviewed.Valid(ctx, models.PlanDigest(s, p, a.task)) {
+				return ErrDatabaseChanged
+			}
+			return VerifyDatabase(ctx, s.ID, p.ID, check.Digest)
+		}
 		if a.prompt != nil {
 			ctx = services.WithDatabaseSession(ctx, s, a.prompt)
 		}
@@ -265,6 +280,9 @@ func (a *AdminTask) saveDatabase(ctx context.Context, s models.Server, p models.
 		review.CreatedAt = time.Time{}
 		review.UpdatedAt = time.Time{}
 		review.State = "review"
+		if errors.Is(err, services.ErrDatabaseLayout) {
+			review.State = "layout_review"
+		}
 	}
 	review.ProjectID, review.ServerID, review.Area, review.Scope = p.ID, s.ID, "database", models.ReviewScope(s, p)
 	if e := model.Create(ctx, &review); e != nil {
@@ -331,6 +349,15 @@ func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID in
 	}
 	task := AdminTask{ticket: ticket, prompt: ask}
 	err = task.Run(ctx, console.New(strings.NewReader(""), io.Discard, io.Discard))
+	if plan.Task == "db-verify" {
+		if err == nil {
+			return "Database grants, migration lock and release access verified.", nil
+		}
+		if errors.Is(err, services.ErrDatabaseLayout) || errors.Is(err, ErrDatabaseChanged) {
+			return err.Error(), err
+		}
+		return "Verification incomplete. Check the saved database, release paths and administrator access in Harbor.", err
+	}
 	if err != nil {
 		return "", err
 	}
@@ -351,28 +378,11 @@ func RecheckDatabase(ctx context.Context, p models.Project) error {
 	if last.ID == 0 || last.State != "verified" || last.Scope == models.ReviewScope(s, p) {
 		return nil
 	}
-	if services.From(ctx).Administrator.Status(s) != "unlocked" {
-		return services.ErrLocked
+	check, err := PrepareDatabaseCheck(ctx, s, p)
+	if err != nil {
+		return err
 	}
-	if busy, err := actions.Busy(ctx, p.ID); err != nil || busy {
-		return actions.ErrBusy
-	}
-	ask := func(text string, question, hidden bool) ([]byte, error) {
-		if !question {
-			return nil, nil
-		}
-		if !hidden && last.DatabaseName != "" {
-			switch text {
-			case "Existing MySQL schema · ":
-				return []byte(last.DatabaseName), nil
-			case "Type db-verify " + last.DatabaseName + " to continue · ":
-				return []byte("db-verify " + last.DatabaseName), nil
-			}
-		}
-		return nil, errors.New("unexpected verification request")
-	}
-	task := AdminTask{task: "db-verify", server: s.ID, project: p.ID, prompt: ask}
-	return task.database(services.WithDatabaseSession(ctx, s, ask), s, p)
+	return VerifyDatabase(ctx, s.ID, p.ID, check.Digest)
 }
 
 func ApplyReviewedMonitor(ctx context.Context, s models.Server, draft models.MonitorDraft, revision string) (result string, failure error) {

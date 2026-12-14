@@ -70,6 +70,7 @@ func capabilityDescription(name string) string {
 		"get_operation_events":       "Supply exactly one operationId or task from list_active_operations to inspect progress.",
 		"plan_acknowledge_command":   "Request owner acknowledgement of an uncertain SSH operation after independent inspection. This does not retry the command.",
 		"get_command_result":         "Read the recorded SSH outcome by operationId. Output is never stored.",
+		"plan_admin_action":          "Review an administrator task. For db-verify supply serverId and projectId. Harbor resolves the saved schema and checks both releases after a single native approval. Never request credentials.",
 		"list_admin_actions":         "List administrator tasks by target. Use plan_admin_action and supply projectId for project tasks.",
 		"get_live_monitoring_config": "Read the installed configuration and revision after administrator unlock on this Mac.",
 		"compare_monitoring_config":  "Compare a full local configuration JSON string against installed checks without saving.",

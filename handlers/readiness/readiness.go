@@ -269,7 +269,9 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			detail := "Open Databases to prepare separate runtime and migration logins"
 			if dbReview.ID != 0 {
 				detail = fmt.Sprintf("%s · %s (data) · %s (schema changes) · %s", dbReview.DatabaseName, dbReview.Runtime, dbReview.Migration, dbReview.State)
-				if !valid {
+				if dbReview.State == "layout_review" && dbReview.Scope == expected {
+					detail = services.ErrDatabaseLayout.Error()
+				} else if !valid {
 					detail += " · Verify both releases and refresh inventory"
 				}
 				g.Scope = scope(g.Scope, dbReview.ID, live["databaseGeneration"])

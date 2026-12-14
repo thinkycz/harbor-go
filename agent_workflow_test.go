@@ -2,6 +2,7 @@ package main
 
 import (
 	"app/actions"
+	"app/commands"
 	"app/models"
 	"app/services"
 	"app/tests"
@@ -572,6 +573,28 @@ print(subprocess.check_output(["curl","-fsS","https://rebuild.test/"],text=True)
 		must(err)
 		if strings.TrimSpace(string(body)) != want {
 			t.Fatal("wrong release")
+		}
+		if tool == "plan_rebuild" {
+			verify := object{"serverId": s.ID, "projectId": p.ID, "task": "db-verify"}
+			stale := b.call("plan_admin_action", verify)
+			if !strings.Contains(fmt.Sprint(stale["summary"]), review.DatabaseName) {
+				t.Fatal("missing database preview")
+			}
+			result := b.review("plan_admin_action", verify)
+			raw, _ := proposals.LoadAndDelete(stale["ticket"])
+			q := raw.(proposal)
+			if err := commands.VerifyDatabase(ctx, s.ID, p.ID, q.Args.DatabaseCheckDigest); err != commands.ErrDatabaseChanged {
+				t.Fatal("prior review was reused", err)
+			}
+			if result["permissionsVerified"] != true || result["releaseAccessVerified"] != true {
+				t.Fatal(result)
+			}
+			receipt, e := models.LatestReview(ctx, p, "database")
+			must(e)
+			if receipt.State != "verified" || receipt.Generation == "" || receipt.DatabaseName != review.DatabaseName {
+				t.Fatal("missing verification receipt")
+			}
+			t.Log("verified isolated database pair with one approval and no typing")
 		}
 		t.Log(tool, want)
 	}

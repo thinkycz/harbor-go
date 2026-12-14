@@ -370,6 +370,11 @@ def projects(bases=None):
 
 def database_generation(live):
     try:
+        storage = (live/"storage").resolve()
+        if re.fullmatch("storage-hbnew[a-f0-9]{16}",storage.name) and storage.parent==live.parent:
+            st = storage.stat()
+            cache = (live/"bootstrap/cache/config.php").stat()
+            return hashlib.sha256(str(([str(storage),st.st_dev,st.st_ino],cache.st_ino,cache.st_mtime_ns)).encode()).hexdigest()
         stats = [p.stat() for p in (live/".env",live/"bootstrap/cache/config.php")]
         return hashlib.sha256(str([(s.st_ino,s.st_mtime_ns) for s in stats]).encode()).hexdigest()
     except OSError:

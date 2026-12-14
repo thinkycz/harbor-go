@@ -64,6 +64,10 @@ $db=new PDO("mysql:host=".$d['host'].";port=3306;dbname=".$d['database'],$d['use
 $r=$db->query('SELECT DATABASE(),CURRENT_USER()')->fetch(PDO::FETCH_NUM);
 if($r[0]!==$d['database']||explode('@',$r[1])[0]!==$d['username'])exit(3);
 }
+if(getenv("HARBOR_EXPECT_RUNTIME")!==false){
+ if(!isset($r)||$r[1]!==getenv("HARBOR_EXPECT_RUNTIME")."@localhost")exit(5);
+ echo "verified";exit(0);
+}
 if(isset($argv[3])){
  $a=require $argv[3];$key=$a['database']['default'];
  foreach($a['database']['connections'] as $name=>$conn){
@@ -104,6 +108,33 @@ def retained_checkout(p, root, env):
     return legacy
 
 
+def verify_pair(data, root, current, previous):
+    project, schema = data["project"], data["schema"]
+    check((root/"current").resolve(strict=True)==current and current!=previous)
+    check(data["storage"][0]==str(root/("storage-"+schema)))
+    for release, database, account, expected in (
+            (current, schema, data["currentUser"], data["storage"]),
+            (previous, project["previousSchema"], data["previousUser"], data["previousStorage"])):
+        check(release.parent==root/"releases" and release.resolve(strict=True)==release
+              and release.owner()==project["owner"])
+        revision = project["revision"] if release==current else project.get("previousRevision")
+        if revision or database!=schema:
+            check(run("git","rev-parse","HEAD",cwd=release)==revision)
+        directory = (release/"storage").resolve(strict=True)
+        st = directory.stat()
+        check(directory.is_relative_to(root) and directory.is_dir()
+              and [str(directory),st.st_dev,st.st_ino]==expected)
+        cache = release/"bootstrap/cache/config.php"
+        check(cache.resolve(strict=True)==cache and cache.is_file())
+        # The PHP child connects with its own cached settings. Return only a boolean.
+        check(run("php"+project["php"],"-r",INSPECT,str(cache),database,cwd=release,
+                  env=dict(os.environ,HARBOR_EXPECT_RUNTIME=account))=="verified")
+    health(project)
+    check((root/"current").resolve(strict=True)==current)
+    cache = (current/"bootstrap/cache/config.php").stat()
+    return hashlib.sha256(str((data["storage"],cache.st_ino,cache.st_mtime_ns)).encode()).hexdigest()
+
+
 def operate(data):
     p, mode, schema = data["project"], data["mode"], data["schema"]
     root=Path(p["root"])
@@ -113,6 +144,12 @@ def operate(data):
     check(lockdir.resolve()==lockdir)
     lock=open(lockdir/(hashlib.sha256(str(root).encode()).hexdigest()[:16]+".lock"),"a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if mode == "verify_pair":
+        return verify_pair(data,root,current,previous)
+    if mode == "verify":
+        first, second = current/".env", previous/".env"
+        if not first.is_file() or not second.is_file() or first.resolve() != second.resolve():
+            raise SystemExit(42)
     env=(current/".env").resolve(strict=True)
     check(env.is_file() and current!=previous)
     legacy=None

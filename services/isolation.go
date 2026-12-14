@@ -15,6 +15,25 @@ import (
 	"time"
 )
 
+var ErrDatabaseLayout = errors.New("Database grants and migration lock verified. The current and previous releases lack a common environment file. Check their database and storage paths before rollback or clearing cached settings.")
+
+func MatchesDatabase(s models.Server, p models.Project, last models.ProjectReview) bool {
+	if last.ID == 0 || last.ServerID != s.ID || p.ServerID != s.ID || last.ProjectID != p.ID || last.Area != "database" || p.Kind != "Laravel PHP" || !regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]{0,63}$").MatchString(last.DatabaseName) {
+		return false
+	}
+	if schema := p.Settings.V["runtimeSchema"]; schema != "" && schema != last.DatabaseName {
+		return false
+	}
+	if account := p.Settings.V["runtimeAccount"]; account != "" && account != last.Runtime {
+		return false
+	}
+	key := databaseIdentity(p, last.DatabaseName)
+	return last.Runtime == key && last.Migration == key+"_ddl"
+}
+func databaseIdentity(p models.Project, schema string) string {
+	return fmt.Sprintf("hb_%x", sha256.Sum256([]byte(p.Root+"\n"+schema)))[:19]
+}
+
 func databaseResult(p models.Project, task, raw string) (models.ProjectReview, error) {
 	var review models.ProjectReview
 	parts := strings.Fields(raw)
@@ -23,7 +42,7 @@ func databaseResult(p models.Project, task, raw string) (models.ProjectReview, e
 		parts[3] != states[task] || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(parts[4]) {
 		return review, errors.New("invalid database receipt")
 	}
-	key := fmt.Sprintf("hb_%x", sha256.Sum256([]byte(p.Root+"\n"+parts[1])))[:19]
+	key := databaseIdentity(p, parts[1])
 	if parts[2] != key {
 		return review, errors.New("database identity does not match project")
 	}
@@ -31,8 +50,8 @@ func databaseResult(p models.Project, task, raw string) (models.ProjectReview, e
 	return review, nil
 }
 
-func databaseSpec(c Connection, p models.Project, d models.Deployment) (map[string]any, error) {
-	if p.Kind != "Laravel PHP" || p.Owner != c.Username || p.Owner == "root" || p.Settings.V["trigger"] != "paused" ||
+func databaseSpec(c Connection, p models.Project, d models.Deployment, verify bool) (map[string]any, error) {
+	if p.Kind != "Laravel PHP" || p.Owner != c.Username || p.Owner == "root" || (p.Settings.V["trigger"] != "paused" && !(verify && p.Settings.V["trigger"] == "none")) ||
 		!regexp.MustCompile("^8[.][0-9]$").MatchString(p.Settings.V["php"]) ||
 		d.Status != "success" || d.ProjectID != p.ID || d.Candidate != p.Settings.V["current"] || d.Candidate == d.Previous ||
 		path.Dir(d.Candidate) != p.Root+"/releases" || path.Dir(d.Previous) != p.Root+"/releases" {
@@ -92,17 +111,36 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 	specs := []any{}
 	roots, schemas := map[string]bool{}, map[string]bool{}
 	for _, target := range targets {
-		spec, err := databaseSpec(c, target.Project, target.Deployment)
+		spec, err := databaseSpec(c, target.Project, target.Deployment, task == "db-verify")
 		if err != nil {
 			return nil, err
 		}
 		var schema any
 		if len(targets) > 1 || target.Schema != "" {
-			if task != "db-isolate" || !regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]{0,63}$").MatchString(target.Schema) || roots[target.Project.Root] || schemas[target.Schema] {
+			if (task != "db-isolate" && !(task == "db-verify" && len(targets) == 1)) || !regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]{0,63}$").MatchString(target.Schema) || roots[target.Project.Root] || schemas[target.Schema] {
 				return nil, errors.New("require distinct projects and schemas for group isolation")
 			}
 			roots[target.Project.Root], schemas[target.Schema] = true, true
 			schema = target.Schema
+		}
+		if task == "db-verify" {
+			if target.Schema == "" || len(targets) != 1 {
+				return nil, errors.New("verification requires a saved database")
+			}
+			if rebuilt := target.Project.Settings.V["rebuildSchema"]; rebuilt != "" {
+				if rebuilt != target.Schema || target.Project.Settings.V["runtimeSchema"] != rebuilt || !regexp.MustCompile("^hbnew[0-9a-f]{16}$").MatchString(rebuilt) {
+					return nil, errors.New("review the rebuilt database binding")
+				}
+				prev := rebuilt
+				if from := target.Deployment.Settings.V["sourceSchema"]; from != "" {
+					if target.Deployment.Settings.V["switchSchema"] != rebuilt {
+						return nil, errors.New("review the previous schema binding")
+					}
+					prev = from
+					spec["previousRevision"] = target.Deployment.Settings.V["sourceRevision"]
+				}
+				spec["previousSchema"] = prev
+			}
 		}
 		specs = append(specs, []any{spec, schema})
 	}
@@ -122,13 +160,21 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 	command := `cd / && exec sudo -k -- /usr/bin/python3 -IB -c 'import base64;exec(base64.b64decode("` + base64.StdEncoding.EncodeToString([]byte(program)) + `"))'`
 	output := &auditOutput{}
 	if d, ok := ctx.Value(dbSessionKey{}).(dbSession); ok {
+		layoutIssue := false
 		_, err = From(ctx).Administrator.Run(ctx, d.s, []byte(program), func(text string, question, secret bool) ([]byte, error) {
+			if !question && task == "db-verify" && strings.TrimSpace(text) == "HARBOR_DB_ENVIRONMENT_MISMATCH" {
+				layoutIssue = true
+				return nil, nil
+			}
 			if !question && strings.HasPrefix(text, "\x1eHARBOR_DB_1 ") {
 				output.data.WriteString(text[1:])
 				return nil, nil
 			}
 			return d.ask(text, question, secret)
 		})
+		if layoutIssue && err != nil {
+			return nil, ErrDatabaseLayout
+		}
 	} else {
 		err = interactive(ctx, c, 20*time.Minute, command, output)
 	}

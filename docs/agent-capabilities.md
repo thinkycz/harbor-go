@@ -63,3 +63,7 @@ The packaged desktop bridge received all 72 tool calls against an isolated Ubunt
 | Human-only | Mac approval, separate administrator approval, Keychain input, Codex connection and personal handover attestations | The bridge cannot authorize its own requests. |
 
 Run `node scripts/check-ui.mjs` after packaging to compare the screens and MCP views on one isolated profile. Run `bash scripts/acceptance.sh app` and `bash scripts/acceptance.sh codex` on a disposable lab host. The packaged sweep prints tool names and result categories only. Never copy a lab approval responder to the installed application.
+
+### Saved database verification
+
+Use `plan_admin_action` with `task=db-verify`, serverId and projectId. The Mac owner approves one read-only proposal bound to the saved schema and release pair. No text entry is required for verification. A change to the receipt or deployment invalidates the plan. A successful response includes permissionsVerified and releaseAccessVerified. For isolated rebuilds the verifier checks both recorded database and storage mappings. Separate credential changes, migrations and rollback retain their existing reviews.

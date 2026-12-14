@@ -41,3 +41,26 @@ func TestGroupRetainsOnlyConfirmedReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedPermissionCheckBindsAccounts(t *testing.T) {
+	s := models.Server{ID: 1}
+	p := models.Project{ServerID: 1, ID: 8, Kind: "Laravel PHP", Root: "/home/site/app"}
+	key := databaseIdentity(p, "site_db")
+	r := models.ProjectReview{ID: 23, ServerID: 1, ProjectID: 8, Area: "database", State: "review", DatabaseName: "site_db", Runtime: key, Migration: key + "_ddl"}
+	if !MatchesDatabase(s, p, r) {
+		t.Fatal("known schema should remain available after an incomplete check")
+	}
+	for _, change := range []func(*models.ProjectReview){
+		func(v *models.ProjectReview) { v.ProjectID++ }, func(v *models.ProjectReview) { v.ServerID++ }, func(v *models.ProjectReview) { v.Runtime += "other" }, func(v *models.ProjectReview) { v.Migration = "" }, func(v *models.ProjectReview) { v.DatabaseName = "other" },
+	} {
+		bad := r
+		change(&bad)
+		if MatchesDatabase(s, p, bad) {
+			t.Fatal("accepted changed database identity")
+		}
+	}
+	p.Root += "-new"
+	if MatchesDatabase(s, p, r) {
+		t.Fatal("accepted changed site root")
+	}
+}
