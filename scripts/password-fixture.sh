@@ -35,6 +35,27 @@ if [[ ${HARBOR_CATALOG_TEST:-0} == 1 ]]; then
     go test -count=1 -run TestUbuntuInventorySession -v ./tests/feature
 fi
 go test -count=1 -run TestUbuntuAuthentication -v ./services
+[[ "$LIMA_HOME" == /tmp/harbor-check.*/vms && "$(vm hostname)" == lima-harbor-lab-secondary ]]
+vm sudo bash -se <<'VM'
+set -eu
+umask 077
+cert=/usr/local/share/ca-certificates/harbor-loopback.crt
+openssl req -x509 -nodes -days 90 -newkey rsa:2048 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout /etc/nginx/loopback.key -out "$cert" 2>/dev/null
+chmod 644 "$cert"
+update-ca-certificates >/dev/null
+cat >/etc/nginx/conf.d/harbor-loopback.conf <<'SITE'
+server {
+  listen 127.0.0.1:443 ssl;
+  server_name localhost;
+  ssl_certificate /usr/local/share/ca-certificates/harbor-loopback.crt;
+  ssl_certificate_key /etc/nginx/loopback.key;
+  location = /account { return 302 /; }
+  location / { return 200 "fixture"; }
+}
+SITE
+nginx -t
+systemctl reload nginx
+VM
 before=$(vm systemctl show nginx -p InvocationID --value)
 python3 scripts/desktop-session-test.py
 vm systemctl is-active --quiet nginx

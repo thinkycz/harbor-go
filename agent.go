@@ -210,7 +210,16 @@ func serveAgent(ctx context.Context, c net.Conn, key string) {
 				res, e = callAgent(ctx, req.Params.Name, args)
 			}
 			if e != nil {
-				res = object{"status": "blocked", "nextAction": e.Error()}
+				code := "request_blocked"
+				switch {
+				case errors.Is(e, actions.ErrBusy):
+					code = "operation_in_progress"
+				case errors.Is(e, services.ErrLocked):
+					code = "requires_authentication"
+				case errors.Is(e, unavailable):
+					code = "resource_unavailable"
+				}
+				res = object{"status": "blocked", "code": code, "tool": req.Params.Name, "nextAction": e.Error()}
 			}
 			raw, _ := json.Marshal(res)
 			reply["result"] = object{"content": []object{{"type": "text", "text": string(raw)}}, "structuredContent": res, "isError": e != nil}
@@ -477,7 +486,6 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	}
 	ticket := rand.Text()
 	storeProposal(ticket, q)
-	time.AfterFunc(10*time.Minute, func() { proposals.Delete(ticket) })
 	response := object{"ticket": ticket, "status": "requires_approval", "summary": q.Summary, "expires": q.Expires, "nextAction": "Call execute_approved_operation once to request native approval."}
 	if q.Release.Migrations != "" {
 		response["migration"] = json.RawMessage(q.Release.Migrations)

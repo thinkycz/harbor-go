@@ -115,11 +115,14 @@ func runAgentCommand(ctx context.Context, s models.Server, q proposal) (object, 
 	op.Steps.V = append(op.Steps.V, models.Step{Name: "Remote execution", Status: op.Status, At: end, Detail: op.Summary})
 	if model.Save(context.WithoutCancel(ctx), &op) != nil {
 		services.Milestone(ctx, "unknown", "Verify command outcome")
-		return object{"operationId": op.ID, "status": "unknown"}, nil
+		return object{"operationId": op.ID, "status": "unknown", "retrySafe": false, "nextAction": "Check Activity and verify the server independently."}, nil
 	}
 	answer := object{"operationId": op.ID, "status": op.Status, "summary": op.Summary, "truncated": result.Truncated}
 	services.Milestone(ctx, op.Status, op.Summary)
-	if op.Status != "unknown" {
+	if op.Status == "unknown" {
+		answer["retrySafe"] = false
+		answer["nextAction"] = "Inspect the server independently before plan_acknowledge_command. Do not retry."
+	} else {
 		answer["exitCode"] = *result.ExitCode
 		if result.Output != "" && len(result.Output) <= 24576 {
 			if _, e := services.Dialog(ctx, "Share command output with the agent?", fmt.Sprintf("Review for credentials and private data. Cancel to keep output private. The command has already finished.\n%q", result.Output), "approve"); e == nil {
@@ -135,5 +138,5 @@ func commandResult(ctx context.Context, id int64) (object, error) {
 	if err != nil || op.Kind != "Custom SSH" {
 		return nil, unavailable
 	}
-	return object{"operationId": op.ID, "serverId": op.ServerID, "status": op.Status, "summary": op.Summary, "finishedAt": op.FinishedAt, "outputStored": false}, nil
+	return object{"operationId": op.ID, "serverId": op.ServerID, "status": op.Status, "summary": op.Summary, "finishedAt": op.FinishedAt, "outputStored": false, "retrySafe": false}, nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"app/actions"
 	"app/models"
 	"app/services"
 	"app/tests"
@@ -51,9 +52,9 @@ func TestDisposableAgentSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HARBOR_DESKTOP", "1")
-	checkDisposableCommand(t, ctx, s, true, true)
-	checkDisposableCommand(t, ctx, s, false, false)
-	checkDisposableCommand(t, ctx, s, true, false)
+	checkDisposableCommand(t, ctx, s, true, true, false)
+	checkDisposableCommand(t, ctx, s, false, false, false)
+	checkDisposableCommand(t, ctx, s, true, false, false)
 	for _, stage := range []string{"refresh", "base", "go-1.27.5"} {
 		tool := "plan_server_provision"
 		if stage == "go-1.27.5" {
@@ -114,4 +115,8 @@ func TestDisposableAgentSetup(t *testing.T) {
 			t.Log("reboot pending")
 		}
 	}
+	if err := actions.NextScan(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkDisposableCommand(t, ctx, s, false, false, true)
 }

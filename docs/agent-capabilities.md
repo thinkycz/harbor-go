@@ -25,3 +25,30 @@ Custom SSH supports one printable shell command in an absolute working directory
 ## Coverage checks
 
 TestOperationalRouteCoverage checks web write handlers against the registered tools or documented owner-only boundaries. The mapping establishes coverage at the handler level. It does not certify every parameter combination. TestAgentCapabilityProtocol exercises discovery over the MCP protocol. The disposable codex acceptance test verifies regular and elevated commands, output review, setup stages and ticket replay rejection. The app acceptance suite exercises additional desktop and agent workflows.
+
+## Daily-use verification · 14 December 2026
+
+The packaged desktop bridge received 67 separate tool calls against an isolated Ubuntu fixture. It returned 36 structured responses, 15 review proposals and 16 blocked results. A response can describe an unmet prerequisite. Additional tests exercise successful and rejected workflows independently.
+
+**Verified** means the named behavior was asserted. **Partial** means the transport, planning stage or a subset of the workflow passed. **Blocked** means only an unavailable or ineligible fixture was exercised. **Human-only** identifies an intentional boundary. No production mutation is implied.
+
+| Result | Tools | Evidence and limits |
+| --- | --- | --- |
+| Verified | list_capabilities, describe_capability, list_servers, list_projects | Compared the catalog against tools/list and loaded the server and project used for subsequent calls. |
+| Verified | plan_ssh_command, get_command_result, execute_approved_operation | Ubuntu exercised user and administrator identities, separate denial, output review, expired or reused ticket rejection and lost acknowledgement. Approval responses came from an isolated test renderer. |
+| Verified | get_monitoring_config, plan_monitoring_update, refresh_inventory | Applied two reviewed configurations on the disposable host. Compared the exact 302 mismatch with desktop observations, then verified the changed expectation after a fresh scan. |
+| Verified | plan_deployment, plan_rollback, verify_project, get_operation | Disposable deployment and rollback verified the Git revision and public response, including a lost acknowledgement. |
+| Verified | get_operation_events | The packaged bridge returned the cancelled desktop task's terminal event. |
+| Partial | plan_server_provision, plan_software_install, get_server_provision_status | Ubuntu refresh, base and Go installation passed through application actions with ticket replay checks. The separate packaged session had no eligible setup target. |
+| Partial | plan_acknowledge_command, cancel_operation | An unknown operation produced an acknowledgement proposal. Replay and scope tests cover the action. Desktop cancellation passed. An invalid MCP cancellation target was rejected. |
+| Partial | get_server_health, list_issues, get_server_capabilities, get_server_readiness, get_diagnostics, get_monitoring_history, list_active_operations, list_operations, get_logs | Read requests succeeded. Not every incident, privilege state or history variant has been compared with the UI. |
+| Partial | discover_websites, detect_project, match_project, check_project_compatibility, inspect_project, plan_provision, plan_rebuild | Lab project and compatibility responses received. Full provisioning and rebuild through the bridge remain open. |
+| Partial | get_handover_report, get_handover_blockers, get_preferences, get_schedule_policy, get_deployment_history, get_recovery_status, list_backups, list_admin_actions | Structured reads passed on the lab profile. Real handover evidence and populated snapshot variants remain open. |
+| Partial | test_connection, plan_add_server, plan_update_server, plan_preferences_update, plan_remove_mapping | Review tickets returned. No saved connection, mapping or preference was changed through these tickets. |
+| Partial | plan_admin_action, plan_fix, plan_resource_change, run_monitoring_check, plan_backup, plan_backup_retention, get_deployment_script, plan_script_update | Review tickets returned. Execution and data-sharing variants still need independent verification. |
+| Blocked | plan_adoption, plan_batch_adoption, plan_update_project, plan_retire_project | The fixture lacked an eligible discovered mapping or exclusive ownership proof. |
+| Blocked | compare_revisions, preview_deployment, plan_schedule_update, plan_service_action | The static mapping lacked a live release, Laravel scheduler or managed service. |
+| Blocked | plan_restore_backup, plan_verify_backup | No matching keyed snapshot. Separate restore engine tests passed. |
+| Human-only | Mac approval, separate administrator approval, Keychain input, Codex connection and personal handover attestations | The bridge cannot authorize its own requests. |
+
+Run `bash scripts/acceptance.sh app` and `bash scripts/acceptance.sh codex` on a disposable lab host. The packaged sweep prints tool names and result categories only. Never copy a lab approval responder to the installed application.

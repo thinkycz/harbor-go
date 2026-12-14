@@ -49,6 +49,7 @@ check_release() {
         python3 -B scripts/test-server-setup.py refresh base
     fi
     python3 -B scripts/test-server-setup.py interrupt
+    bash scripts/monitor-fixture.sh "$vm"
     if [[ $1 == debian-13 ]]; then bash scripts/second-pool.sh prepare; fi
     python3 -B scripts/test-server-setup.py "php$php" mysql redis "node-$node"
     if [[ $1 == debian-13 ]]; then bash scripts/second-pool.sh verify; fi
@@ -89,6 +90,7 @@ fi
 if [[ $1 == all || $1 == app ]]; then
     bash scripts/desktop.sh
     bash scripts/check-lab.sh
+    bash scripts/monitor-fixture.sh harbor-lab-recovery
     bash scripts/password-fixture.sh
     limactl shell harbor-lab-primary -- sudo apt-get install -y php8.5-cli
     bash scripts/admin-fixture.sh

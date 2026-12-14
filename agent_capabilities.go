@@ -45,20 +45,22 @@ func storeProposal(ticket string, q proposal) {
 
 func capabilityDescription(name string) string {
 	help := map[string]string{
-		"plan_ssh_command":        "Review one custom SSH command. Use an absolute remote directory in path and a printable single-line command. Elevated execution needs an unlocked session and separate approval. Output sharing requires review.",
-		"get_command_result":      "Read the recorded SSH outcome by operationId. Output is never stored.",
-		"list_admin_actions":      "List administrator tasks by target. Use plan_admin_action and supply projectId for project tasks.",
-		"plan_monitoring_update":  "Review a complete local monitor replacement. configuration is a JSON string containing mode local, routes (HTTPS URL to exact status), workers, services, renewals, schedulers, diskWarning, diskCritical, memoryWarning and observationEnabled.",
-		"plan_batch_adoption":     "configuration is a JSON array string of 1–100 reviewed mappings from discover_websites. Include serverId, root, current, checkedAt, name, kind, domain, repo, branch, links and workflow.",
-		"plan_update_project":     "Use the plan_batch_adoption format with one mapping, updatedAt, previousRoot and trigger.",
-		"plan_resource_change":    "configuration is a JSON string with kind, action, name and optional account, value, revision, confirm, projectId. Read list_admin_actions for supported resource types and actions. Confirm the exact target for changes.",
-		"plan_preferences_update": "configuration is a JSON string with username, port (string), folder, php and incidentNotifications. Preserve private key selection on the Mac.",
-		"plan_script_update":      "Save a version of the build, migrate and post steps. Saving does not execute them.",
-		"get_deployment_script":   "Request permission to share saved deployment script versions.",
-		"get_monitoring_config":   "Read local drafts separately from observed expectations. A saved draft is not proof of installation.",
-		"plan_restore_backup":     "Restore an isolated local copy of a snapshot from list_backups. Never overwrite the live database.",
-		"plan_backup_retention":   "Set verified deployment backup retention per website. Zero keeps all.",
-		"cancel_operation":        "Request cancellation using an active task ID. An interrupted remote command can have an unknown outcome.",
+		"plan_ssh_command":         "Review one custom SSH command. Use an absolute remote directory in path and a printable single-line command. Elevated execution needs an unlocked session and separate approval. Output sharing requires review.",
+		"get_operation_events":     "Supply exactly one operationId or task from list_active_operations to inspect progress.",
+		"plan_acknowledge_command": "Request owner acknowledgement of an uncertain SSH operation after independent inspection. This does not retry the command.",
+		"get_command_result":       "Read the recorded SSH outcome by operationId. Output is never stored.",
+		"list_admin_actions":       "List administrator tasks by target. Use plan_admin_action and supply projectId for project tasks.",
+		"plan_monitoring_update":   "Review a complete local monitor replacement. configuration is a JSON string containing mode local, routes (HTTPS URL to exact status), workers, services, renewals, schedulers, diskWarning, diskCritical, memoryWarning and observationEnabled.",
+		"plan_batch_adoption":      "configuration is a JSON array string of 1–100 reviewed mappings from discover_websites. Include serverId, root, current, checkedAt, name, kind, domain, repo, branch, links and workflow.",
+		"plan_update_project":      "Use the plan_batch_adoption format with one mapping, updatedAt, previousRoot and trigger.",
+		"plan_resource_change":     "configuration is a JSON string with kind, action, name and optional account, value, revision, confirm, projectId. Read list_admin_actions for supported resource types and actions. Confirm the exact target for changes.",
+		"plan_preferences_update":  "configuration is a JSON string with username, port (string), folder, php and incidentNotifications. Preserve private key selection on the Mac.",
+		"plan_script_update":       "Save a version of the build, migrate and post steps. Saving does not execute them.",
+		"get_deployment_script":    "Request permission to share saved deployment script versions.",
+		"get_monitoring_config":    "Read local drafts separately from observed expectations. A saved draft is not proof of installation.",
+		"plan_restore_backup":      "Restore an isolated local copy of a snapshot from list_backups. Never overwrite the live database.",
+		"plan_backup_retention":    "Set verified deployment backup retention per website. Zero keeps all.",
+		"cancel_operation":         "Request cancellation using an active task ID. An interrupted remote command can have an unknown outcome.",
 	}
 	text := help[name]
 	switch name {

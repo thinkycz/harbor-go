@@ -213,10 +213,60 @@ try:
     assert responses[3]['isError'] and secret not in raw
     print('PASS: native administrator prompts, MCP initialization, discovery, denied fake approval')
     state('unlocked')
+    def mcp(tool,**args):
+        req=dict(id=1,jsonrpc='2.0',method='tools/call',params=dict(name=tool,arguments=args))
+        raw=subprocess.check_output([binary,'mcp'],input=json.dumps(req).encode()+b'\n',timeout=50)
+        assert secret not in raw
+        result=json.loads(raw)['result']
+        assert not result['isError'],(tool,result['structuredContent'].get('nextAction'))
+        return result['structuredContent']
+    sid=int(target.split('/')[-1])
+    account='https://localhost/account'
+    for expected in [200,302]:
+        config=json.dumps(dict(mode='local',routes={'https://localhost/':200,account:expected},workers=[],services=[],
+            renewals=[],schedulers={},diskWarning=95,diskCritical=99,memoryWarning=99,observationEnabled=False))
+        plan=mcp('plan_monitoring_update',serverId=sid,configuration=config)
+        assert plan['status']=='requires_approval' and plan['summary'].endswith(config)
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            future=pool.submit(mcp,'execute_approved_operation',ticket=plan['ticket'])
+            for stage in range(2):
+                while True:
+                    if not select.select([proc.stdout],[],[],12)[0]:
+                        proc.stdin.write(bytes(12))
+                        proc.stdin.flush()
+                        raise AssertionError(('missing monitoring dialog',stage,future.exception() if future.done() else None))
+                    line=proc.stdout.readline()
+                    assert line and secret not in line
+                    if line.startswith(b'HARBOR_DIALOG '):break
+                request=json.loads(line[14:])
+                assert request['kind']=='approve'
+                if stage==0:assert request['body']==plan['summary']
+                else:assert request['title']=='Apply monitoring to Password fixture' and request['body'].endswith(config)
+                data=request['key'].encode()+b'\0APPLY'
+                proc.stdin.write(struct.pack('>QI',0,len(data))+data)
+                proc.stdin.flush()
+            result=future.result()
+        assert result['status']=='success'
+        for _ in range(90):
+            status=mcp('get_operation',operationId=result['refreshOperationId'])['status']
+            if status not in ('running','queued'):break
+            time.sleep(.2)
+        assert status in ('success','warning'),status
+        report=mcp('get_monitoring_config',serverId=sid)
+        rows=json.loads(send(target+'/monitoring'))['history'][0]['items']
+        route=next(i for i in rows if i.get('url')==account)
+        assert route['observedStatus']=='302' and route['expectedStatus']==str(expected)
+        if expected==200:
+            assert report['confirmations'][0]['resource']==account and route['review']=='redirect'
+        else:
+            assert report['confirmations']==[] and rows[0]['state']=='Healthy'
+    print('PASS: reviewed MCP monitor install, desktop 302 confirmation and fresh verification')
+    state('unlocked')
     proc.stdin.write(bytes(12))
     proc.stdin.flush()
     state('locked')
     check_catalogs('requires sudo')
+    subprocess.run(["python3","-B","scripts/check-mcp.py",binary,target.split("/")[-1]],check=True)
     print('PASS: packaged desktop authentication, two Terminal audits, reviewed nginx restart, ticket replay denial and lock')
 finally:
     proc.stdin.close()

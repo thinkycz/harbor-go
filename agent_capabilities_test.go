@@ -1,6 +1,7 @@
 package main
 
 import (
+	"app/actions"
 	"app/models"
 	"app/services"
 	"app/tests"
@@ -25,7 +26,28 @@ func TestOperationalRouteCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	matrix := map[string]bool{}
+	for _, line := range strings.Split(string(doc), "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) != 5 {
+			continue
+		}
+		switch strings.TrimSpace(fields[1]) {
+		case "Verified", "Partial", "Blocked":
+		default:
+			continue
+		}
+		for _, tool := range strings.Split(strings.TrimSpace(fields[2]), ", ") {
+			if _, registered := toolsList[tool]; !registered || matrix[tool] {
+				t.Errorf("unknown or duplicate verification entry %s", tool)
+			}
+			matrix[tool] = true
+		}
+	}
 	for tool := range toolsList {
+		if !matrix[tool] {
+			t.Errorf("record a verification result for %s", tool)
+		}
 		if !regexp.MustCompile(`\b` + regexp.QuoteMeta(tool) + `\b`).Match(doc) {
 			t.Errorf("document %s in the agent capability map", tool)
 		}
@@ -145,7 +167,7 @@ func TestCommandTicketAndScope(t *testing.T) {
 }
 
 // Exercise only the fixed pwd fixture on the isolated acceptance guest.
-func checkDisposableCommand(t *testing.T, ctx context.Context, s models.Server, elevated, denyElevation bool) {
+func checkDisposableCommand(t *testing.T, ctx context.Context, s models.Server, elevated, denyElevation, loseResult bool) {
 	t.Helper()
 	if os.Getenv("HARBOR_SETUP_LAB") != "1" || s.Host != "lima-harbor-bootstrap" {
 		t.Fatal("requires disposable guest")
@@ -209,9 +231,46 @@ func checkDisposableCommand(t *testing.T, ctx context.Context, s models.Server, 
 		}
 		prompts <- n
 	}()
+	remote := services.From(ctx).Remote
+	launches := 0
+	completed := false
+	if loseResult {
+		services.From(ctx).Remote = func(ctx context.Context, s models.Server, program string, input any) ([]byte, error) {
+			launches++
+			raw, err := remote(ctx, s, program, input)
+			if err != nil || !strings.Contains(string(raw), "/tmp") {
+				return raw, err
+			}
+			completed = true
+			return nil, context.DeadlineExceeded
+		}
+		defer func() { services.From(ctx).Remote = remote }()
+	}
 	result := call("execute_approved_operation", object{"ticket": plan["ticket"]})
 	w.Close()
 	os.Stdout = original
+	if loseResult {
+		if n := <-prompts; n != 1 || result["status"] != "unknown" || !completed || launches != 1 {
+			t.Fatal(n, result, launches)
+		}
+		opID := int64(result["operationId"].(float64))
+		if _, err := executeAgent(ctx, plan["ticket"].(string)); err == nil {
+			t.Fatal("replayed after lost response")
+		}
+		if err := actions.Startup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		stored := call("get_command_result", object{"operationId": opID})
+		if stored["status"] != "unknown" || stored["output"] != nil || launches != 1 {
+			t.Fatal(stored, launches)
+		}
+		review := call("plan_acknowledge_command", object{"operationId": opID, "serverId": s.ID})
+		if review["status"] != "requires_approval" {
+			t.Fatal(review)
+		}
+		t.Log("verified single execution after SSH acknowledgement loss and startup recovery")
+		return
+	}
 	if denyElevation {
 		if n := <-prompts; n != 2 || result["status"] != "blocked" {
 			t.Fatal(n, result)
