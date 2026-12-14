@@ -147,3 +147,13 @@ A scheduler policy records intent locally. Changing it does not edit cron. Compa
 For several reviewed projects on one server, db-isolate accepts --projects=ID:SCHEMA,ID:SCHEMA instead of --project. Supply up to ten distinct existing schemas and project roots. One interactive sudo session still asks for each project's typed confirmation after its preflight. A failure stops the sequence. Harbor imports the completed receipts when the session ends. After interruption refresh inventory and verify the last attempted project before retrying only the unstarted projects.
 
 For a parallel PHP deployment with a retained in-place checkout, database isolation validates the recorded sibling root, Git revision and shared environment and storage targets. Activation, verification and credential recovery cover the original cache as well as both Harbor releases. If the original checkout has moved or drifted, reconcile the recovery layout before proceeding.
+
+## Monitoring review and change control
+
+Use **Load live configuration** after unlocking administrator access. The editor labels the loaded copy, saved versions and unsaved edits. Save a version, compare it with the server, then review the native approval. Removing checks needs separate approval. If another installation changed the file in the meantime, load the latest version before reapplying your edits. Terminal installation is for initial setup only. Use the reviewed desktop or MCP workflow for replacements. Monitoring history stays on the server.
+
+## Optional independent outage probe
+
+Copy only outage_probe.py and an explicitly selected list of public URLs and expected first responses to an independent host you operate. Never copy the Harbor profile, credentials or full server configuration. No subscription or service is enabled by Harbor. A minimal routes.json contains `{"https://example.org/":200}`.
+
+Run `python3 outage_probe.py <routes.json` there. To monitor continuously, schedule that command on the independent host every five minutes with a four-minute job timeout. Configure your own job runner to notify you after two consecutive failures and on recovery. Exit 0 means healthy, 1 means an unexpected HTTP, connectivity or TLS result, 2 means invalid input, and 3 means redirect review. Route results are JSON. Keep redirect review separate from outage notifications. A separate observer can detect a failure even when both the desktop and managed host are down.
