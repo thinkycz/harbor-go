@@ -70,6 +70,9 @@ func TestDisposableAgentRelease(t *testing.T) {
 		}
 		return reply.Result.StructuredContent
 	}
+	t.Setenv("HARBOR_DESKTOP", "1")
+	checkAgentRecovery(t, ctx, p)
+	t.Setenv("HARBOR_DESKTOP", "0")
 	arg := object{"projectId": p.ID}
 	call("inspect_project", arg)
 	var obs models.Observation

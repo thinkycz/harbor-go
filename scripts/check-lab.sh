@@ -12,4 +12,13 @@ trap 'kill "$tunnel" 2>/dev/null || true' EXIT
 sleep 1
 kill -0 "$tunnel"
 HARBOR_LAB_TEST=1 go test -count=1 ./...
-HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableAgentRelease -v .
+HARBOR_AGENT_LAB=1 go test -count=1 -run 'TestDisposableAgent(Release|Connections)' -v .
+bash scripts/owned-site-fixture.sh
+HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableAgentRetirement -v .
+limactl shell harbor-lab-secondary -- sudo grep -Fx fixture /var/lib/harbor/projects/1234567890abcdef1234567890abcdef/retired/files/releases/harbor-1234567890abcdef1234567890abcdef/index.html
+bash scripts/acme-fixture.sh
+HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableAgentProvision -v .
+bash scripts/rebuild-fixture.sh
+HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableAgentRebuild -v .
+[[ $(limactl shell harbor-lab-secondary -- sudo mysql -NBe "SELECT id FROM legacy.sales") == 17 ]]
+[[ $(limactl shell harbor-lab-secondary -- sudo mysql -NBe "SELECT COUNT(*) FROM mysql.user WHERE user LIKE 'hb%ddl' AND account_locked='Y'") == 2 ]]

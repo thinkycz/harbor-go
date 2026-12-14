@@ -5,8 +5,6 @@ import (
 	"app/models"
 	"app/services"
 	"app/tests"
-	"bufio"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,65 +53,23 @@ func TestDisposableAgentSetup(t *testing.T) {
 	checkDisposableCommand(t, ctx, s, true, true, false)
 	checkDisposableCommand(t, ctx, s, false, false, false)
 	checkDisposableCommand(t, ctx, s, true, false, false)
+	b := newFixtureBridge(t, ctx)
+	server := object{"serverId": s.ID}
 	for _, stage := range []string{"refresh", "base", "go-1.27.5"} {
-		tool := "plan_server_provision"
+		tool, params := "plan_server_provision", object{"serverId": s.ID, "timezone": "UTC"}
 		if stage == "go-1.27.5" {
-			tool = "plan_software_install"
-			args.Software = stage
+			tool, params = "plan_software_install", object{"serverId": s.ID, "software": stage}
 		}
-		plan, err := callAgent(ctx, tool, args)
-		if err != nil || plan["status"] != "requires_approval" || !strings.Contains(plan["summary"].(string), stage+" · ") {
-			t.Fatal(stage, plan["status"], err)
+		result := b.review(tool, params)
+		if result["stage"] != stage || result["status"] != "success" {
+			t.Fatal(stage, result)
 		}
-		ticket := plan["ticket"].(string)
-		// Only this disposable fixture can acknowledge the exact reviewed native message.
-		read, write, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		original := os.Stdout
-		os.Stdout = write
-		approved := make(chan bool, 1)
-		go func() {
-			scan := bufio.NewScanner(read)
-			scan.Buffer(nil, 1<<20)
-			for scan.Scan() {
-				raw, ok := strings.CutPrefix(scan.Text(), "HARBOR_DIALOG ")
-				if !ok {
-					continue
-				}
-				var req map[string]string
-				valid := json.Unmarshal([]byte(raw), &req) == nil && req["kind"] == "approve" && req["body"] == plan["summary"]
-				if valid {
-					services.Reply(req["key"], []byte("APPLY"))
-				} else {
-					services.Reply(req["key"], nil)
-				}
-				approved <- valid
-				return
-			}
-			approved <- false
-		}()
-		var result object
-		func() {
-			defer func() { os.Stdout = original; write.Close(); read.Close() }()
-			result, err = callAgent(ctx, "execute_approved_operation", toolArgs{Ticket: ticket})
-		}()
-		if !<-approved || err != nil || result["stage"] != stage || result["status"] != "success" {
-			t.Fatal(stage, err, result)
-		}
-		if _, err = callAgent(ctx, "execute_approved_operation", toolArgs{Ticket: ticket}); err == nil {
-			t.Fatal("reused ticket")
-		}
-		state, err := callAgent(ctx, "get_server_provision_status", toolArgs{Server: s.ID})
-		if err != nil || state["stage"] != stage || state["operationId"] == nil || state["nextAction"] == nil {
-			t.Fatal(stage, err)
+		state := b.call("get_server_provision_status", server)
+		ready := b.call("get_server_readiness", server)
+		if state["stage"] != stage || state["operationId"] == nil || state["nextAction"] == nil || ready["stage"] != stage || ready["status"] != state["status"] || ready["checks"] == nil {
+			t.Fatal(stage, state, ready)
 		}
 		t.Log("verified", stage, "and rejected ticket replay")
-		if state["status"] == "reboot_required" && stage == "base" {
-			// The separate reboot is exercised by TestDisposableFreshServer.
-			t.Log("reboot pending")
-		}
 	}
 	if err := actions.NextScan(ctx); err != nil {
 		t.Fatal(err)

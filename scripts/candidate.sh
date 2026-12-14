@@ -19,6 +19,9 @@ export HARBOR_MODE=lab HARBOR_DATA_DIR="$scratch/profile" HARBOR_SIGN_IDENTITY=-
 unset HARBOR_SMOKE_SERVER HARBOR_SSH_CONFIG HARBOR_DESKTOP HARBOR_CREATE_PROFILE
 npm ci
 bash scripts/verify.sh
+node scripts/check-ui.mjs
+bash scripts/acceptance.sh codex
+bash scripts/acceptance.sh app
 bash scripts/desktop.sh --dmg
 bash scripts/desktop.sh --production --dmg
 for name in "Harbor Dev" Harbor; do

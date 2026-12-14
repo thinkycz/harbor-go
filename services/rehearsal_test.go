@@ -49,7 +49,7 @@ func TestRestoreEngines(t *testing.T) {
 			err := saveEncrypted(home, 1, name, func(w io.Writer) error {
 				z := gzip.NewWriter(w)
 				if engine == "postgres" {
-					_, err := io.WriteString(z, "\\restrict abc123\nCREATE TABLE notes (id INT);\nCOPY notes (id) FROM stdin;\n1\n\\.\n\\unrestrict abc123\n")
+					_, err := io.WriteString(z, "\\restrict abc123\nCREATE TABLE notes (id INT);\nCOPY notes (id) FROM stdin;\n1\n\\.\nSELECT 1 / CASE WHEN count(*) = 1 AND sum(id) = 1 THEN 1 ELSE 0 END FROM notes;\n\\unrestrict abc123\n")
 					if err != nil {
 						return err
 					}

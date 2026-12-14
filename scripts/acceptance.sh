@@ -91,6 +91,10 @@ if [[ $1 == all || $1 == app ]]; then
     bash scripts/desktop.sh
     bash scripts/check-lab.sh
     bash scripts/monitor-fixture.sh harbor-lab-recovery
+    # The password tests need a fresh Git identity and their own loopback TLS listener.
+    remove_guest harbor-lab-secondary
+    python3 scripts/lab.py
+    limactl shell harbor-lab-secondary -- sudo bash -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y nginx supervisor cron git curl'
     bash scripts/password-fixture.sh
     limactl shell harbor-lab-primary -- sudo apt-get install -y php8.5-cli
     bash scripts/admin-fixture.sh

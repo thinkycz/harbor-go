@@ -180,6 +180,36 @@ try {
             }
         }
     }
+    const started = new Date().toISOString();
+    const activity = (id, title) => ({
+        id,
+        title,
+        started,
+        serverId: 1,
+        actor: 'Harbor',
+        operationId: 0,
+        events: [{ stage: 'Installing dependencies', status: 'running', at: started }],
+    });
+    const first = activity('one', 'First deployment');
+    const second = activity('two', 'Second deployment');
+    const scan = { ...activity('scan', 'Automatic refresh'), background: true };
+    const panel = page.getByRole('complementary', { name: 'Live activity' });
+    await page.route('**/activity/live', (route) => route.fulfill({ json: [scan, first, second] }));
+    await page.goto(origin + '/dashboard');
+    const toggle = panel.getByRole('button', { name: 'Live activity · 2' });
+    await toggle.waitFor();
+    assert.equal(await panel.getByText(scan.title).count(), 0);
+    await toggle.focus();
+    await page.keyboard.press('Space');
+    await panel.getByText(first.title).waitFor({ state: 'hidden' });
+    await page.keyboard.press('Enter');
+    await panel.getByText(first.title).waitFor();
+    first.finished = new Date().toISOString();
+    await panel.getByText('Live activity · 1').waitFor();
+    assert.equal(await panel.getByText(first.title).count(), 0);
+    second.finished = new Date().toISOString();
+    await panel.waitFor({ state: 'detached' });
+    await page.unroute('**/activity/live');
     await page.goto(origin + '/servers/1?tab=monitoring');
     await page.getByRole('button', { name: 'Confirm redirect' }).click();
     await page.getByRole('button', { name: 'Save local version' }).click();

@@ -28,7 +28,7 @@ TestOperationalRouteCoverage checks web write handlers against the registered to
 
 ## Daily-use verification · 14 December 2026
 
-The packaged desktop bridge received 67 separate tool calls against an isolated Ubuntu fixture. It returned 36 structured responses, 15 review proposals and 16 blocked results. A response can describe an unmet prerequisite. Additional tests exercise successful and rejected workflows independently.
+All 67 tools have at least one asserted behavior. The packaged desktop bridge received 67 separate tool calls against an isolated Ubuntu fixture. It returned 36 structured responses, 15 review proposals and 16 blocked results. A response can describe an unmet prerequisite. Additional tests exercise successful and rejected workflows independently.
 
 **Verified** means the named behavior was asserted. **Partial** means the transport, planning stage or a subset of the workflow passed. **Blocked** means only an unavailable or ineligible fixture was exercised. **Human-only** identifies an intentional boundary. No production mutation is implied.
 
@@ -39,21 +39,23 @@ The packaged desktop bridge received 67 separate tool calls against an isolated 
 | Verified | get_monitoring_config, plan_monitoring_update, refresh_inventory | Applied two reviewed configurations on the disposable host. Compared the exact 302 mismatch with desktop observations, then verified the changed expectation after a fresh scan. |
 | Verified | plan_deployment, plan_rollback, verify_project, get_operation | Disposable deployment and rollback verified the Git revision and public response, including a lost acknowledgement. |
 | Verified | get_operation_events | The packaged bridge returned the cancelled desktop task's terminal event. |
-| Partial | plan_server_provision, plan_software_install, get_server_provision_status | Ubuntu refresh, base and Go installation passed through application actions with ticket replay checks. The separate packaged session had no eligible setup target. |
-| Partial | plan_acknowledge_command, cancel_operation | An unknown operation produced an acknowledgement proposal. Replay and scope tests cover the action. Desktop cancellation passed. An invalid MCP cancellation target was rejected. |
+| Verified | plan_server_provision, plan_software_install, get_server_provision_status, get_server_readiness | Ubuntu setup through JSON-RPC, including refresh, base, Go installation, readiness, operation history and replay rejection. |
+| Verified | plan_acknowledge_command, cancel_operation | Reviewed an uncertain command without execution and stopped a queued task before it started. |
 | Verified | get_server_health, list_issues, get_server_capabilities, get_diagnostics, get_monitoring_history | Checked usage, stale evidence, HTTP 500, access restrictions, redirect status, runtime version and management helper against the WebKit fixture. |
 | Verified | list_active_operations, list_operations, get_logs | Confirmed an empty running list and inspected the failed operation and stage shown in Activity. |
 | Verified | discover_websites, plan_adoption, inspect_project | Matched a known root, requested a mapping review for an exact domain, and checked a separate mapped site. |
 | Verified | get_handover_report, get_handover_blockers | Checked that outstanding evidence equals the failed checks in the complete report. |
 | Verified | get_preferences, list_admin_actions | Confirmed private key reference exclusion and availability of nginx testing. |
 | Verified | get_deployment_history, get_recovery_status, list_backups | Empty state matched the fixture without snapshots or releases. Populated restore and retention actions still need separate tests. |
-| Partial | get_server_readiness, get_schedule_policy, detect_project, match_project, check_project_compatibility, plan_provision, plan_rebuild | Lab project and compatibility responses received. Full provisioning and rebuild through the bridge remain open. |
-| Partial | test_connection, plan_add_server, plan_update_server, plan_preferences_update, plan_remove_mapping | Review tickets returned. No saved connection, mapping or preference was changed through these tickets. |
-| Partial | plan_admin_action, plan_fix, plan_resource_change, run_monitoring_check, plan_backup, plan_backup_retention, get_deployment_script, plan_script_update | Review tickets returned. Execution and data-sharing variants still need independent verification. |
-| Partial | plan_batch_adoption, plan_update_project, plan_schedule_update, plan_service_action | The packaged WebKit fixture requested reviews for mapping, Laravel scheduling and managed Mailpit. Verified ticket expiry and target text. No ticket was executed. |
-| Blocked | plan_retire_project | The lab site lacked exclusive Harbor ownership proof. |
-| Blocked | compare_revisions, preview_deployment | The static mapping lacked a live remote revision. |
-| Blocked | plan_restore_backup, plan_verify_backup | No matching keyed snapshot. Separate restore engine tests passed. |
+| Verified | test_connection, plan_add_server, plan_update_server | Probed a pinned disposable SSH identity, registered and rescanned it, renamed the server and checked the saved result. |
+| Verified | plan_preferences_update, plan_script_update, get_deployment_script, plan_schedule_update, get_schedule_policy | Temporary profile readback, including separate script sharing approval and inactive Laravel scheduling. |
+| Verified | plan_batch_adoption, plan_update_project, plan_remove_mapping | Imported a discovered fixture, updated its mapping, rejected stale input and checked local removal separately. |
+| Verified | plan_admin_action, plan_resource_change, run_monitoring_check | Disk task, nginx configuration test with output approval, base monitor installation and reviewed check on the primary guest. |
+| Verified | plan_backup, plan_backup_retention, plan_verify_backup, plan_restore_backup | Encrypted release archive, retention readback, missing key refusal, disposable verification and separate encrypted recovery image. |
+| Verified | compare_revisions, preview_deployment | Compared branch target with the prior recorded deployment before release. |
+| Verified | plan_service_action, plan_retire_project | Restarted managed Mailpit, verified its state, retired the exclusively owned fixture and checked preserved files and removed routing. |
+| Verified | detect_project, match_project, check_project_compatibility, plan_provision, plan_fix | Local Git bundle, SSH deployment key, two reviewed provisioning stages, HTTPS response, route match and Certbot renewal rehearsal with Pebble inside the guest. |
+| Verified | plan_rebuild | Rewritten migration fixture, missing rehearsal refusal, isolated MySQL switch, old data preservation, paired rollback and two verified snapshots. Uses a minimal PHP command fixture with real MySQL, Git, nginx and Composer. |
 | Human-only | Mac approval, separate administrator approval, Keychain input, Codex connection and personal handover attestations | The bridge cannot authorize its own requests. |
 
 Run `node scripts/check-ui.mjs` after packaging to compare the screens and MCP views on one isolated profile. Run `bash scripts/acceptance.sh app` and `bash scripts/acceptance.sh codex` on a disposable lab host. The packaged sweep prints tool names and result categories only. Never copy a lab approval responder to the installed application.
