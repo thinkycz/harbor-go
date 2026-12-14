@@ -52,15 +52,24 @@ The tested app source is `78d0c12d95d38c1774e61e5d8139c478532dcafb`. Later chang
 | Harbor-Dev.dmg | `0609ef1734366476d12590ca4f453b9cb1a3480ad87931405c865a25327ec5b4` |
 | Harbor.dmg | `fe15cc50344d7e073ca061d6d512feb4f9b07a8a45b04425db42df601b7106b5` |
 
-## Gates before distribution
+## Local preview scope
+
+The local preview skips two checks. Neither counts as a pass.
+
+- The eight disposable guests cover SSH provisioning locally. Public VPS networking, public DNS, certificate issuance and renewal remain unverified.
+- Both apps use ad hoc signatures for local testing. Developer ID signing, notarization and clean-Mac Gatekeeper acceptance are outside this preview.
+
+Live provider testing remains open. Use dedicated private GitHub and nested GitLab test projects with read-only deploy keys from a local guest. Verify host identity, branch drift refusal, deployment, rollback and key retirement. Test self-hosted GitLab separately.
+
+## Future public distribution only
 
 1. Run the full suite on the exact release revision. Resolve any remaining architecture, upgrade and recovery gaps. Keep the original application available during any deployment or recovery exercise.
-2. Use dedicated private GitHub and nested GitLab test projects with read-only deploy keys. Verify host identity, branch drift refusal, deployment, rollback and key retirement. Test self-hosted GitLab separately.
+2. Confirm the live provider checks above passed.
 3. Use a disposable public domain and test VPS for DNS, public HTTPS issuance, renewal and independent verification. Check the provider firewall and emergency console before access changes. Confirm existing production behavior with an authorized pilot.
 4. Sign the release with a valid Developer ID Application identity, notarize and staple the distribution, verify Gatekeeper on a clean Mac and test the actual release upgrade with synthetic data. Ad hoc builds stay local. Keep signing credentials outside source control and automation logs.
 5. Record the approved commit, version, release notes, checksums and rollback procedure before tagging or publishing. Keep the prior app and a matching pre-upgrade profile backup. Restore a profile only with Harbor closed. App rollback does not undo remote changes.
 
-## Distribution verification
+### Distribution verification
 
 Review the [preview release notes](ssh-release-notes.md) before choosing a release version. On a clean Mac, check the finished, signed and stapled image using the independently approved version and Apple team identifier.
 

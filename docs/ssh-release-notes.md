@@ -1,6 +1,6 @@
 # Harbor SSH hosting preview
 
-This local build is for testing on Apple Silicon Macs running macOS 14 or later. Public distribution is pending. Use Harbor Dev with a separate lab profile for evaluation.
+This local build is for testing on Apple Silicon Macs running macOS 14 or later. The apps are signed ad hoc for local use and have no Apple notarization. Public VPS and live HTTPS tests were skipped. Use Harbor Dev with a separate lab profile for evaluation.
 
 ## What changed
 
