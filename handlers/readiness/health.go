@@ -30,18 +30,23 @@ func RecordRetirement(ctx context.Context, s models.Server) error {
 	return model.Create(ctx, &models.HandoverCheck{ServerID: s.ID, Criterion: retired, Scope: scope(s.ID, s.Host, s.Port), Reference: "Owner confirmed Forge retirement and subscription cancellation"})
 }
 
+type Interval struct {
+	Start int64 `json:"start"`
+	End   int64 `json:"end"`
+}
 type Observation struct {
-	Active          bool  `json:"active"`
-	Since           int64 `json:"since,omitempty"`
-	Checked         int64 `json:"checked"`
-	HealthyHours    int   `json:"healthyHours"`
-	RequiredHours   int   `json:"requiredHours"`
-	Verified        bool  `json:"verified"`
-	OfflineVerified bool  `json:"offlineVerified"`
-	OfflineStart    int64 `json:"offlineStart,omitempty"`
-	OfflineEnd      int64 `json:"offlineEnd,omitempty"`
-	Routes          int   `json:"routes"`
-	Alerts          int   `json:"alerts"`
+	Windows         []Interval `json:"windows,omitempty"`
+	Active          bool       `json:"active"`
+	Since           int64      `json:"since,omitempty"`
+	Checked         int64      `json:"checked"`
+	HealthyHours    int        `json:"healthyHours"`
+	RequiredHours   int        `json:"requiredHours"`
+	Verified        bool       `json:"verified"`
+	OfflineVerified bool       `json:"offlineVerified"`
+	OfflineStart    int64      `json:"offlineStart,omitempty"`
+	OfflineEnd      int64      `json:"offlineEnd,omitempty"`
+	Routes          int        `json:"routes"`
+	Alerts          int        `json:"alerts"`
 }
 type Recovery struct {
 	RestoreMS        int64      `json:"restoreMs,omitempty"`
@@ -89,14 +94,16 @@ func (r *Report) evidence(s models.Server, records []models.HandoverCheck, now t
 
 // Use only the contiguous tail of successful host samples for an offline review.
 // An operator must separately confirm that the desktop was closed for the interval.
-func offlineWindow(m models.Resource, checked int64) (int64, int64) {
+func offlineWindows(m models.Resource, checked int64) []Interval {
 	var rows [][]float64
 	since, _ := strconv.ParseInt(m["healthySince"], 10, 64)
-	if since <= 0 || json.Unmarshal([]byte(m["history"]), &rows) != nil || len(rows) == 0 {
-		return 0, 0
+	if since <= 0 || json.Unmarshal([]byte(m["history"]), &rows) != nil || len(rows) == 0 || len(rows) > 288 {
+		return nil
 	}
+	var windows []Interval
 	prev := checked
-	for i := len(rows) - 1; i >= 0; i-- {
+	end := len(rows) - 1
+	for i := end; i >= 0; i-- {
 		row := rows[i]
 		if len(row) < 4 || row[3] != 0 || row[0] != float64(int64(row[0])) {
 			break
@@ -105,12 +112,13 @@ func offlineWindow(m models.Resource, checked int64) (int64, int64) {
 		if at < since || i == len(rows)-1 && at != checked || i < len(rows)-1 && (at >= prev || prev-at > 900) {
 			break
 		}
-		if checked-at >= 3600 {
-			return at, checked
+		for end > i && int64(rows[end][0])-at >= 3600 {
+			windows = append(windows, Interval{at, int64(rows[end][0])})
+			end--
 		}
 		prev = at
 	}
-	return 0, 0
+	return windows
 }
 
 func (r *Report) continuity(g *Group, m models.Resource, records []models.HandoverCheck, now time.Time, ok bool) {
@@ -125,7 +133,10 @@ func (r *Report) continuity(g *Group, m models.Resource, records []models.Handov
 	if active {
 		o.Since = since
 		o.HealthyHours = int((o.Checked - since) / 3600)
-		o.OfflineStart, o.OfflineEnd = offlineWindow(m, o.Checked)
+		o.Windows = offlineWindows(m, o.Checked)
+		if len(o.Windows) > 0 {
+			o.OfflineStart, o.OfflineEnd = o.Windows[0].Start, o.Windows[0].End
+		}
 	}
 	expected := observationScope(g.Scope, m)
 	for _, key := range []string{"observation", "offline_hour"} {
@@ -155,6 +166,25 @@ func (r *Report) continuity(g *Group, m models.Resource, records []models.Handov
 		}
 		g.Checks = append(g.Checks, c)
 	}
+}
+
+// Inventory also includes dormant server defaults. Keep the complete lineage
+// whenever any name belongs to an adopted site or a monitored hostname.
+func managedCertificates(certs []models.Resource, projects []models.Project, monitor models.Resource) []models.Resource {
+	hosts := strings.Fields(monitor["routeHosts"] + " " + monitor["renewalHosts"])
+	for _, p := range projects {
+		hosts = append(hosts, p.Domain)
+	}
+	var managed []models.Resource
+	for _, c := range certs {
+		for _, host := range strings.Fields(c["domains"]) {
+			if slices.Contains(hosts, host) {
+				managed = append(managed, c)
+				break
+			}
+		}
+	}
+	return managed
 }
 
 func (r *Report) renewals(certs []models.Resource, now time.Time) {

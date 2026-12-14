@@ -39,8 +39,7 @@ type Report = {
         healthyHours: number;
         requiredHours: number;
         verified: boolean;
-        offlineStart?: number;
-        offlineEnd?: number;
+        windows?: { start: number; end: number }[];
         offlineVerified: boolean;
         routes: number;
         alerts: number;
@@ -82,6 +81,8 @@ function ObservationReview({ report, path, reload }: { report: Report; path: str
     const o = report.observation;
     const [message, setMessage] = useState('');
     const [saving, setSaving] = useState(false);
+    const [index, select] = useState(0);
+    const interval = o.windows?.[index];
     const [confirm, setConfirm] = useState(false);
     async function save(key: string, file?: File) {
         const c = report.groups[0].checks.find((item) => item.key === key);
@@ -94,8 +95,8 @@ function ObservationReview({ report, path, reload }: { report: Report; path: str
                 scope: c.evidenceScope,
                 projectId: 0,
                 confirmOffline: confirm,
-                start: o.offlineStart,
-                end: o.offlineEnd,
+                start: interval?.start,
+                end: interval?.end,
                 evidence: await file?.text(),
             });
             reload();
@@ -154,8 +155,25 @@ function ObservationReview({ report, path, reload }: { report: Report; path: str
                             Quit Harbor for at least 65 minutes. Reopen it and refresh inventory. Review the sample
                             times, workers and scheduled jobs before confirming.
                         </p>
-                        {o.offlineStart && o.offlineEnd && (
+                        {interval && (
                             <>
+                                <label className="block">
+                                    Healthy interval to review
+                                    <select
+                                        className="block w-full"
+                                        value={index}
+                                        onChange={(event) => {
+                                            setConfirm(false);
+                                            select(Number(event.target.value));
+                                        }}
+                                    >
+                                        {o.windows?.map((w, i) => (
+                                            <option value={i} key={w.end}>
+                                                {when(w.start)} – {when(w.end)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
                                 <label className="block">
                                     <input
                                         type="checkbox"
@@ -163,7 +181,7 @@ function ObservationReview({ report, path, reload }: { report: Report; path: str
                                         onChange={(e) => setConfirm(e.target.checked)}
                                     />{' '}
                                     I verified worker and scheduler activity and Harbor stayed closed from{' '}
-                                    {when(o.offlineStart)} to {when(o.offlineEnd)}.
+                                    {when(interval.start)} to {when(interval.end)}.
                                 </label>
                                 <button disabled={!confirm || saving} onClick={() => void save('offline_hour')}>
                                     Record offline test
@@ -259,7 +277,7 @@ export default function Handover({ server }: { server: number }) {
                     />
                 </div>
             </Panel>
-            <Panel title="Automatic certificate renewal">
+            <Panel title="Managed certificate renewal">
                 <div className="space-y-2 p-5">
                     {gaps.map((g) => (
                         <p key={g.id}>

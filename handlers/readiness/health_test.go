@@ -22,3 +22,22 @@ func TestLatestSnapshotOwnsItsVerification(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedCertificateScope(t *testing.T) {
+	certs := []models.Resource{{"domains": "unrelated.test"}, {"domains": "app.test www.app.test"}, {"domains": "api.test"}}
+	got := managedCertificates(certs, []models.Project{{Domain: "app.test"}}, models.Resource{"routeHosts": "api.test"})
+	if len(got) != 2 || got[0]["domains"] != "app.test www.app.test" || got[1]["domains"] != "api.test" {
+		t.Fatal(got)
+	}
+}
+
+func TestOfflineWindowsRemainSelectable(t *testing.T) {
+	m := models.Resource{"healthySince": "1000", "history": "[[1000,1,1,0],[1900,1,1,0],[2800,1,1,0],[3700,1,1,0],[4600,1,1,0],[5500,1,1,0]]"}
+	windows := offlineWindows(m, 5500)
+	if len(windows) != 2 || windows[0] != (Interval{1900, 5500}) || windows[1] != (Interval{1000, 4600}) {
+		t.Fatal(windows)
+	}
+	if len(offlineWindows(m, 5501)) != 0 {
+		t.Fatal("unobserved end time")
+	}
+}

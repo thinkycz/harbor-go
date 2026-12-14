@@ -173,7 +173,7 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		}
 	}
 	out.continuity(&server, monitor, records, now, supervised && schedules > 0 && fresh)
-	out.renewals(inv["certificates"], now)
+	out.renewals(managedCertificates(inv["certificates"], projects, monitor), now)
 	files, backupErr := services.LocalBackups(s.ID)
 	out.Groups = append(out.Groups, server)
 	seen := map[string]bool{}
@@ -373,7 +373,7 @@ func Store(r *web.Request) *web.Response {
 			if c.Manual && c.Key == f.Key && expected == f.Scope {
 				if c.Key == "offline_hour" && !f.Revoke {
 					o := report.Observation
-					if !f.ConfirmOffline || o.OfflineStart == 0 || o.OfflineStart != f.Start || o.OfflineEnd != f.End {
+					if !f.ConfirmOffline || !slices.Contains(o.Windows, Interval{f.Start, f.End}) {
 						return web.Invalid("reference", "Confirm the exact interval with Harbor closed.")
 					}
 					f.Reference = offlineReference(f.Start, f.End)
