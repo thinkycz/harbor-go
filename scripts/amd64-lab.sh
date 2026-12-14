@@ -14,6 +14,7 @@ case "$1" in
         verify=sha256sum; hash=04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94;;
     *) exit 2;;
 esac
+release=$1
 export HARBOR_MODE=lab
 dir=$(mktemp -d /tmp/harbor-check.XXXXXXXX)
 image=$(mktemp -d /var/tmp/harbor-disk.XXXXXXXX)
@@ -30,6 +31,19 @@ export TEST_VM=harbor-test
 mkdir -p "$LIMA_HOME/$TEST_VM"
 curl -fsSL --proto '=https' --retry 2 -o "$image/disk" "$url"
 printf '%s  %s\n' "$hash" "$image/disk" | "$verify" -c -
+# TCG can stall in the Debian 13 image's GRUB. Boot its own kernel and
+# initrd directly from the checksum-verified root partition, without mounts.
+set --
+if [[ $php == 8.4 ]]; then
+    qemu-img convert -O raw "$image/disk" "$image/raw"
+    dd if="$image/raw" of="$image/root" bs=1M skip=128 count=2943 conv=sparse status=none
+    for part in vmlinuz initrd.img; do
+        debugfs -R "dump /boot/$part-6.12.118+deb13-cloud-amd64 $image/$part" "$image/root"
+        test -s "$image/$part"
+    done
+    rm "$image/raw" "$image/root"
+    set -- -kernel "$image/vmlinuz" -initrd "$image/initrd.img" -append 'root=/dev/vda1 ro console=ttyS0,115200'
+fi
 qemu-img resize "$image/disk" 9G
 ssh-keygen -q -N '' -t ed25519 -f "$dir/key"
 ssh-keygen -q -N '' -t ed25519 -f "$dir/host"
@@ -64,7 +78,7 @@ Host lima-harbor-test
  BatchMode yes
  ConnectTimeout 5
 SSH
-qemu-system-x86_64 -machine q35 -cpu Haswell-noTSX -accel tcg,thread=multi -smp 2 -m 1824 -display none -serial "file:$dir/serial" -nodefaults \
+qemu-system-x86_64 "$@" -machine q35 -cpu max -accel tcg,thread=multi -smp 2 -m 1824 -display none -serial "file:$dir/serial" -nodefaults \
     -drive "file=$image/disk,if=virtio,format=qcow2" -drive "file=$dir/seed,if=virtio,format=raw" \
     -netdev user,id=network,hostfwd=tcp:127.0.0.1:30222-:22 -device virtio-net-pci,netdev=network &
 pid=$!
@@ -79,4 +93,4 @@ guest 'cloud-init status --wait; cat /etc/os-release | head -1'
 node=22
 if [[ $php == 8.4 ]]; then node=24; fi
 HARBOR_TEST_NESTED=1 python3 -B scripts/test-server-setup.py refresh base "php$php" mysql "node-$node" redis services website occupied
-echo "PASS $1 amd64"
+echo "PASS $release amd64"
