@@ -21,8 +21,8 @@ func freshCommand(mode string) string {
 }
 
 type HostReadiness struct {
-	Distribution, Version, Arch, Port, Boot, Disk, Memory string
-	Bootstrap                                             bool
+	HostKeys, Distribution, Version, Arch, Port, Boot, Disk, Memory string
+	Bootstrap                                                       bool
 }
 
 func FreshProbe(ctx context.Context, s models.Server) (HostReadiness, error) {
@@ -31,10 +31,15 @@ func FreshProbe(ctx context.Context, s models.Server) (HostReadiness, error) {
 	if len(f) == 1 && f[0] == "occupied" {
 		return HostReadiness{}, errors.New("Existing workloads detected. Use Connect an existing server.")
 	}
-	if err != nil || len(f) != 9 || f[3] != s.RemoteUser {
+	if err != nil || len(f) != 10 || len(f[0]) != 64 || f[4] != s.RemoteUser {
 		return HostReadiness{}, errors.New("Check SSH identity and supported Ubuntu or Debian version")
 	}
-	return HostReadiness{Distribution: f[0], Version: f[1], Arch: f[2], Port: f[4], Boot: f[5], Disk: f[6], Memory: f[7], Bootstrap: f[8] == "bootstrap"}, nil
+	if f[9] == "needroot" {
+		return HostReadiness{}, errors.New("This administrator has no sudo. Connect as root for the initial bootstrap.")
+	}
+	keys := f[0]
+	f = f[1:]
+	return HostReadiness{HostKeys: keys, Distribution: f[0], Version: f[1], Arch: f[2], Port: f[4], Boot: f[5], Disk: f[6], Memory: f[7], Bootstrap: f[8] == "bootstrap"}, nil
 }
 
 func Bootstrap(ctx context.Context, s models.Server) (models.Server, error) {
@@ -69,4 +74,14 @@ func Bootstrap(ctx context.Context, s models.Server) (models.Server, error) {
 		return s, err
 	}
 	return s, From(ctx).Administrator.Unlock(ctx, s, secret)
+}
+
+func VerifyBoot(ctx context.Context, s models.Server) error {
+	_, err := runSSH(ctx, serverConn(s), os.Getenv("HARBOR_SSH_CONFIG"), `set -eu
+for unit in nginx cron certbot.timer apt-daily-upgrade.timer harbor-monitor.timer; do
+    systemctl is-active --quiet "$unit"
+done
+test -z "$(dpkg --audit)"
+curl --noproxy '*' --max-time 5 -fsS -o /dev/null http://127.0.0.1/`, "", 15*time.Second)
+	return err
 }

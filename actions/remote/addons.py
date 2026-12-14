@@ -153,6 +153,41 @@ def verify_mail(info):
     raise ValueError()
 
 
+def search_command(exe):
+    import tempfile
+
+    if tuple(map(int, os.confstr("CS_GNU_LIBC_VERSION").split()[1].split("."))) >= (2, 39):
+        return str(exe)
+    # Older hosts use a private loader. No package scripts, global linker changes or APT sources.
+    arch = command("dpkg", "--print-architecture")
+    target, loader, checksum = {
+        "arm64": ("aarch64", "ld-linux-aarch64.so.1", "0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5"),
+        "amd64": ("x86_64", "ld-linux-x86-64.so.2", "b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf"),
+    }[arch]
+    version = "2.41-12+deb13u5"
+    folder = exe.parent / ("meili-libc-" + version)
+    if not folder.exists():
+        with tempfile.TemporaryDirectory(dir=exe.parent) as tmp:
+            package = Path(tmp) / "libc6.deb"
+            command("curl", "-fsSL", "--proto", "=https", "--max-time", "90", "-o", str(package),
+                    f"https://deb.debian.org/debian/pool/main/g/glibc/libc6_{version}_{arch}.deb")
+            if hashlib.sha256(package.read_bytes()).hexdigest() != checksum:
+                raise ValueError()
+            command("dpkg-deb", "--extract", str(package), tmp + "/extract")
+            libs = Path(tmp) / "extract/usr/lib" / (target + "-linux-gnu")
+            staged = Path(tmp) / "runtime"
+            staged.mkdir(mode=0o755)
+            for name in (loader, "libc.so.6", "libm.so.6"):
+                path = staged / name
+                path.write_bytes((libs / name).read_bytes())
+                path.chmod(0o755)
+            staged.rename(folder)
+    for path in (folder, folder / loader, folder / "libc.so.6", folder / "libm.so.6"):
+        if path.is_symlink() or path.stat().st_uid or path.stat().st_mode & 0o022:
+            raise ValueError()
+    return f"{folder / loader} --library-path {folder} {exe}"
+
+
 def install_service(meta, owner, name):
     exe = binary(name)
     unit = "harbor-" + owner + "-" + name + ".service"
@@ -185,11 +220,11 @@ def install_service(meta, owner, name):
         private_file(meta / "ui", "harbor:" + info["key"] + "\n")
         config = f"""LoadCredential=smtp:{meta}/smtp
 LoadCredential=ui:{meta}/ui
-ExecStart={exe} --listen {url} --smtp 127.0.0.1:{info["smtp"]} --database messages.db --max 500 --ui-auth-file %d/ui --smtp-auth-file %d/smtp --smtp-auth-allow-insecure --disable-version-check"""
+ExecStart={exe} --listen {url} --smtp 127.0.0.1:{info["smtp"]} --database messages.db --max 500 --ui-auth-file ${{CREDENTIALS_DIRECTORY}}/ui --smtp-auth-file ${{CREDENTIALS_DIRECTORY}}/smtp --smtp-auth-allow-insecure --disable-version-check"""
     else:
         private_file(meta / "search.env", "MEILI_MASTER_KEY=" + info["key"] + "\n")
         config = f"""EnvironmentFile={meta}/search.env
-ExecStart={exe} --env production --http-addr {url} --no-analytics --max-indexing-memory 256MiB --max-indexing-threads 1"""
+ExecStart={search_command(exe)} --env production --http-addr {url} --no-analytics --max-indexing-memory 256MiB --max-indexing-threads 1"""
     body = f"""[Unit]
 After=network.target
 [Service]
@@ -210,6 +245,10 @@ Restart=on-failure
 WantedBy=multi-user.target
 """
     path = Path("/etc/systemd/system") / unit
+    if name == "mailpit" and path.is_file() and not path.is_symlink():
+        previous = body.replace("${CREDENTIALS_DIRECTORY}", "%d")
+        if path.read_text() == previous and (meta / (unit + ".sha256")).read_text() == hashlib.sha256(previous.encode()).hexdigest():
+            body = previous
     if not path.exists():
         with path.open("x") as f:
             f.write(body)

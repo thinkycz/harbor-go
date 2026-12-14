@@ -479,7 +479,10 @@ def refused():
     try: runtime(spec)
     except ValueError: return
     raise AssertionError("unsafe retirement allowed")
-with patch("subprocess.check_output", return_value=""):
+with patch("subprocess.check_output", return_value="") as show:
+    refused()
+    assert "*.service" in show.call_args.args[0]
+    show.return_value="Id=nginx.service\nUser=root\nActiveState=active"
     assert runtime(spec)[3]=="php8.4-fpm"
     pool="edited"
     refused()

@@ -182,7 +182,7 @@ def prepare():
         except KeyError:
             require(not os.path.lexists(Path("/home") / owner), "Review existing home directory.")
             # Site accounts never need subordinate ID ranges for rootless containers.
-            run("useradd", "-K","SUB_UID_COUNT=0","-K","SUB_GID_COUNT=0","--create-home", "--comment", marker, "--shell", "/bin/bash", owner)
+            run("useradd", "--system", "--user-group","--create-home", "--comment", marker, "--shell", "/bin/bash", owner)
             created = pwd.getpwnam(owner)
         require(
             created.pw_gecos == marker and created.pw_dir == "/home/" + owner

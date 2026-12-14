@@ -66,3 +66,14 @@ func ServiceAction(ctx context.Context, s models.Server, p models.Project, name,
 	}
 	return r.ServiceStatus, e
 }
+
+func ServiceInstallReview(spec models.Plan) string {
+	var text string
+	if spec.Mailpit {
+		text += "\nInstall verified Mailpit v1.35.1 from GitHub with private authenticated SMTP and inbox."
+	}
+	if spec.Meilisearch {
+		text += "\nInstall verified Meilisearch v1.60.1 from GitHub. Hosts with glibc below 2.39 also need private Debian libc6 2.41-12+deb13u5 from deb.debian.org, verified by SHA-256. System libraries remain unchanged. Database backups exclude search indexes."
+	}
+	return text
+}

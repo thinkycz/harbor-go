@@ -98,3 +98,24 @@ for tag,amd,arm in releases.values():
     assert tag.startswith("v") and len(amd)==len(arm)==64
 `)
 }
+
+func TestProvisionReadinessGuards(t *testing.T) {
+	definitions, _, _ := strings.Cut(softwareScript, "\ntry:\n    print(json.dumps(setup()))")
+	python(t, definitions+`
+args={"port":"2222"}
+policy="permitrootlogin no\npasswordauthentication no\npubkeyauthentication yes\nkbdinteractiveauthentication no"
+rules="Status: active\n2222/tcp ALLOW Anywhere\n80/tcp ALLOW Anywhere\n443/tcp ALLOW Anywhere"
+def run(*cmd):
+    return {"sshd":policy,"ufw":rules,"dpkg":"interrupted package"}[cmd[0]]
+verify_access()
+for check in ("port","policy","package"):
+    args["port"]="22" if check=="port" else "2222"
+    if check=="policy":
+        policy=policy.replace("permitrootlogin no","permitrootlogin yes")
+    try:
+        check_packages() if check=="package" else verify_access()
+    except SetupBlocked:
+        continue
+    raise AssertionError("accepted unsafe state "+check)
+`)
+}

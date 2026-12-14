@@ -118,7 +118,7 @@ def runtime(spec):
             raise ValueError()
         units.update(receipt)
     services = subprocess.check_output(
-        ["systemctl", "show", "--all", "--type=service", "-p", "Id,User,WorkingDirectory,ActiveState,UnitFileState,DropInPaths"],
+        ["systemctl", "show", "--all", "*.service", "-p", "Id,User,WorkingDirectory,ActiveState,UnitFileState,DropInPaths"],
         text=True, timeout=15,
     )
     seen = set()
@@ -137,7 +137,7 @@ def runtime(spec):
             raise ValueError()
         seen.add(unit)
         files[Path("/etc/systemd/system") / unit] = units[unit]
-    if seen != set(units) or any(digest(path) != expected_hash for path, expected_hash in files.items()):
+    if not services.strip() or seen != set(units) or any(digest(path) != expected_hash for path, expected_hash in files.items()):
         raise ValueError()
     return files, list(units), cron, pool_service
 

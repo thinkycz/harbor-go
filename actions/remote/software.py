@@ -77,9 +77,46 @@ def run(*cmd):
     ).stdout.strip()
 
 
+class SetupBlocked(ValueError):
+    pass
+
+
+def progress(name):
+    if args.get("progress") and args.get("digest"):
+        print(json.dumps(dict(stage=name)), flush=True)
+
+
+def check_packages():
+    if run("dpkg", "--audit"):
+        raise SetupBlocked("Package installation is incomplete. Inspect dpkg before reviewing another installation.")
+
+
+def verify_web():
+    run("nginx", "-t")
+    for unit in ("nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer"):
+        run("systemctl", "is-active", unit)
+    run("curl", "--noproxy", "*", "--max-time", "5", "-fsS", "-o", "/dev/null", "http://127.0.0.1/")
+    if run("timedatectl", "show", "-p", "NTP", "--value") != "yes":
+        raise SetupBlocked("Enable time synchronization before continuing.")
+
+
+def verify_access():
+    run("sshd", "-t")
+    effective = set(run("sshd", "-T").splitlines())
+    if not {"permitrootlogin no", "passwordauthentication no", "pubkeyauthentication yes",
+            "kbdinteractiveauthentication no"}.issubset(effective):
+        raise SetupBlocked("SSH policy could not be verified. Keep the current connection open.")
+    firewall = run("ufw", "status")
+    if "Status: active" not in firewall or any(
+        not re.search(r"^" + re.escape(port) + r"/tcp\s+ALLOW\s+Anywhere\s*$", firewall, re.M)
+        for port in (args["port"], "80", "443")
+    ):
+        raise SetupBlocked("Verify the SSH, HTTP and HTTPS firewall rules before continuing.")
+
+
 def fresh():
     if not Path("/run/systemd/system").is_dir():
-        raise ValueError()
+        raise SetupBlocked("Existing workloads or unsupported host. Use Connect an existing server.")
     for pattern in (
         "var/www/*",
         "srv/*",
@@ -98,19 +135,19 @@ def fresh():
     ):
         for path in Path("/").glob(pattern):
             if path.as_posix() not in ("/var/www/html", "/etc/nginx/sites-enabled/default"):
-                raise ValueError()
+                raise SetupBlocked("Existing workloads or unsupported host. Use Connect an existing server.")
     for path in Path("/var/www/html").glob("*"):
         if path.name != "index.nginx-debian.html":
-            raise ValueError()
+            raise SetupBlocked("Existing workloads or unsupported host. Use Connect an existing server.")
     if re.search(
         r"(?:docker|podman|containerd|mysql|postgresql|harbor-web-|apache2|caddy)",
         run("systemctl", "list-units", "--type=service", "--state=running", "--no-legend"),
     ):
-        raise ValueError()
+        raise SetupBlocked("Existing workloads or unsupported host. Use Connect an existing server.")
     if Path("/etc/nginx/nginx.conf").exists():
         for name in re.findall(r"^\s*server_name\s+([^;]+);", run("nginx", "-T"), re.M):
             if name.strip() != "_":
-                raise ValueError()
+                raise SetupBlocked("Existing workloads or unsupported host. Use Connect an existing server.")
 
 
 def resolve(name):
@@ -198,6 +235,15 @@ def setup():
     arch = run("dpkg", "--print-architecture")
     if arch not in ("amd64", "arm64"):
         raise ValueError()
+    if name == "verify-base":
+        check_packages()
+        verify_access()
+        verify_web()
+        run("systemctl", "is-active", "harbor-monitor.timer")
+        status = json.loads(Path("/var/lib/harbor-status/monitor.json").read_text())
+        if not status.get("history") or status.get("failures"):
+            raise SetupBlocked("Inspect the first monitoring observation in Software before continuing.")
+        return dict(summary="Base services and first monitoring observation verified")
     if name == "recover":
         if (
             not Path("/etc/ssh/sshd_config.d/00-harbor.conf").exists()
@@ -216,8 +262,8 @@ def setup():
             == 0
         ):
             raise ValueError()
-        run("nginx", "-t")
-        run("sshd", "-t")
+        verify_web()
+        verify_access()
         if "Status: active" not in run("ufw", "status"):
             raise ValueError()
         for unit in ("nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer"):
@@ -234,7 +280,7 @@ def setup():
             reboot=Path("/run/reboot-required").exists(),
         )
     if name == "confirm-access":
-        run("sshd", "-t")
+        verify_access()
         run("systemctl", "is-active", "harbor-access-recovery.timer")
         run("systemctl", "stop", "harbor-access-recovery.timer")
         return dict(summary="Access confirmed")
@@ -262,6 +308,7 @@ def setup():
             raise ValueError()
         plan = "Reboot and verify a new boot identity"
     else:
+        check_packages()
         items = resolve(name)
         apt = ["apt-get", "--no-remove", "--no-install-recommends"]
         if name != "base":
@@ -294,8 +341,9 @@ def setup():
     if not apply:
         return dict(summary=plan, digest=digest)
     if digest != apply:
-        raise ValueError()
+        raise SetupBlocked("The installation plan changed. Review current packages and versions again.")
     if name == "refresh":
+        progress("Refresh package indexes")
         run("apt-get", "update", "--error-on=any")
     elif name == "reboot":
         run("systemd-run", "--on-active=5s", "systemctl", "reboot")
@@ -305,8 +353,11 @@ def setup():
         node_install(major, "arm64" if arch == "arm64" else "x64", checksum)
     else:
         if name == "base":
+            progress("Apply reviewed operating system updates")
             run(*apt, "-y", "-o", "Dpkg::Options::=--force-confold", "upgrade")
+        progress("Install reviewed dependencies")
         run(*apt, "-y", *cmd)
+        check_packages()
         if name in ("mysql", "redis", "postgresql"):
             run(
                 "systemctl",
@@ -320,6 +371,7 @@ def setup():
         if re.fullmatch(r"php8\.[0-9]", name):
             run("systemctl", "is-active", name + "-fpm")
         if name == "base":
+            progress("Configure time synchronization, nginx and certificate renewal")
             run("timedatectl", "set-timezone", args["timezone"])
             run("timedatectl", "set-ntp", "true")
             run("nginx", "-t")
@@ -327,9 +379,12 @@ def setup():
             Path("/etc/apt/apt.conf.d/52harbor").write_text(
                 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
             )
+            verify_web()
+            progress("Protect SSH access and configure firewall recovery")
             for port in (args["port"], "80", "443"):
                 run("ufw", "allow", port + "/tcp")
             protect_access()
+            verify_access()
             for unit in ("nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer"):
                 run("systemctl", "is-active", unit)
     return dict(summary="Installation completed", reboot=Path("/run/reboot-required").exists())
@@ -337,6 +392,8 @@ def setup():
 
 try:
     print(json.dumps(setup()))
+except SetupBlocked as e:
+    print(json.dumps(dict(error=str(e))))
 except Exception:
     print(
         json.dumps(

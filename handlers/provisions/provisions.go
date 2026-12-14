@@ -53,7 +53,7 @@ func Store(r *web.Request) *web.Response {
 			if form.Phase == "finish" {
 				title = "Configure website and run first deployment including migrations"
 			}
-			if _, err := services.Dialog(ctx, title+" · "+server.Name, string(review), "approve"); err != nil {
+			if _, err := services.Dialog(ctx, title+" · "+server.Name, string(review)+actions.ServiceInstallReview(spec), "approve"); err != nil {
 				return nil, err
 			}
 		}

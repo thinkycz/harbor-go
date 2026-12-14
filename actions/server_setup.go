@@ -21,8 +21,11 @@ import (
 var softwareScript string
 
 type ServerSetup struct {
+	progress func(string) error
+	hostKeys string
 	previous int64
 	identity string
+	Report   bool   `json:"progress,omitempty"`
 	Software string `json:"software"`
 	Timezone string `json:"timezone"`
 	Port     string `json:"port"`
@@ -37,12 +40,34 @@ type setupResult struct {
 
 func setupRemote(ctx context.Context, s models.Server, p ServerSetup) (setupResult, error) {
 	var result setupResult
+	p.Report = p.progress != nil
 	raw, _ := json.Marshal(p)
-	out, e := services.From(ctx).Administrator.Run(ctx, s, []byte(fmt.Sprintf("import json\nargs=json.loads(%q)\n", raw)+softwareScript), nil)
+	var done bool
+	read := func(line string, ask, hidden bool) ([]byte, error) {
+		if ask || done || len(line) > 1<<20 {
+			return nil, services.ErrSessionLost
+		}
+		var event struct{ Stage string }
+		if json.Unmarshal([]byte(line), &event) != nil {
+			return nil, services.ErrSessionLost
+		}
+		if event.Stage != "" {
+			if p.progress == nil || !regexp.MustCompile(`^[a-zA-Z ,]{1,100}$`).MatchString(event.Stage) {
+				return nil, services.ErrSessionLost
+			}
+			return nil, p.progress(event.Stage)
+		}
+		done = true
+		return nil, json.Unmarshal([]byte(line), &result)
+	}
+	_, e := services.From(ctx).Administrator.Run(ctx, s, []byte(fmt.Sprintf("import json\nargs=json.loads(%q)\n", raw)+softwareScript), read)
 	if e != nil {
 		return result, e
 	}
-	if json.Unmarshal(out, &result) != nil || result.Error != "" {
+	if !done || result.Error != "" || result.Summary == "" {
+		if result.Error != "" && len(result.Error) < 200 && !strings.ContainsAny(result.Error, "\r\n") {
+			return result, errors.New(result.Error)
+		}
 		return result, errors.New("Unable to verify packages or fresh host. Check installed workloads, firewall and package indexes")
 	}
 	return result, nil
@@ -75,6 +100,7 @@ func PlanSetup(ctx context.Context, s models.Server, software, zone string) (Ser
 		return p, e
 	}
 	p = ServerSetup{Software: software, Timezone: zone, Port: f.Port, Boot: f.Boot}
+	p.hostKeys = f.HostKeys
 	p.identity = services.SessionScope(s)
 	p.previous, e = lastSetup(ctx, s.ID)
 	if e != nil {
@@ -92,7 +118,7 @@ func PlanSetup(ctx context.Context, s models.Server, software, zone string) (Ser
 		}
 		p.Software = "refresh"
 		for _, prev := range history {
-			if prev.Identity != services.SessionScope(s) {
+			if prev.Identity != models.ConnectionDigest(s, models.Project{}, "sudo") || prev.Spec.V["hostKeys"] != "" && prev.Spec.V["hostKeys"] != f.HostKeys {
 				return p, errors.New("Server identity changed. Review the saved connection")
 			}
 			if prev.Status != "success" && prev.Stage == "refresh" {
@@ -164,12 +190,12 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 		return "", errors.New("Another setup ran. Prepare a new plan")
 	}
 	f, e := services.FreshProbe(ctx, s)
-	if e != nil || f.Boot != p.Boot || f.Port != p.Port {
+	if e != nil || f.Boot != p.Boot || f.Port != p.Port || f.HostKeys != p.hostKeys {
 		return "", errors.New("Server changed. Prepare a new plan")
 	}
 	now := date.Now(ctx)
 	op := models.Operation{ServerID: s.ID, Kind: "Server setup", Target: s.Name, StartedAt: &now, Status: "running"}
-	row := models.ServerProvision{ServerID: s.ID, Stage: p.Software, Status: "running", Identity: services.SessionScope(s), Spec: db.NewJSON(models.Resource{"timezone": p.Timezone, "digest": p.Digest, "summary": p.Summary, "boot": p.Boot})}
+	row := models.ServerProvision{ServerID: s.ID, Stage: p.Software, Status: "running", Identity: models.ConnectionDigest(s, models.Project{}, "sudo"), Spec: db.NewJSON(models.Resource{"hostKeys": p.hostKeys, "timezone": p.Timezone, "digest": p.Digest, "summary": p.Summary, "boot": p.Boot})}
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		if e := model.Create(ctx, &op); e != nil {
 			return e
@@ -181,9 +207,24 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 		return "", err
 	}
 	services.LinkOperation(ctx, op.ID)
-	stage := func(name string) {
+	finishStep := func(status string) {
+		if n := len(op.Steps.V); n > 0 {
+			last := &op.Steps.V[n-1]
+			last.Status = status
+			last.Detail = "Finished " + date.Now(ctx).UTC().Format(time.RFC3339)
+		}
+	}
+	stage := func(name string) error {
+		finishStep("success")
 		services.Stage(ctx, name)
 		op.Steps.V = append(op.Steps.V, models.Step{Name: name, At: date.Now(ctx), Status: "running"})
+		row.Spec.V["step"] = name
+		return db.Transaction(ctx, func(ctx context.Context) error {
+			if e := model.Save(ctx, &op); e != nil {
+				return e
+			}
+			return model.Save(ctx, &row)
+		})
 	}
 	defer func() {
 		end := date.Now(ctx)
@@ -195,13 +236,17 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 		}
 		row.Status = op.Status
 		op.Summary = message
-		for i := range op.Steps.V {
-			op.Steps.V[i].Status = op.Status
+		finishStep(op.Status)
+		if err != nil {
+			row.Spec.V["recovery"] = "Check the last recorded step and remote state. Review the remaining changes before continuing."
 		}
 		save := context.WithoutCancel(ctx)
 		err = errors.Join(err, model.Save(save, &op), model.Save(save, &row))
 	}()
-	stage("Verify SSH identity and apply reviewed " + p.Software + " setup")
+	if e = stage("Verify SSH identity and apply reviewed " + p.Software + " setup"); e != nil {
+		return "", e
+	}
+	p.progress = stage
 	if p.Software == "bootstrap" {
 		next, e := services.Bootstrap(ctx, s)
 		if e != nil {
@@ -226,14 +271,16 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 		return "Package indexes refreshed. Continue to review base software.", nil
 	case "reboot":
 		services.From(ctx).Administrator.LockServer(s)
-		stage("Wait for a new boot identity")
+		if e = stage("Wait for a new boot identity and verify base services"); e != nil {
+			return "", e
+		}
 		for i := 0; i < 36; i++ {
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
 			case <-time.After(5 * time.Second):
 			}
-			if probe, e := services.FreshProbe(ctx, s); e == nil && probe.Boot != p.Boot {
+			if probe, e := services.FreshProbe(ctx, s); e == nil && probe.Boot != p.Boot && probe.HostKeys == p.hostKeys && probe.Port == p.Port && services.VerifyBoot(ctx, s) == nil {
 				break
 			}
 			if i == 35 {
@@ -241,26 +288,36 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 			}
 		}
 	case "base", "recover":
-		stage("Verify independent SSH access and enable local monitoring")
-		if _, e = services.FreshProbe(ctx, s); e != nil {
+		if e = stage("Verify independent SSH access"); e != nil {
 			return "", e
 		}
+		if probe, err := services.FreshProbe(ctx, s); err != nil || probe.HostKeys != p.hostKeys || probe.Port != p.Port || probe.Boot != p.Boot {
+			return "", errors.New("Independent SSH verification failed. Check access recovery before retrying")
+		}
 		if p.Software == "base" {
-			if _, e = setupRemote(ctx, s, ServerSetup{Software: "confirm-access", Digest: p.Digest}); e != nil {
+			if _, e = setupRemote(ctx, s, ServerSetup{Software: "confirm-access", Digest: p.Digest, Port: p.Port}); e != nil {
 				return "", e
 			}
+		}
+		if e = stage("Confirm local monitoring and server readiness"); e != nil {
+			return "", e
 		}
 		if !r.Monitor {
 			if e = services.From(ctx).Administrator.ApplyBaseMonitor(ctx, s); e != nil {
 				return "", e
 			}
 		}
+		if _, e = setupRemote(ctx, s, ServerSetup{Software: "verify-base", Port: p.Port}); e != nil {
+			return "", e
+		}
 		if r.Reboot {
 			row.Spec.V["reboot"] = "yes"
 			return "Base installed. Review the required reboot separately.", nil
 		}
 	}
-	stage("Refresh server inventory")
+	if e = stage("Refresh server inventory"); e != nil {
+		return "", e
+	}
 	if _, e = QueueScan(ctx, s); e != nil {
 		return "", e
 	}

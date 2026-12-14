@@ -401,7 +401,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			phase = "Install site and deploy. First deployment may run database migrations."
 		}
 		raw, _ := json.MarshalIndent(q.Site, "", "  ")
-		q.Summary = s.Name + " · " + phase + "\n" + string(raw)
+		q.Summary = s.Name + " · " + phase + "\n" + string(raw) + actions.ServiceInstallReview(q.Site.Spec)
 	case "plan_fix":
 		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
 			if _, err := services.BackupReview(ctx, s, p); err != nil {
