@@ -84,13 +84,26 @@ func TestDisposableAgentRelease(t *testing.T) {
 		check(e)
 		original := os.Stdout
 		os.Stdout = w
+		if tool == "plan_deployment" {
+			admin.Lock()
+		}
 		done := make(chan bool, 1)
 		go func() {
 			scan := bufio.NewScanner(r)
+			unlocked := tool != "plan_deployment"
 			for scan.Scan() {
+				if !unlocked && strings.HasPrefix(scan.Text(), "HARBOR_NOTICE ") && strings.Contains(scan.Text(), "Unlock administrator access") {
+					if e := admin.Unlock(ctx, s, []byte("disposable-nopasswd")); e != nil {
+						t.Error(e)
+						done <- false
+						return
+					}
+					unlocked = true
+					continue
+				}
 				if payload, ok := strings.CutPrefix(scan.Text(), "HARBOR_DIALOG "); ok {
 					var dialog map[string]string
-					valid := json.Unmarshal([]byte(payload), &dialog) == nil && dialog["kind"] == "approve" && dialog["body"] == plan["summary"] && strings.Contains(dialog["body"], "app.test")
+					valid := unlocked && json.Unmarshal([]byte(payload), &dialog) == nil && dialog["kind"] == "approve" && dialog["body"] == plan["summary"] && strings.Contains(dialog["body"], "app.test")
 					if valid {
 						services.Reply(dialog["key"], []byte("APPLY"))
 					} else {

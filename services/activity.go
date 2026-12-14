@@ -80,6 +80,12 @@ func Stage(ctx context.Context, label string) {
 	Milestone(ctx, status, label)
 }
 func Milestone(ctx context.Context, status, label string) {
+	milestone(ctx, status, label, "")
+}
+func Blocked(ctx context.Context, label, next string) {
+	milestone(ctx, "blocked", label, next)
+}
+func milestone(ctx context.Context, status, label, next string) {
 	t, _ := ctx.Value(taskKey{}).(*Task)
 	if t == nil {
 		return
@@ -99,8 +105,9 @@ func Milestone(ctx context.Context, status, label string) {
 		t.Events = slices.Clone(t.Events[1:])
 	}
 	switch status {
-	case "success", "failed", "warning", "unknown", "cancelled":
+	case "blocked", "success", "failed", "warning", "unknown", "cancelled":
 		t.Finished = &now
+		t.Next = next
 		if status == "failed" || status == "unknown" || status == "warning" {
 			t.Next = t.recovery()
 		}

@@ -52,6 +52,39 @@ def parse_migration(source):
         blocks.append(dict(op="sum",table=match[1],parts=list(match.groups()[1:7])))
     return blocks
 
+LEGACY_PATH = "database/harbor-legacy-migrations.json"
+
+
+class LegacyHistoryError(SchemaDrift):
+    pass
+
+
+def legacy_history(git, revision):
+    entry = git("ls-tree", revision, "--", LEGACY_PATH)
+    if not entry:
+        return "", []
+    try:
+        mode, kind, blob, path = entry.split()
+        check_schema((mode, kind, path) == ("100644", "blob", LEGACY_PATH))
+        check_schema(0 < int(git("cat-file", "-s", blob)) <= 8192)
+
+        def unique_object(pairs):
+            obj = dict(pairs)
+            check_schema(len(obj) == len(pairs))
+            return obj
+
+        data = json.loads(git("cat-file", "blob", blob), object_pairs_hook=unique_object)
+        check_schema(isinstance(data, dict) and set(data) == {"version", "migrations"})
+        check_schema(type(data["version"]) is int and data["version"] == 1)
+        names = data["migrations"]
+        check_schema(isinstance(names, list) and 1 <= len(names) <= 64)
+        check_schema(all(isinstance(n, str) and re.fullmatch(_migration, n) for n in names))
+        check_schema(len(set(names)) == len(names))
+        return blob, sorted(names)
+    except (ValueError, RecursionError) as err:
+        raise LegacyHistoryError("Invalid legacy migration manifest") from err
+
+
 def migration_manifest(git, old, new):
     def tree(rev):
         result = {}
@@ -61,11 +94,16 @@ def migration_manifest(git, old, new):
             result[path]=digest
         return result
     before, after = tree(old), tree(new)
-    if before==after:
+    prior_blob, prior_legacy = legacy_history(git, old)
+    blob, legacy = legacy_history(git, new)
+    if not set(prior_legacy).issubset(legacy) or any(path.split("/")[-1][:-4] in legacy for path in after if path.endswith(".php")):
+        raise LegacyHistoryError("Legacy entries cannot be removed or represented by migration files")
+    if before==after and blob==prior_blob:
         return ""
-    check_schema(before.items() <= after.items() and 1<=len(after)-len(before)<=6)
+    check_schema(before.items() <= after.items() and len(after)-len(before)<=6)
     ledger = sorted(f.split("/")[-1][:-4] for f in before if f.endswith(".php"))
     check_schema(ledger and len(ledger)==len(set(ledger)))
+    ledger = sorted(ledger + legacy)
     files=[]
     for path in sorted(after.keys()-before.keys()):
         check_schema(re.fullmatch(r"database/migrations/"+_migration+r"\.php",path))
@@ -75,6 +113,16 @@ def migration_manifest(git, old, new):
         files.append(dict(name=name,blob=after[path],blocks=blocks))
     plan=dict(previous=old,revision=new,files=files,ledger=hashlib.sha256("\n".join(ledger).encode()).hexdigest())
     plan["review"]=[entry[1] for entry in compile_schema(plan)]
+    if legacy:
+        plan["legacy"] = dict(blob=blob, names=legacy, changed=prior_blob!=blob,
+                              expectedBefore=len(ledger), expectedAfter=len(ledger)+len(files))
+        label = "Approve legacy migration history" if prior_blob!=blob else "Declared legacy history"
+        summary = f"{label} · {len(legacy)} database-only entries. Require exactly {len(ledger)} before and {len(ledger)+len(files)} after. Never replay these entries."
+        if prior_blob!=blob:
+            summary += "\n"+"\n".join(legacy)
+        plan["review"].insert(0,summary)
+    if len("\n".join(plan["review"]))>1200 and legacy:
+        raise LegacyHistoryError("Split the review into smaller changes")
     check_schema(len("\n".join(plan["review"]))<=1200)
     return json.dumps(plan,sort_keys=True,separators=(",",":"))
 
@@ -170,12 +218,27 @@ def compile_schema(plan):
         result.append((file["name"],"\n".join(review),statements))
     return result
 
+class LedgerMismatch(SchemaDrift):
+    pass
+
+
 def apply_schema(plan, query):
     compiled=compile_schema(plan)
-    rows=lambda: sorted(query("SELECT migration FROM migrations").splitlines())
+    def rows():
+        # A sentinel preserves empty values through client whitespace trimming.
+        raw=query("SELECT CONCAT('x',HEX(migration)) FROM migrations").splitlines()
+        if not all(re.fullmatch(r"x(?:[0-7][A-F0-9])+", row) for row in raw):
+            raise LedgerMismatch()
+        names=[bytes.fromhex(row[1:]).decode("ascii") for row in raw]
+        if len(names)!=len(set(names)) or any("\n" in n or "\r" in n for n in names):
+            raise LedgerMismatch()
+        return sorted(names)
     before=rows()
-    check_schema(before and hashlib.sha256("\n".join(before).encode()).hexdigest()==plan["ledger"])
+    if not before or hashlib.sha256("\n".join(before).encode()).hexdigest()!=plan["ledger"]:
+        raise LedgerMismatch()
     check_schema(query("SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND event_object_table='migrations'")=="0")
+    if not compiled:
+        return
     batch=int(query("SELECT MAX(batch) FROM migrations"))+1
     def count(table,fields):
         names=",".join("'"+f+"'" for f in fields)
@@ -220,6 +283,55 @@ def reviewed_schema(project, cfg, plan):
                 if op=="sum":
                     check_schema(sql(f"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='{schema}' AND event_object_table='{table}'")=="0")
         check_schema(sql(f"SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema='{schema}' AND event_object_table='migrations'")=="0")
+        if not plan["files"]:
+            apply_schema(plan,lambda stmt:sql(f"USE `{schema}`; "+stmt,*record["runtime"]))
+            return
         with migration_access(record):
             apply_schema(plan,lambda stmt:sql(f"USE `{schema}`; "+stmt,*record["migration"]))
         verify_accounts(record)
+
+# Advisory diagnostics only. A release always requires the original full manifest.
+def migration_blockers(git, old, new):
+    def tree(rev):
+        result={}
+        for line in git("ls-tree","-r",rev,"--","database/migrations").splitlines():
+            mode, kind, digest, path=line.split()
+            check_schema(mode=="100644" and kind=="blob")
+            result[path]=digest
+        return result
+    before, after=tree(old),tree(new)
+    errors=[]
+    def add(code,path=""):
+        if len(errors)>=24:
+            return
+        safe=path if re.fullmatch(r"database/migrations/"+_migration+r"\.php",path) else ""
+        errors.append(dict(code=code,path=safe))
+    for path in sorted(before):
+        if after.get(path)!=before[path]:
+            add("history_changed" if path in after else "history_removed",path)
+    added=sorted(after.keys()-before.keys())
+    if len(added)>6:
+        add("too_many_migrations")
+    for path in added[:6]:
+        if not re.fullmatch(r"database/migrations/"+_migration+r"\.php",path):
+            add("migration_filename")
+            continue
+        if path<=max((p for p in before if p.endswith(".php")),default=""):
+            add("migration_order",path)
+        if int(git("cat-file","-s",after[path]))>8192:
+            add("migration_size",path)
+            continue
+        source=git("cat-file","blob",after[path])
+        try:
+            compile_schema(dict(files=[dict(name=path.split("/")[-1][:-4],blocks=parse_migration(source))]))
+        except ValueError:
+            count=len(errors)
+            if re.search(r"->constrained\(\s*\)",source):
+                add("implicit_foreign_key",path)
+            if re.search(r"->(?:cascadeOnDelete|cascadeOnUpdate|onDelete|onUpdate)\(",source):
+                add("foreign_key_action",path)
+            if re.search(r"function\s+down\(\)\s*:\s*void\s*\{\s*[^}\s]",source):
+                add("rollback_body",path)
+            if len(errors)==count:
+                add("unsupported_migration",path)
+    return errors or [dict(code="migration_batch",path="")]

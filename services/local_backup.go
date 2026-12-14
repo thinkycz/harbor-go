@@ -146,7 +146,7 @@ func SaveBackup(ctx context.Context, s models.Server, p models.Project, reviewID
 	}
 	Stage(ctx, "Testing restore in an isolated local environment")
 	if err = verifyLocal(ctx, home, s.ID, name, engine, p.ID, info); err != nil {
-		if errors.Is(err, errSchemaRehearsal) {
+		if errors.Is(err, errSchemaRehearsal) || errors.Is(err, errLedgerMismatch) {
 			return "", err
 		}
 		return "", errors.New("Backup kept. Restore test failed. Check free space, local database tools and migration history before retrying.")

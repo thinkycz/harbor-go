@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 
-def prune_releases(base, active, previous, uid, postgres=False):
+def prune_releases(base, active, previous, uid, postgres=False, anchor=None):
     current = base.parent / "current"
     if (base.resolve(strict=True) != base or not current.is_symlink()
             or current.resolve(strict=True) != active or active.parent != base
@@ -25,6 +25,8 @@ def prune_releases(base, active, previous, uid, postgres=False):
         entries.append((created, path))
     entries.sort(reverse=True)
     keep = {active}
+    if anchor:
+        keep.add(Path(anchor))
     if previous:
         keep.add(previous)
     if not keep.issubset({p for _, p in entries}):

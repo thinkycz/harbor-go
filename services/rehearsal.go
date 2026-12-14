@@ -17,6 +17,7 @@ import (
 //go:embed rehearsal.py
 var rehearsal string
 
+var errLedgerMismatch = errors.New("Migration history mismatch on the restored backup. Compare the full ledger with deployed files and database/harbor-legacy-migrations.json. Review missing, duplicate or unrecognized entries. Do not edit the database. Live data was unchanged.")
 var errSchemaRehearsal = errors.New("Migration rehearsal failed. Compare columns, indexes and the Laravel ledger for partially applied changes. The backup was kept and live data was unchanged.")
 
 type backupContext struct{}
@@ -86,6 +87,9 @@ func restoreSnapshot(ctx context.Context, home string, server int64, name, manif
 	}
 	Stage(ctx, "Testing restore in isolation on this Mac")
 	if err = cmd.Run(); err != nil {
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 43 {
+			return errLedgerMismatch
+		}
 		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 42 {
 			return errSchemaRehearsal
 		}

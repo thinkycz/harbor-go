@@ -122,6 +122,8 @@ def restore_mysql(work,volume,dump,plan):
         if plan:
             try:
                 apply_schema(plan,lambda stmt:subprocess.check_output(client+["-e",stmt],text=True,timeout=30).strip())
+            except LedgerMismatch:
+                sys.exit(43)
             except (SchemaDrift,subprocess.CalledProcessError):
                 sys.exit(42)
     finally:

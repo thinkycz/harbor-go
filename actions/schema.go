@@ -18,11 +18,30 @@ var ErrMigrationReview = errors.New("Check the live revision and migration files
 
 func previewSchema(ctx context.Context, s models.Server, p models.Project, old, new string) (string, error) {
 	if !shaPattern.MatchString(old) {
-		return "", ErrMigrationReview
+		return "", checkFailure("baseline")
 	}
 	out, err := services.From(ctx).Remote(ctx, s, ownership+"\n"+ops.Migrations+"\n"+schemaPreview, map[string]any{"project": p, "old": old, "new": new})
-	var result struct{ Manifest *string }
-	if err != nil || len(out) > 32768 || json.Unmarshal(out, &result) != nil || result.Manifest == nil {
+	var result struct {
+		Manifest *string
+		Blockers []struct{ Code, Path string }
+	}
+	if err != nil || len(out) > 32768 || json.Unmarshal(out, &result) != nil {
+		return "", checkFailure("schema_access")
+	}
+	if len(result.Blockers) > 0 {
+		c := &ReleaseCheck{Previous: old, Revision: new}
+		for _, b := range result.Blockers {
+			if len(c.Blockers) >= 24 {
+				break
+			}
+			if solutions[b.Code] == "" || b.Path != "" && !migrationFile.MatchString(b.Path) {
+				return "", ErrMigrationReview
+			}
+			c.Blockers = append(c.Blockers, Blocker{b.Code, b.Path, solutions[b.Code]})
+		}
+		return "", c
+	}
+	if result.Manifest == nil {
 		return "", ErrMigrationReview
 	}
 	return *result.Manifest, nil

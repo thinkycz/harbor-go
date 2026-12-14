@@ -70,6 +70,12 @@ Use **Backups** on the selected server to inspect snapshots or create one manual
 - **Restore copy** opens a native review and requests a new image passphrase. Keep this passphrase separately. Open the resulting Recovery.sparseimage in Finder. Use restore.sql or the restored website directory for recovery. Production is unchanged. Check business totals and integration behavior before any separate live restore. Earlier snapshots display as unverified until tested. Deployment links are recorded for new backups.
 - **Review retention** offers all, 3, 7, 14 or 30 verified deployment snapshots per website. The default keeps all. After a successful backup test, older qualifying files move to Trash. Space is reclaimed when the owner empties Trash. Manual backups, unverified files, missing-key snapshots and recovery keys are excluded.
 
+## When deployment checks need attention
+
+Expand Step history to see the file and recommended correction. Harbor runs routine release checks without a separate verification request. For Codex, **Unlock and continue** resumes the pending check if the Mac session is unlocked within 45 seconds. Unlocking is separate from approval of the pinned revision. If the wait expires, request a fresh plan.
+
+A blocked plan returns the project, task, specific blockers and a resume tool with arguments. No execution ticket is issued. Migration diagnostics include both commit hashes when available and approved filename patterns only. These diagnostics cannot authorize a migration. After addressing the cause and publishing the reviewed changes, run the plan again. An unknown execution outcome requires reconciliation through Activity before any retry.
+
 ## Reviewed MySQL migrations
 
 Deploy Now and Codex use the same release plan for existing Laravel PHP sites with verified Harbor database access and matching SSH and project owners. The approval includes the revision, tables, columns, defaults, indexes and backfills. The Git tree is checked again after build. The migration account is locked outside the change and its credentials are never passed to project PHP.
@@ -87,6 +93,37 @@ Use Keychain authenticates the Mac owner. A second permission dialog is controll
 ## Verification
 
 Run the standard Go, vet and frontend checks. Enable HARBOR_TEST_RESTORE=1 to run disposable encrypted restore tests. The dedicated three-VM check-lab.sh harness includes a static release and MCP deploy/rollback test with a fixture-only native approval responder. The password fixture registers a fourth alias on the secondary VM. Run it after registering the three hosts. scripts/release-fixture.py exercises the release runner on the recovery VM with prebuilt framework fixtures and a test-only configuration binding. scripts/test-overlap.py samples HTTPS during handoff and recovery.
+
+## Intentional Laravel rebuilds
+
+A modified or deleted deployed migration still blocks an in-place update. Codex receives file-specific remedies, a read-only diagnostic tool and two alternatives. Prefer a new forward migration if the live data must remain visible. For a deliberate clean start, open **Review a separate empty database** or call `plan_rebuild` with the exact project and both full revisions returned by `plan_deployment`. Planning alone cannot queue a release.
+
+This path is for an existing HTTPS Laravel PHP application with isolated MySQL access, no linked workers or schedules, a PHP 8.3+ runtime, Composer, npm, Vite and standard Laravel database cache and sessions. Review any application-specific environment, queues, mail, uploads and external integrations separately. The fixed build disables Composer plugins and installer scripts, uses synchronous queues and in-memory mail, and never copies legacy secrets into the new application. Use a separate staging website if those assumptions do not fit.
+
+1. Fetch the exact candidate into a clean, trusted test workspace. Run its migrations against a disposable, socket-only MySQL 8 instance with a new schema ending in `_ci`. Use a scoped login. Validate application-specific behavior with synthetic data and roll back all fixture writes. Check that the migration set contains no seeds, triggers, stored routines or unrepresented data requirements.
+2. Run `python3 scripts/capture-rebuild.py SOCKET SCHEMA LIVE_SHA CANDIDATE_SHA CHECKOUT OUTPUT` with the disposable MySQL client on PATH. The tool expects a local lab administrator on the specified socket. Review the generated empty table definitions, foreign keys, migration names and source hashes. Store this private artifact at `~/Library/Application Support/Harbor Rehearsals/LIVE_SHA-CANDIDATE_SHA.json` with owner-only permissions. Never commit it. The artifact records schema structure, not proof of behavioral test coverage. Only the narrow table grammar accepted by the runner is supported.
+3. Review the empty-site consequences with the owner. The approval includes the database identifier, both commits and the digest binding the rehearsal to the saved website. Changes require a new plan. The existing database gets an encrypted, restore-tested local backup. Harbor creates new storage, a separate database, a new key and new scoped logins. Only the schema account creates the rehearsed tables and matching initial migration records. It stays locked outside that step. PHP receives runtime credentials for configuration caching. No migration PHP is run as the schema administrator.
+4. Verify HTTPS, the actual release, session writes, assets and the recovery target. No users, uploads or history are imported. The original checkout stays protected within release retention. Immediate rollback switches the release link to the original cached configuration and storage after checking both identities. Subsequent ordinary rollbacks follow deployment history. Data written after a switch remains on the database where it was created.
+5. On a partial failure inspect the live link, the receipt and account lock, the separate storage directory and the active route before any further action. Harbor never drops a database or automatically retries an uncertain cutover. Preserve isolated artifacts for review and rehearse a corrected revision when required.
+
+## Database-only Laravel migration history
+
+For databases with legitimate historical rows whose files are absent from the deployed Git tree, use an optional versioned manifest at `database/harbor-legacy-migrations.json`. Keep it outside Laravel’s migrations directory. A minimal example is
+
+```json
+{
+  "version": 1,
+  "migrations": ["2019_01_01_000000_create_archived_table"]
+}
+```
+
+Compare a verified isolated restore with the **deployed** revision first. Investigate every difference. The manifest contains only the proven extra migration names, without extensions, SQL, database values or secrets. Preserve every deployed migration file byte for byte. Never use the manifest to excuse a deleted file, skip a new migration or hide a missing ledger entry.
+
+Harbor reads regular Git blobs at the pinned revisions. It rejects duplicate JSON keys, unknown fields, invalid names, duplicate names, overlap with migration files, removed declarations and non-regular files. The file may contain up to 64 names and 8 KiB. Keep the complete approval summary within 1,200 characters. Split larger reviews into smaller additions as needed.
+
+The first declaration and each edit require the owner to approve the full list and expected totals in Harbor. The plan binds the exact manifest blob, both commits and the expected ledger digest. A declaration-only release checks history without unlocking the migration account. For an additive update the restored backup and live preflight must contain exactly the deployed filenames plus declared names. Every successful addition is checked against the full updated set. Harbor never runs SQL for historical names or inserts those rows.
+
+Treat any mismatch as a stop. Compare the latest backup and deployed revision before changing the declaration. Investigate unexplained entries, missing rows, duplicates and partially applied changes separately. Code rollback retains the new table and ledger entry. Verify compatibility before rolling back and reconcile the advanced ledger before any subsequent deployment.
 
 ## Preparing a fresh server
 

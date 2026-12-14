@@ -58,10 +58,15 @@ func CheckoutRevision(ctx context.Context, p models.Project) (string, error) {
 	}
 	return rev, nil
 }
-func (a *AdminSession) Release(ctx context.Context, s models.Server, p models.Project, revision, target string) (string, error) {
+func (a *AdminSession) Release(ctx context.Context, s models.Server, p models.Project, revision, target string, initial bool) (string, error) {
+	if a.Status(s) == "locked" {
+		return "", ErrLocked
+	}
 	mode := "deploy"
 	if target != "" {
 		mode = "rollback"
+	} else if initial {
+		mode = "provision"
 	}
 
 	var output string
@@ -76,7 +81,7 @@ func goRelease(ctx context.Context, c Connection, owner, domain, revision, mode 
 		return err
 	}
 	path, digest := "", ""
-	if mode == "deploy" {
+	if mode == "deploy" || mode == "provision" {
 		cmd := exec.CommandContext(ctx, "git", "archive", "--format=tar.gz", revision)
 		cmd.Dir = dir
 		archive, err := cmd.Output()

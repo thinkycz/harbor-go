@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"maps"
@@ -16,8 +17,10 @@ import (
 )
 
 type ReleasePlan struct {
-	ProjectID                           int64
-	Revision, Target, Scope, Migrations string
+	Initial                                                  bool
+	Live, Blueprint, NewSchema, SwitchSchema, SwitchRevision string
+	ProjectID                                                int64
+	Revision, Target, Scope, Migrations                      string
 }
 
 var shaPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
@@ -28,10 +31,11 @@ func PrepareRelease(ctx context.Context, p models.Project, rollback bool) (Relea
 	if err != nil {
 		return plan, err
 	}
+	services.Stage(ctx, "Verify website settings and deployment history")
 	cfg := p.Settings.V
 	pg := cfg["interactive"] == "postgres"
 	if p.Owner == "" || p.Owner == "root" || p.Domain == "" || p.Branch == "" || p.Repo == "" || strings.HasPrefix(cfg["workflow"], "blocked-") || !(cfg["trigger"] == "paused" || cfg["trigger"] == "none" || cfg["trigger"] == "" && (pg || cfg["provision"] != "")) {
-		return plan, errors.New("Review the website mapping and disable competing deployments in Settings.")
+		return plan, checkFailure("mapping")
 	}
 	if busy, e := Busy(ctx, p.ID); e != nil || busy {
 		return plan, ErrBusy
@@ -42,42 +46,60 @@ func PrepareRelease(ctx context.Context, p models.Project, rollback bool) (Relea
 	}
 	if rollback {
 		if last.Previous == "" || path.Dir(last.Previous) != p.Root+"/releases" {
-			return plan, errors.New("No verified earlier release. Review deployment history.")
+			return plan, checkFailure("rollback")
 		}
 		plan.Target = last.Previous
 	}
+	services.Stage(ctx, "Verify repository access and pin the revision")
 	if pg {
+		if !rollback && cfg["current"] == "" && last.ID == 0 {
+			prior, err := model.Query[models.Deployment]().WhereEq("project_id", p.ID).OrderByDesc("id").First(ctx)
+			if err != nil && !db.IsNotFound(err) {
+				return plan, err
+			}
+			plan.Initial = prior.Status == "failed" && prior.Settings.V["initial"] == "yes"
+		}
 		plan.Revision, err = services.CheckoutRevision(ctx, p)
+		if err != nil {
+			return plan, checkFailure("checkout")
+		}
 	} else {
 		if !rollback {
 			for _, key := range []string{"build", "post", "migrate"} {
 				if models.InvalidStep(cfg[key]) != "" || cfg["migrate"] != "" && !(cfg["provision"] != "" && (cfg["migrate"] == "./app migrate --force" || cfg["migrate"] == "php"+cfg["php"]+" artisan migrate --force")) || last.ID == 0 || cfg[key] != last.Settings.V[key] || cfg["workflow"] == "static-release" && cfg[key] != "" {
-					return plan, errors.New("Review the deployment workflow and migrations under Deployments before using Deploy Now.")
+					return plan, checkFailure("workflow")
 				}
 			}
 			if cfg["current"] != last.Candidate || cfg["current"] == "" {
-				return plan, errors.New("The live mapping changed. Verify the current release in website settings.")
+				return plan, checkFailure("live_revision")
 			}
 			plan.Revision, err = Inspect(ctx, p, "revision")
+			if err != nil {
+				return plan, checkFailure("repository")
+			}
 			plan.Revision = strings.TrimSpace(plan.Revision)
 		} else {
 			plan.Revision = last.Revision
 		}
 	}
-	if err != nil {
-		return plan, err
-	}
 	if !shaPattern.MatchString(plan.Revision) {
-		return plan, errors.New("Could not verify the branch. Check Git access and the configured branch.")
+		return plan, checkFailure("repository")
 	}
 	review, err := models.LatestReview(ctx, p, "database")
 	if err != nil {
 		return plan, err
 	}
+	if !rollback && cfg["current"] != "" {
+		if _, err := services.BackupReview(ctx, s, p); err != nil {
+			return plan, DatabaseCheckRequired()
+		}
+	}
 	if review.ID != 0 && (review.State != "verified" || review.Scope != models.ReviewScope(s, p)) {
-		return plan, errors.New("Verify database access for the current release first.")
+		return plan, checkFailure("database")
 	}
 	if !rollback && review.ID != 0 && p.Kind == "Laravel PHP" && p.Owner == s.RemoteUser && plan.Revision != last.Revision {
+		services.Stage(ctx, "Verify migration history and review new schema changes")
+		plan.Scope = models.PlanDigest(s, p, []any{"rebuild", review.ID, last.ID, review.DatabaseName, review.Runtime})
 		plan.Migrations, err = previewSchema(ctx, s, p, last.Revision, plan.Revision)
 		if err != nil {
 			return plan, err
@@ -85,6 +107,14 @@ func PrepareRelease(ctx context.Context, p models.Project, rollback bool) (Relea
 		if plan.Migrations != "" && (cfg["migrate"] != "" || plan.MigrationSummary() == "") {
 			return plan, ErrMigrationReview
 		}
+	}
+	if rollback && last.Settings.V["sourceSchema"] != "" && last.Settings.V["sourceSchema"] != review.DatabaseName {
+		if cfg["current"] != last.Candidate || review.ID == 0 || !shaPattern.MatchString(last.Settings.V["sourceRevision"]) {
+			return plan, ReviewChanged()
+		}
+		plan.SwitchSchema = last.Settings.V["sourceSchema"]
+		plan.SwitchRevision = last.Settings.V["sourceRevision"]
+		plan.Live = last.Revision
 	}
 	plan.Scope = models.PlanDigest(s, p, []any{plan.Migrations, plan.Revision, plan.Target, review.ID, last.ID})
 	return plan, nil
@@ -99,14 +129,23 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 	if err != nil {
 		return 0, err
 	}
-	current, err := PrepareRelease(ctx, p, plan.Target != "")
+	var current ReleasePlan
+	if plan.NewSchema != "" {
+		current, err = PrepareRebuild(ctx, p, plan.Live, plan.Revision)
+	} else {
+		current, err = PrepareRelease(ctx, p, plan.Target != "")
+	}
 	if err != nil {
 		return 0, err
 	}
 	if current != plan || plan.Scope == "" {
-		return 0, errors.New("Branch or settings changed. Review the latest revision and retry.")
+		return 0, ReviewChanged()
 	}
 	settings := maps.Clone(p.Settings.V)
+	delete(settings, "initial")
+	if plan.Initial {
+		settings["initial"] = "yes"
+	}
 	delete(settings, "execution")
 	delete(settings, "migrationReview")
 	if plan.Migrations != "" {
@@ -127,7 +166,7 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 	if agent {
 		settings["initiator"] = "Codex"
 	}
-	if (plan.Migrations != "" || !ownerRelease(p, s)) && services.From(ctx).Administrator.Status(s) != "unlocked" {
+	if (plan.SwitchSummary() != "" || settings["rebuildSchema"] != "" || plan.Migrations != "" || !ownerRelease(p, s)) && services.From(ctx).Administrator.Status(s) != "unlocked" {
 		return 0, services.ErrLocked
 	}
 	review, err := models.LatestReview(ctx, p, "database")
@@ -138,15 +177,35 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 		settings["runtimeAccount"] = review.Runtime
 		settings["runtimeSchema"] = review.DatabaseName
 	}
+	if plan.SwitchSummary() != "" {
+		if review.ID == 0 || runtimeFor(p.Root, review.DatabaseName) != review.Runtime {
+			return 0, DatabaseCheckRequired()
+		}
+		if !agent {
+			if _, err := services.Dialog(ctx, "Switch release and database for "+p.Domain+"?", s.Name+" · "+plan.Revision+plan.SwitchSummary(), "approve"); err != nil {
+				return 0, err
+			}
+		}
+		settings["sourceSchema"] = review.DatabaseName
+		settings["sourceRevision"] = plan.Live
+		settings["switchSchema"] = plan.SwitchSchema
+		settings["switchRevision"] = plan.SwitchRevision
+		if plan.NewSchema != "" {
+			settings["blueprint"] = plan.Blueprint
+			settings["switchSchema"] = plan.NewSchema
+			settings["legacyAnchor"] = p.Settings.V["current"]
+			settings["rebuildSchema"] = plan.NewSchema
+		}
+	}
 	token := make([]byte, 16)
 	rand.Read(token)
 	return QueueDeployment(ctx, p, hex.EncodeToString(token), settings, plan.Target)
 }
 
-func runPostgres(ctx context.Context, s models.Server, p models.Project, job models.Deployment) outcome {
+func runPostgres(ctx context.Context, s models.Server, p models.Project, job models.Deployment, initial bool) outcome {
 	rev := job.Settings.V["expectedRevision"]
 	target := job.Settings.V["rollback"]
-	text, err := services.From(ctx).Administrator.Release(ctx, s, p, rev, target)
+	text, err := services.From(ctx).Administrator.Release(ctx, s, p, rev, target, initial)
 	if errors.Is(err, services.ErrLocked) {
 		return outcome{Status: "failed", Summary: "Unlock administrator access and retry."}
 	}

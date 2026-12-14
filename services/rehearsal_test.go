@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -113,5 +114,31 @@ func TestPartialMigrationStopsRestore(t *testing.T) {
 	plan := fmt.Sprintf(`{"ledger":"%x","files":[{"name":"2026_12_14_000001_add_field","blocks":[{"op":"table","table":"sales","parts":["$table->string('notes')->nullable()"]}]}]}`, sha256.Sum256([]byte("base")))
 	if err := rehearseBackup(t.Context(), home, 1, name, plan); err != errSchemaRehearsal {
 		t.Fatal("did not detect partial migration", err)
+	}
+}
+
+func TestLegacyLedgerRestore(t *testing.T) {
+	if os.Getenv("HARBOR_TEST_RESTORE") != "1" {
+		t.Skip("requires local MySQL 8 and an encrypted disposable image")
+	}
+	home := t.TempDir()
+	const name = "legacy.sql.gz.age"
+	entries := make([]string, 49)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("2020_01_01_%06d_prior", i)
+	}
+	err := saveEncrypted(home, 1, name, func(w io.Writer) error {
+		z := gzip.NewWriter(w)
+		if _, err := io.WriteString(z, "CREATE TABLE migrations(migration VARCHAR(255),batch INT);CREATE TABLE users(id BIGINT UNSIGNED PRIMARY KEY);INSERT INTO migrations VALUES ('"+strings.Join(entries, "',1),('")+"',1);"); err != nil {
+			return err
+		}
+		return z.Close()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := fmt.Sprintf(`{"ledger":"%x","files":[{"name":"2026_12_14_000001_create_database_tokens_table","blocks":[{"op":"create","table":"database_tokens","parts":["$table->id()","$table->char('hash', 64)","$table->foreignId('user_id')->constrained('users')","$table->timestamps()"]}]}]}`, sha256.Sum256([]byte(strings.Join(entries, "\n"))))
+	if err := rehearseBackup(t.Context(), home, 1, name, plan); err != nil {
+		t.Fatal(err)
 	}
 }

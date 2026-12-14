@@ -1,3 +1,4 @@
+import { unlock } from './SudoSession';
 import { postLocal } from './Manage';
 import { Link } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
@@ -65,6 +66,13 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
             (t) =>
                 !hidden.has(t.id) &&
                 (!t.finished ||
+                    (t.events.at(-1)?.status === 'blocked' &&
+                        !tasks.some(
+                            (other) =>
+                                other.serverId === t.serverId &&
+                                other.title === t.title &&
+                                Date.parse(other.started) > Date.parse(t.started),
+                        )) ||
                     ['unknown', 'failed'].includes(t.events.at(-1)?.status ?? '') ||
                     now - Date.parse(t.finished) < 8000),
         )
@@ -99,11 +107,14 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                 <div className="max-h-[45vh] divide-y divide-slate-100 overflow-y-auto">
                     {visible.map((t) => {
                         const last = t.events[t.events.length - 1];
-                        const Icon = !t.finished
-                            ? LoaderCircle
-                            : last.status === 'success'
-                              ? CheckCircle2
-                              : CircleAlert;
+                        const needsAccess = last.status === 'unlock';
+                        const Icon = needsAccess
+                            ? CircleAlert
+                            : !t.finished
+                              ? LoaderCircle
+                              : last.status === 'success'
+                                ? CheckCircle2
+                                : CircleAlert;
                         return (
                             <section className="space-y-2 p-4" key={t.id}>
                                 <div className="flex items-center gap-2 text-xs text-slate-500">
@@ -134,7 +145,9 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                                     role="status"
                                     className={
                                         'flex items-start gap-2 ' +
-                                        (last.status === 'waiting' || (t.finished && last.status !== 'success')
+                                        (needsAccess ||
+                                        last.status === 'waiting' ||
+                                        (t.finished && last.status !== 'success')
                                             ? 'text-amber-700'
                                             : 'text-teal-700')
                                     }
@@ -142,7 +155,9 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                                     <Icon
                                         className={
                                             'mt-0.5 shrink-0 ' +
-                                            (!t.finished && last.status !== 'waiting' ? 'animate-spin' : '')
+                                            (!needsAccess && !t.finished && last.status !== 'waiting'
+                                                ? 'animate-spin'
+                                                : '')
                                         }
                                         size={16}
                                     />
@@ -160,6 +175,7 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                                         </button>
                                     )}
                                 </div>
+                                {needsAccess && <AccessButton server={t.serverId} />}
                                 {t.nextAction && (
                                     <Link
                                         className="text-teal-700"
@@ -168,7 +184,7 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                                         {t.nextAction} →
                                     </Link>
                                 )}
-                                <details>
+                                <details className="break-words">
                                     <summary className="cursor-pointer text-xs text-slate-500">
                                         Step history · {t.events.length}
                                     </summary>
@@ -189,5 +205,29 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                 </div>
             )}
         </aside>
+    );
+}
+
+function AccessButton({ server }: { server: number }) {
+    const [pending, setPending] = useState(false);
+    const [message, setMessage] = useState('');
+    async function resume() {
+        setMessage('');
+        setPending(true);
+        try {
+            await unlock(server);
+        } catch {
+            setMessage('Access is still locked. Check the server session in Harbor.');
+        } finally {
+            setPending(false);
+        }
+    }
+    return (
+        <div>
+            <button className="primary" type="button" disabled={pending} onClick={resume}>
+                {pending ? 'Waiting for unlock…' : 'Unlock and continue'}
+            </button>
+            {message && <p role="status">{message}</p>}
+        </div>
     );
 }

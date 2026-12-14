@@ -29,6 +29,10 @@ result = {"status": "running", "summary": "Starting", "steps": []}
 activated = False
 migrated = False
 reviewed = cfg.get("migrationReview","")
+switch_schema = cfg.get("switchSchema","")
+rebuilt = cfg.get("rebuildSchema","")
+recipe = json.loads(cfg["blueprint"]) if cfg.get("blueprint") else None
+runtime_env = {}
 stage = "Preflight"
 ports = []
 new_units = []
@@ -118,6 +122,8 @@ def user(*cmd, cwd=None, timeout=900, capture=True):
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no",
     }
+    if cwd == candidate and len(cmd)>1 and cmd[1]=="artisan":
+        env.update(runtime_env)
     if cmd[0] == "git":
         env.update(git_environment(project))
     out = subprocess.run(
@@ -277,7 +283,8 @@ def stop_units(names):
 
 
 def database_guard(target):
-    runtime=cfg.get("runtimeAccount")
+    schema = switch_schema if switch_schema and target == candidate else cfg.get("runtimeSchema")
+    runtime = identity(str(root),schema) if switch_schema and target == candidate else cfg.get("runtimeAccount")
     if not runtime:
         return
     if not re.fullmatch("hb_[0-9a-f]{16}",runtime) or project["kind"]!="Laravel PHP":
@@ -289,9 +296,9 @@ if($d['driver']!=='mysql'||$d['username']!==$argv[1]||$d['database']!==$argv[2]|
 foreach(['read','write'] as $side)if(!empty($d[$side])&&$d[$side]!==['host'=>$d['host']])exit(1);
 $db=new PDO("mysql:host=".$d['host'].";port=3306;dbname=".$d['database'],$d['username'],$d['password']);
 if($db->query("SELECT CURRENT_USER()")->fetchColumn()!==$argv[1]."@localhost")exit(2);"""
-    if (target/".env").resolve(strict=True)!=(prior/".env").resolve(strict=True):
+    if not (switch_schema or rebuilt) and (target/".env").resolve(strict=True)!=(prior/".env").resolve(strict=True):
         raise ValueError()
-    user("php"+project["settings"]["php"],"-r",script,runtime,cfg["runtimeSchema"],cwd=target,timeout=20)
+    user("php"+project["settings"]["php"],"-r",script,runtime,schema,cwd=target,timeout=20)
 
 
 def review_site():
@@ -372,6 +379,21 @@ try:
                     supervisor_command(link.split(":", 1)[1], preflight=True)
     result["previous"] = str(prior or "")
     step(stage, "Verified enabled site and linked workers")
+    if switch_schema or rebuilt:
+        stage = "Check retained database and release pairing"
+        if (owner_mode or not prior or proxy or project["kind"]!="Laravel PHP" or cfg.get("migrate")
+                or not cfg.get("initiator") or cfg.get("scheduler")=="yes" or cfg["scheme"]!="https"
+                or any(k.startswith(("supervisor:","systemd:","cron:")) for k in project["links"])
+                or identity(str(root),cfg["runtimeSchema"])!=cfg["runtimeAccount"]):
+            raise ValueError()
+        database_guard(prior)
+        if switch_schema:
+            if (reviewed or bool(recipe)==bool(args.get("rollback")) or
+                    user("git","rev-parse","HEAD",cwd=prior)!=cfg["sourceRevision"] or
+                    cfg["sourceSchema"]!=cfg["runtimeSchema"] or (recipe and switch_schema!=rebuilt)):
+                raise ValueError()
+        elif cfg["runtimeSchema"]!=rebuilt:
+            raise ValueError()
     if args.get("rollback"):
         stage = "Validate rollback"
         write("running", "Running · " + stage)
@@ -412,7 +434,11 @@ try:
         step(stage, ref)
         result["revision"] = ref
         result["candidate"] = str(candidate)
-        if reviewed:
+        if recipe:
+            stage = "Verify isolated rehearsal and unchanged migration files"
+            check_recipe(recipe,candidate,cfg["sourceRevision"],ref)
+            step(stage)
+        elif reviewed:
             stage = "Verify approved schema and release"
             if owner_mode or not prior or project["kind"]!="Laravel PHP" or cfg.get("migrate") or not cfg.get("runtimeAccount") or not cfg.get("initiator"):
                 raise ValueError()
@@ -424,15 +450,26 @@ try:
             step(stage,"Encrypted backup restored and migration rehearsed on this Mac")
         elif (cfg.get("initiator") or cfg.get("runtimeAccount")) and prior and project["kind"] in ("Laravel PHP","Laravel Go"):
             stage = "Review changed database migrations under Deployments"
-            if user("git","diff","--name-only",user("git","rev-parse","HEAD",cwd=prior),ref,"--","database/migrations",cwd=candidate):
+            if user("git","diff","--name-only",user("git","rev-parse","HEAD",cwd=prior),ref,"--","database/migrations","database/harbor-legacy-migrations.json",cwd=candidate):
                 raise ValueError()
         stage = "Verify runtime requirements against pinned checkout"
         check_runtime()
         stage = "Link shared files"
         write("running", "Running · " + stage)
-        if owner_mode and ((candidate / ".env").exists() or (candidate / ".env").is_symlink()):
+        if (owner_mode or rebuilt) and ((candidate / ".env").exists() or (candidate / ".env").is_symlink()):
             raise ValueError()
-        for name in ([] if owner_mode and project["kind"] == "Static site" else [".env", "storage"]):
+        if rebuilt:
+            storage = root / ("storage-"+rebuilt)
+            if recipe:
+                user("mkdir","-m","700",str(storage))
+            if storage.resolve(strict=True)!=storage or storage.owner()!=owner or storage==(prior/"storage").resolve() and recipe:
+                raise ValueError()
+            for sub in ("app/private","app/public","framework/cache/data","framework/sessions","framework/views","logs"):
+                user("mkdir","-p",str(storage/sub))
+            if (candidate/"storage").exists():
+                user("mv","-T","storage",".harbor-original-storage",cwd=candidate)
+            user("ln","-s",str(storage),"storage",cwd=candidate)
+        for name in ([] if rebuilt or owner_mode and project["kind"] == "Static site" else [".env", "storage"]):
             source = next((x for x in [root / "shared" / name, root / name] if x.exists()), None)
             if source is None:
                 if project["kind"] == "Laravel PHP" or (name == ".env" and project["kind"] == "Laravel Go"):
@@ -444,7 +481,18 @@ try:
         step(stage)
         stage = "Build"
         write("running", "Running · " + stage)
-        hook("build")
+        if rebuilt:
+            build_rebuilt_site()
+            step(stage,"Dependencies installed and assets compiled")
+            stage="Verify isolated database and cache production settings"
+            write("running", "Running · "+stage)
+            if recipe:
+                check_recipe(recipe,candidate,cfg["sourceRevision"],ref)
+            runtime_env = rebuild_database(rebuilt,recipe)
+            cache_rebuilt_site()
+            runtime_env = {}
+        else:
+            hook("build")
         step(stage, "Build completed")
         if cfg.get("migrate", "").strip():
             stage = "Migrate"
@@ -459,6 +507,8 @@ try:
         write("running", "Running · " + stage)
         start_proxy()
         step(stage, "All instances ready")
+    if switch_schema and args.get("rollback") and result["revision"]!=cfg["switchRevision"]:
+        raise ValueError()
     if cfg.get("runtimeAccount"):
         stage="Verify runtime database identity"
         database_guard(prior)
@@ -469,14 +519,17 @@ try:
         write("running", "Running · " + stage)
         if (args.get("rollback") or result["revision"]!=ref or current.resolve()!=prior or
                 user("git","rev-parse","HEAD",cwd=prior)!=old or approved_tree()!=reviewed or
-                user("git","status","--porcelain","--untracked-files=all","--","database/migrations",cwd=candidate)):
+                user("git","status","--porcelain","--untracked-files=all","--","database/migrations","database/harbor-legacy-migrations.json",cwd=candidate)):
             raise ValueError()
         plan=json.loads(reviewed)
         stage = "Apply reviewed columns and verify migration history"
         write("running", "Running · " + stage)
-        migrated = True
+        migrated = bool(plan["files"])
         try:
             reviewed_schema(project,cfg,plan)
+        except LedgerMismatch:
+            stage = "Migration history mismatch. Compare the live database with the approved legacy manifest"
+            raise
         except SchemaDrift:
             stage = "Schema or ledger differs from rehearsal. Check for a partially applied migration"
             raise
@@ -491,6 +544,12 @@ try:
         if "Pending" in state or any(f["name"] not in state for f in plan["files"]) or "Ran" not in state:
             raise ValueError()
         step(stage,"No pending migrations")
+    if (switch_schema or rebuilt) and not args.get("rollback"):
+        stage="Verify isolated migration history"
+        state=user("php"+project["settings"]["php"],"artisan","migrate:status","--no-ansi",cwd=candidate,timeout=30)
+        if "Pending" in state or "Ran" not in state or (recipe and any(k not in state for k in recipe["files"])):
+            raise ValueError()
+        step(stage)
     stage = "Activation"
     write("running", "Running · " + stage)
     if (current.resolve() if current.is_symlink() else None) != prior:
@@ -503,6 +562,9 @@ try:
         raise ValueError()
     if proxy:
         verify_candidates()
+    if switch_schema or rebuilt:
+        stage = "Verify retained storage and database pairing"
+        check_storage_pair()
     switch(candidate)
     activated = True
     if proxy:
@@ -525,7 +587,7 @@ try:
     step(stage, "HTTP 2xx")
     stage = "Post-deployment"
     write("running", "Running · " + stage)
-    if not args.get("rollback"):
+    if not args.get("rollback") and not rebuilt:
         hook("post")
     workers()
     verify()
@@ -545,6 +607,8 @@ try:
 except Exception:
     step(stage, "Check configuration and permissions. Command output suppressed.", "failed")
     summary = stage + " failed."
+    if recipe:
+        summary += " Inspect the isolated schema and storage before retrying. Never reset either database."
     safe_to_stop = not activated or not proxy
     if activated:
         recovery_errors = []
@@ -598,7 +662,7 @@ else:
     else:
         if not args.get("rollback"):
             try:
-                removed = prune_releases(releases, candidate, prior, account.pw_uid)
+                removed = prune_releases(releases, candidate, prior, account.pw_uid, anchor=cfg.get("legacyAnchor"))
                 step("Retention", f"Kept up to three releases. Removed {removed}.")
             except Exception:
                 step("Retention", "Review extra releases for shared files or changed ownership", "warning")

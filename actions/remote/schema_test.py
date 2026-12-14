@@ -81,8 +81,8 @@ for invalid in [more.replace("->constrained('sales')","->constrained('sales')->c
     raise AssertionError("unapproved DDL accepted")
 
 def partial(stmt):
-    if stmt.startswith("SELECT migration"):
-        return "2025_01_01_000000_start"
+    if stmt.startswith("SELECT CONCAT"):
+        return "x"+b"2025_01_01_000000_start".hex().upper()
     if "triggers" in stmt:
         return "0"
     if "MAX(batch)" in stmt:
@@ -119,3 +119,93 @@ for key in ["missing","tracking","priority;delete"]:
     except ValueError:
         continue
     raise AssertionError("invalid index fields accepted")
+
+with tempfile.TemporaryDirectory() as repo:
+    git("init","-q","-b","main")
+    db=Path(repo)/"database/migrations"
+    db.mkdir(parents=True)
+    first=db/"2025_01_01_000000_base.php"
+    first.write_text(source)
+    old=commit()
+    first.write_text(source+"\n// Changed")
+    token=db/"2026_12_14_000001_create_tokens.php"
+    token.write_text(more.replace("constrained('sales')","constrained()->cascadeOnDelete()").replace("    }\n};","    }\n public function down(): void {throw new LogicException('keep');}\n};"))
+    new=commit()
+    try:
+        migration_manifest(git,old,new)
+    except SchemaDrift:
+        assert [x["code"] for x in migration_blockers(git,old,new)]==["history_changed","implicit_foreign_key","foreign_key_action","rollback_body"]
+    else:
+        raise AssertionError("historical migrations must stay immutable")
+    first.write_text(source)
+    token.write_text(more)
+    assert "FOREIGN KEY" in migration_manifest(git,old,commit())
+
+# Database-only history must be exact and inert, including when only the manifest changes.
+with tempfile.TemporaryDirectory() as repo:
+    git("init","-q","-b","main")
+    db=Path(repo)/"database/migrations"
+    db.mkdir(parents=True)
+    original=[f"2020_01_01_{i:06d}_existing" for i in range(43)]
+    for name in original:
+        (db/(name+".php")).write_text(source)
+    base=commit()
+    manifest=db.parent/"harbor-legacy-migrations.json"
+    legacy=[f"2019_01_01_{i:06d}_historical" for i in range(6)]
+    entries=original+legacy
+
+    def declare(names):
+        manifest.write_text(json.dumps(dict(version=1,migrations=names)))
+        return commit()
+
+    def must_reject(fn):
+        try:
+            fn()
+        except SchemaDrift:
+            return
+        raise AssertionError("invalid legacy history accepted")
+
+    def ledger_query(names):
+        def query(stmt):
+            if stmt.startswith("SELECT CONCAT"):
+                return "\n".join("x"+n.encode().hex().upper() for n in names)
+            if "triggers" in stmt:
+                return "0"
+            raise AssertionError("unexpected statement on a read-only check")
+        return query
+
+    declared=declare(legacy)
+    only=json.loads(migration_manifest(git,base,declared))
+    assert only["files"]==[] and only["legacy"]["changed"] and all(n in only["review"][0] for n in legacy)
+    apply_schema(only,ledger_query(entries))
+    for wrong in [entries[:-1],entries[1:],entries+[entries[0]],entries+["unexpected"],
+                  entries[:-1]+[entries[0]],entries[:-1]+["unexpected"],entries[:-1]+[entries[-1]+" "],
+                  entries[:-1]+[entries[-1]+"\n"], entries+[""]]:
+        must_reject(lambda:apply_schema(only,ledger_query(wrong)))
+    for invalid in [[],legacy+[legacy[0]],legacy+[original[0]],["../secret"],[True],[legacy[0]+".php"]]:
+        bad=declare(invalid)
+        must_reject(lambda:migration_manifest(git,base,bad))
+    for raw in ['{"version":1,"version":1,"migrations":[]}', '{"version":2}',"not json"," "*8193]:
+        manifest.write_text(raw)
+        bad=commit()
+        must_reject(lambda:migration_manifest(git,base,bad))
+    manifest.unlink()
+    removed=commit()
+    must_reject(lambda:migration_manifest(git,declared,removed))
+    manifest.symlink_to("migrations")
+    linked=commit()
+    must_reject(lambda:migration_manifest(git,base,linked))
+    manifest.unlink()
+    shortened=declare(legacy[:-1])
+    must_reject(lambda:migration_manifest(git,declared,shortened))
+    changed=declare(legacy)
+    assert json.loads(migration_manifest(git,shortened,changed))["legacy"]["changed"]
+    token="2026_01_01_000000_create_tokens"
+    (db/(token+".php")).write_text(more)
+    candidate=commit()
+    planned=json.loads(migration_manifest(git,base,candidate))
+    assert planned["legacy"]["expectedBefore"]==49 and planned["legacy"]["expectedAfter"]==50
+    assert [f["name"] for f in planned["files"]]==[token]
+    assert not json.loads(migration_manifest(git,declared,candidate))["legacy"]["changed"]
+    overlap=declare(legacy+[token])
+    must_reject(lambda:migration_manifest(git,base,overlap))

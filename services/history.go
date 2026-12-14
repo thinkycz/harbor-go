@@ -68,7 +68,7 @@ func RestoreActivity(ctx context.Context) error {
 	return nil
 }
 func ReconcileActivity(ctx context.Context) error {
-	outstanding, err := model.Query[ActivityRecord]().WhereNotIn("state", []string{"success", "failed", "cancelled", "warning", "unknown", "interrupted"}).Get(ctx)
+	outstanding, err := model.Query[ActivityRecord]().WhereNotIn("state", []string{"blocked", "success", "failed", "cancelled", "warning", "unknown", "interrupted"}).Get(ctx)
 	if err != nil {
 		return err
 	}

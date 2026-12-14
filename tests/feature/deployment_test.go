@@ -3,6 +3,7 @@ package feature_test
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -200,4 +201,138 @@ func TestBackupFailureStopsRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Get("/operations/1").AssertInertia("Operation").AssertProp("operation.status", "failed").AssertSee("disk full")
+}
+
+func TestRebuildPairsDatabaseWithActiveRelease(t *testing.T) {
+	c := tests.New(t)
+	ctx := c.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := models.Server{Name: "fixture", RemoteUser: "owner", CheckedAt: date.Now(ctx)}
+	must(model.Create(ctx, &s))
+	old, newPath := "/srv/demo/releases/1", "/srv/demo/releases/2"
+	oldRev, newRev := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	schema := "hbnew0123456789abcdef"
+	cfg := models.Resource{"current": old, "scheme": "https", "php": "8.4", "workflow": "php-assets-first", "trigger": "none"}
+	p := models.Project{Name: "site", Kind: "Laravel PHP", Domain: "site.test", Owner: "owner", ServerID: s.ID, Root: "/srv/demo", Repo: "git@repo.test:site.git", Branch: "main", Settings: db.NewJSON(cfg)}
+	must(model.Create(ctx, &p))
+	backups := 0
+	services.From(ctx).BeforeDeployment = func(_ context.Context, _ models.Server, site models.Project) error {
+		if site.Settings.V["current"] != []string{old, newPath}[backups] {
+			t.Fatal("wrong backup source")
+		}
+		backups++
+		return nil
+	}
+	for i := range 2 {
+		settings := models.Resource{"scheme": "https", "initiator": "Codex", "sourceSchema": "legacy", "sourceRevision": oldRev, "legacyAnchor": old, "switchSchema": schema, "rebuildSchema": schema, "blueprint": "fixture"}
+		target, previous, active, rev := "", old, newPath, newRev
+		if i == 1 {
+			plan, e := actions.PrepareRelease(ctx, p, true)
+			must(e)
+			if plan.Target != old || plan.SwitchSchema != "legacy" || plan.SwitchRevision != oldRev || plan.Live != newRev {
+				t.Fatal("lost rollback pairing")
+			}
+			target, previous, active, rev = old, newPath, old, oldRev
+			delete(settings, "blueprint")
+			settings["sourceSchema"], settings["switchSchema"], settings["sourceRevision"] = schema, "legacy", newRev
+		}
+		services.From(ctx).Remote = func(_ context.Context, _ models.Server, _ string, input any) ([]byte, error) {
+			args := input.(map[string]any)["payload"].(map[string]any)
+			if args["ownerMode"] == true || !strings.Contains(args["runner"].(string), "def rebuild_database") {
+				t.Fatal("wrong runner")
+			}
+			return []byte(`{"status":"success","candidate":"` + active + `","previous":"` + previous + `","revision":"` + rev + `","steps":[]}`), nil
+		}
+		_, e := actions.QueueDeployment(ctx, p, rev[:32], settings, target)
+		must(e)
+		must(actions.Deployments(ctx))
+		p, e = model.Find[models.Project](ctx, p.ID)
+		must(e)
+		review, e := services.BackupReview(ctx, s, p)
+		must(e)
+		if review.DatabaseName != settings["switchSchema"] || p.Settings.V["current"] != active || p.Settings.V["legacyAnchor"] != old || p.Settings.V["blueprint"] != "" || p.Settings.V["switchSchema"] != "" {
+			t.Fatal("database and release out of sync")
+		}
+	}
+	if backups != 2 {
+		t.Fatal("expected backup on both switches")
+	}
+}
+
+func TestFirstPostgresBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name, current, initial string
+		backups                int
+	}{
+		{"first", "", "yes", 0}, {"untracked", "", "", 1}, {"existing", "/srv/demo/releases/1", "yes", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tests.New(t)
+			ctx := c.Context()
+			s := models.Server{Name: "fixture", CheckedAt: date.Now(ctx)}
+			if err := model.Create(ctx, &s); err != nil {
+				t.Fatal(err)
+			}
+			p := models.Project{Name: "demo", ServerID: s.ID, Kind: "Laravel Go", Domain: "demo.test", Owner: "demo", Root: "/srv/demo", Settings: db.NewJSON(models.Resource{"interactive": "postgres", "current": tc.current})}
+			if err := model.Create(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			services.From(ctx).BeforeDeployment = func(context.Context, models.Server, models.Project) error {
+				calls++
+				return errors.New("stop before release")
+			}
+			if _, err := actions.QueueDeployment(ctx, p, "first-test", models.Resource{"initiator": "Codex", "initial": tc.initial}, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := actions.Deployments(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if calls != tc.backups {
+				t.Fatalf("got %d backups, want %d", calls, tc.backups)
+			}
+		})
+	}
+}
+
+func TestRetryFailedPostgresProvision(t *testing.T) {
+	c := tests.New(t)
+	ctx := c.Context()
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-b", "main"}, {"-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "fixture"}, {"remote", "add", "origin", dir}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	s := models.Server{Name: "fixture", CheckedAt: date.Now(ctx)}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	p := models.Project{Name: "demo", ServerID: s.ID, Kind: "Laravel Go", Domain: "demo.test", Owner: "demo", Root: "/srv/demo", Repo: dir, Branch: "main", Settings: db.NewJSON(models.Resource{"interactive": "postgres", "checkout": dir})}
+	if err := model.Create(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	for _, initial := range []string{"yes", ""} {
+		if _, err := actions.QueueDeployment(ctx, p, "retry-test-"+initial, models.Resource{"initiator": "Codex", "initial": initial}, ""); err != nil {
+			t.Fatal(err)
+		}
+		services.From(ctx).BeforeDeployment = func(context.Context, models.Server, models.Project) error { return errors.New("stop before release") }
+		if err := actions.Deployments(ctx); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := actions.PrepareRelease(ctx, p, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Initial != (initial == "yes") {
+			t.Fatalf("retry with prior initial=%q produced initial=%t", initial, plan.Initial)
+		}
+	}
 }

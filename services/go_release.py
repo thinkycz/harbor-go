@@ -398,6 +398,9 @@ def monitor():
             raise
     print("Monitoring",url)
 
+def check_initial():
+    require(not any(os.path.lexists(p) for p in (state/"domain",state/"password",root.parent,site,enabled)), "Existing site requires backup and review")
+
 def deploy():
     print("Harbor: dependencies",flush=True)
     install()
@@ -491,6 +494,9 @@ if __name__=="__main__":
     state.mkdir(mode=0o700,parents=True,exist_ok=True)
     lock=open(state/"lock","w")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if mode=="provision":
+        check_initial()
+        mode="deploy"
     if not (state/"domain").exists():
         require(mode=="deploy" and not any(os.path.lexists(p) for p in (root.parent,site,enabled)) and not list(units.glob(prefix+"*")) and subprocess.call(["id","-u",user],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)!=0,"Existing resources")
         with socket.socket() as sock:

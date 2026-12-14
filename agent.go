@@ -35,16 +35,19 @@ type toolArgs struct {
 	Environment string `json:"environment"`
 	Mailpit     *bool  `json:"mailpit"`
 	Meilisearch *bool  `json:"meilisearch"`
-	Snapshot    string `json:"snapshot"`
-	Server      int64  `json:"serverId"`
-	Project     int64  `json:"projectId"`
-	Task        string `json:"task"`
-	Operation   int64  `json:"operationId"`
-	Path        string `json:"path"`
-	Domain      string `json:"domain"`
-	Ticket      string `json:"ticket"`
-	Fix         string `json:"fix"`
-	Provision   int64  `json:"provisionId"`
+
+	Live      string `json:"liveRevision"`
+	Candidate string `json:"candidateRevision"`
+	Snapshot  string `json:"snapshot"`
+	Server    int64  `json:"serverId"`
+	Project   int64  `json:"projectId"`
+	Task      string `json:"task"`
+	Operation int64  `json:"operationId"`
+	Path      string `json:"path"`
+	Domain    string `json:"domain"`
+	Ticket    string `json:"ticket"`
+	Fix       string `json:"fix"`
+	Provision int64  `json:"provisionId"`
 }
 type proposal struct {
 	Setup                actions.ServerSetup
@@ -62,7 +65,7 @@ var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify th
 var toolsList = map[string]string{
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
 	"match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
-	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
+	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
 func toolSchemas() []object {
@@ -290,17 +293,31 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	switch name {
 	case "get_deployment_history", "get_recovery_status", "compare_revisions":
 		return projectHistory(ctx, name, p)
-	case "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
-		ctx = services.Begin(ctx, s.ID, 0, "Codex", strings.ReplaceAll(name, "_", " ")+" · "+s.Name)
+	case "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rebuild", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
+		title := strings.ReplaceAll(name, "_", " ") + " · " + s.Name
+		if name == "plan_deployment" || name == "plan_rebuild" {
+			title = "Prepare deployment · " + p.Domain
+		}
+		if name == "plan_rollback" {
+			title = "Check rollback · " + p.Domain
+		}
+		ctx = services.Begin(ctx, s.ID, 0, "Codex", title)
 		defer func() { services.Finish(ctx, failure) }()
 		services.Stage(ctx, "Checking current mapping and access")
 	}
-	if p.Kind == "Laravel PHP" && (name == "plan_deployment" || name == "plan_rollback" || name == "plan_backup") {
-		if err := commands.RecheckDatabase(ctx, p); err != nil {
-			if errors.Is(err, services.ErrLocked) {
-				return nil, errors.New("Unlock sudo in Harbor to verify database access for the current and previous releases.")
+	if p.Kind == "Laravel PHP" && (name == "plan_deployment" || name == "plan_rebuild" || name == "plan_rollback" || name == "plan_backup") {
+		services.Stage(ctx, "Verify database access for the current and previous releases")
+		err = commands.RecheckDatabase(ctx, p)
+		if errors.Is(err, services.ErrLocked) {
+			if err = waitForAccess(ctx, s); err == nil {
+				err = commands.RecheckDatabase(ctx, p)
 			}
-			return nil, errors.New("Check database access on the active and previous releases in Harbor.")
+		}
+		if err != nil {
+			if !errors.Is(err, services.ErrLocked) && !errors.Is(err, actions.ErrBusy) {
+				err = actions.DatabaseCheckRequired()
+			}
+			return releaseBlocked(ctx, name, a, err)
 		}
 	}
 	q := proposal{Tool: name, Args: a, Scope: models.PlanDigest(s, p, name), Expires: time.Now().Add(10 * time.Minute)}
@@ -346,20 +363,25 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		}
 		q.BackupReviewID = review.ID
 		q.Summary = fmt.Sprintf("%s · %s\nSave encrypted backup of %s to ~/Harbor Backups/server-%d on this Mac. No production writes.", s.Name, p.Domain, review.DatabaseName, s.ID)
-	case "plan_deployment", "plan_rollback":
-		q.Release, err = actions.PrepareRelease(ctx, p, name == "plan_rollback")
-		if err == actions.ErrMigrationReview {
-			return nil, err
+	case "plan_deployment", "plan_rebuild", "plan_rollback":
+		if name == "plan_rebuild" {
+			q.Release, err = actions.PrepareRebuild(ctx, p, a.Live, a.Candidate)
+		} else {
+			q.Release, err = actions.PrepareRelease(ctx, p, name == "plan_rollback")
 		}
 		if err != nil {
-			return nil, errors.New("Check the saved workflow, Git access and deployment history in Harbor.")
+			return releaseBlocked(ctx, name, a, err)
 		}
+		services.Milestone(ctx, "done", "Release checks passed · ready for owner approval")
 		q.Summary = fmt.Sprintf("%s · %s\n%s · %s\nRevision %s", s.Name, p.Domain, p.Kind, p.Branch, q.Release.Revision)
 		if name == "plan_rollback" {
 			q.Summary += "\nRecovery target " + q.Release.Target
+		} else if q.Release.Initial {
+			q.Summary += "\nFirst deployment. Create PostgreSQL database, run initial migrations and enable web, worker, scheduler and HTTPS. No existing database to back up."
 		} else {
 			q.Summary += "\nSave an encrypted backup on this Mac before updating the release." + q.Release.MigrationSummary()
 		}
+		q.Summary += q.Release.SwitchSummary()
 	case "plan_provision":
 		q.Site, err = agentSite(a, s)
 		if err != nil || !actions.ValidSite(q.Site.Spec) {
@@ -481,6 +503,18 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 	ctx = services.Begin(ctx, a.Server, 0, "Codex", "Review "+strings.ReplaceAll(strings.TrimPrefix(q.Tool, "plan_"), "_", " "))
 	defer func() { services.Finish(ctx, failure) }()
 
+	if q.Tool == "plan_deployment" || q.Tool == "plan_rebuild" {
+		server, err := model.Find[models.Server](ctx, a.Server)
+		if err != nil {
+			return nil, unavailable
+		}
+		if err = waitForAccess(ctx, server); err != nil {
+			return releaseBlocked(ctx, q.Tool, a, err)
+		}
+		if time.Now().After(q.Expires) {
+			return nil, errors.New("Plan expired. Request a fresh plan.")
+		}
+	}
 	if _, err := services.Dialog(ctx, "Codex requests approval · "+strings.TrimPrefix(q.Tool, "plan_"), q.Summary, "approve"); err != nil {
 		return nil, errors.New("Approval cancelled or expired. No action taken.")
 	}
@@ -500,6 +534,9 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		}
 	}
 	if models.PlanDigest(s, p, q.Tool) != q.Scope {
+		if q.Tool == "plan_deployment" || q.Tool == "plan_rebuild" || q.Tool == "plan_rollback" {
+			return releaseBlocked(ctx, q.Tool, a, actions.ReviewChanged())
+		}
 		return nil, unavailable
 	}
 	switch q.Tool {
@@ -526,10 +563,14 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			return nil, err
 		}
 		return object{"status": "saved", "file": file}, nil
-	case "plan_deployment", "plan_rollback":
+	case "plan_deployment", "plan_rebuild", "plan_rollback":
 		id, e := actions.RunRelease(ctx, q.Release, true)
 		if e != nil {
-			return nil, errors.New("Release not confirmed. Check branch, settings, Activity and administrator access before replanning.")
+			var check *actions.ReleaseCheck
+			if errors.As(e, &check) || errors.Is(e, services.ErrLocked) || errors.Is(e, actions.ErrBusy) || errors.Is(e, actions.ErrMigrationReview) {
+				return releaseBlocked(ctx, q.Tool, a, e)
+			}
+			return nil, errors.New("Cannot confirm queue status. Inspect deployment history before making another request.")
 		}
 		return object{"status": "queued", "operationId": id}, nil
 	case "plan_provision":
@@ -596,6 +637,80 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		return object{"operationId": op.ID, "status": op.Status, "nextAction": "Verify certificate inventory after the scan."}, nil
 	}
 	return nil, unavailable
+}
+
+// An unlock is never approval. Wait only for this server's native session,
+// before consuming an approval or starting a remote change.
+func waitForAccess(ctx context.Context, s models.Server) error {
+	admin := services.From(ctx).Administrator
+	if admin.Status(s) == "unlocked" {
+		return nil
+	}
+	if os.Getenv("HARBOR_DESKTOP") != "1" {
+		return services.ErrLocked
+	}
+	services.Milestone(ctx, "unlock", "Unlock administrator access to continue automatically")
+	services.Notify("Unlock administrator access in Harbor · " + s.Name)
+	deadline := time.NewTimer(45 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(400 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return services.ErrLocked
+		case <-tick.C:
+			switch admin.Status(s) {
+			case "unlocked":
+				services.Stage(ctx, "Administrator access verified")
+				return nil
+			case "denied":
+				return services.ErrLocked
+			}
+		}
+	}
+}
+
+func releaseBlocked(ctx context.Context, tool string, a toolArgs, err error) (object, error) {
+	problem := actions.ReleaseProblem(err)
+	problem.Record(ctx)
+	result := object{"task": services.ActivityID(ctx), "serverId": a.Server, "projectId": a.Project, "status": "blocked", "deploymentStarted": false, "blockers": problem.Blockers, "nextAction": problem.Blockers[0].Next, "resume": object{"tool": tool, "arguments": object{"projectId": a.Project}}}
+	if errors.Is(err, services.ErrLocked) {
+		result["status"] = "requires_authentication"
+	}
+	if tool == "plan_rebuild" {
+		result["resume"] = object{"tool": "plan_deployment", "arguments": object{"projectId": a.Project}}
+	}
+	inspect := "inspect_project"
+	switch problem.Blockers[0].Code {
+	case "repository", "branch_changed", "workflow", "live_revision", "changed", "baseline":
+		inspect = "compare_revisions"
+	case "database", "rollback":
+		inspect = "get_recovery_status"
+	case "busy":
+		inspect = "get_deployment_history"
+	}
+	result["diagnose"] = object{"tool": inspect, "arguments": object{"projectId": a.Project}}
+	if problem.Previous != "" {
+		result["liveRevision"] = problem.Previous
+		result["candidateRevision"] = problem.Revision
+		if problem.Blockers[0].Code == "legacy_history" {
+			result["diagnose"] = object{"tool": "get_recovery_status", "arguments": object{"projectId": a.Project}}
+			return result, nil
+		}
+		result["nextAction"] = "Review every listed file against liveRevision. Preserve migration history and application semantics. After correcting and publishing the reviewed changes, run the resume tool for a new plan. A backup test cannot resolve migration conflicts."
+		result["diagnose"] = object{"tool": "compare_revisions", "arguments": object{"projectId": a.Project}}
+		if problem.Rewritten() && tool == "plan_deployment" {
+			result["alternatives"] = []object{
+				{"strategy": "preserve_data", "nextAction": result["nextAction"], "resume": result["resume"]},
+				{"strategy": "isolated_rebuild", "nextAction": problem.Alternative(), "requiresOwnerApproval": true, "tool": "plan_rebuild", "arguments": object{"projectId": a.Project, "liveRevision": problem.Previous, "candidateRevision": problem.Revision}},
+			}
+			result["nextAction"] = "Choose a strategy from alternatives. Preserve existing data by default. " + problem.Alternative()
+		}
+	}
+	return result, nil
 }
 
 func serverTool(name string) bool {

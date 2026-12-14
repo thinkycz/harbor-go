@@ -16,6 +16,10 @@ func (op Operation) RecoveryAdvice() string {
 	switch {
 	case strings.Contains(text, "recovery failed"):
 		return "Check traffic and the live release immediately. Verify database compatibility before restoring a previous release."
+	case strings.Contains(text, "inspect the isolated schema"):
+		return "Verify the live revision and check the isolated storage and MySQL receipt. Preserve both databases. Rehearse the corrected commit and request a new plan before switching traffic."
+	case strings.Contains(text, "migration history mismatch"):
+		return "Compare a restored backup with the deployed migration filenames. Declare only verified database-only names in database/harbor-legacy-migrations.json. Investigate missing or duplicate entries separately. Never edit production history."
 	case strings.Contains(text, "migration rehearsal"):
 		return "Compare the restored database with the planned migration. Resolve missing ledger entries or conflicting columns before another release."
 	case strings.Contains(text, "backup") || strings.Contains(text, "restore test"):

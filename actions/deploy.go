@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"encoding/json/v2"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -19,6 +20,9 @@ import (
 
 //go:embed remote/dispatch.py
 var dispatch string
+
+//go:embed remote/rebuild.py
+var rebuildRunner string
 
 //go:embed remote/release.py
 var runner string
@@ -58,6 +62,9 @@ func ownerRelease(p models.Project, s models.Server) bool {
 }
 
 func QueueDeployment(ctx context.Context, p models.Project, token string, settings models.Resource, rollback string) (int64, error) {
+	if p.Settings.V["legacyAnchor"] != "" && settings["initiator"] == "" {
+		return 0, errors.New("Use Deploy Now to preserve this release’s isolated database and storage.")
+	}
 	if p.Settings.V["interactive"] == "postgres" && settings["initiator"] == "" {
 		return 0, errors.New("use Deploy Now for Laravel Go with PostgreSQL")
 	}
@@ -99,7 +106,7 @@ func QueueDeployment(ctx context.Context, p models.Project, token string, settin
 			if err != nil {
 				return err
 			}
-			if ownerRelease(p, s) && settings["migrationReview"] == "" {
+			if ownerRelease(p, s) && settings["migrationReview"] == "" && settings["switchSchema"] == "" && settings["rebuildSchema"] == "" {
 				settings["execution"] = "owner"
 			}
 		}
@@ -177,12 +184,12 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 			return err
 		}
 		args["runner"] = nginxHelper + "\n" + ownership + "\n" + ops.Retention + "\n" + runner
-		if job.Settings.V["migrationReview"] != "" {
+		if job.Settings.V["migrationReview"] != "" || job.Settings.V["switchSchema"] != "" || job.Settings.V["rebuildSchema"] != "" {
 			database, err := ops.Assets.ReadFile("database.py")
 			if err != nil {
 				return err
 			}
-			args["runner"] = string(database) + "\n" + ops.Migrations + "\n" + args["runner"].(string)
+			args["runner"] = string(database) + "\n" + ops.Migrations + "\n" + rebuildRunner + "\n" + args["runner"].(string)
 		}
 		args["project"] = p
 		args["settings"] = job.Settings.V
@@ -191,8 +198,9 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 	var result outcome
 	scope := job.Settings.V["approvedScope"]
 	changed := args["runner"] != nil && scope != "" && scope != models.PlanDigest(s, p, "release")
+	initial := p.Settings.V["interactive"] == "postgres" && p.Settings.V["current"] == "" && job.Settings.V["initial"] == "yes" && job.Settings.V["rollback"] == ""
 	var backupErr error
-	if !changed && args["runner"] != nil && job.Settings.V["rollback"] == "" && (p.Settings.V["current"] != "" || p.Settings.V["interactive"] == "postgres") {
+	if !changed && !initial && args["runner"] != nil && (job.Settings.V["rollback"] == "" || job.Settings.V["switchSchema"] != "") && (p.Settings.V["current"] != "" || p.Settings.V["interactive"] == "postgres") {
 		backupErr = services.From(ctx).BeforeDeployment(services.DeploymentBackup(ctx, op.ID, job.Settings.V["migrationReview"]), s, p)
 	}
 	if args["runner"] != nil && !changed && backupErr == nil {
@@ -215,7 +223,7 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 				return model.Save(ctx, &op)
 			})
 		}
-		result = runPostgres(ctx, s, p, job)
+		result = runPostgres(ctx, s, p, job, initial)
 	} else if job.Settings.V["execution"] == "owner" {
 		if !ownerRelease(p, s) {
 			return errors.New("owner release no longer matches the saved connection")
@@ -237,6 +245,9 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 		result = outcome{Status: "unknown", Summary: "No acknowledgement. Checking the remote unit without replaying the operation."}
 	}
 	saveErr := db.Transaction(ctx, func(ctx context.Context) error {
+		if result.Status == "failed" && job.Settings.V["blueprint"] != "" && strings.Contains(result.Summary, "Inspect the isolated schema") {
+			job.Settings.V["failedIsolation"] = "yes"
+		}
 		job.Status = result.Status
 		op.Status = result.Status
 		op.Summary = result.Summary
@@ -251,14 +262,31 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 			op.FinishedAt = &now
 			if result.Status == "success" {
 				if job.Settings.V["rollback"] == "" && p.Settings.V["interactive"] != "postgres" {
-					for _, key := range []string{"provision", "scheduler", "sqlite", "php", "trigger", "adoptedRevision", "workflow", "deployKey", "legacyRoot", "legacyRevision"} {
+					for _, key := range []string{"provision", "scheduler", "sqlite", "php", "environment", "mailpit", "meilisearch", "node", "packageManager", "modernYarn", "trigger", "adoptedRevision", "workflow", "deployKey", "legacyRoot", "legacyRevision"} {
 						job.Settings.V[key] = p.Settings.V[key]
 					}
 					delete(job.Settings.V, "approvedScope")
 					delete(job.Settings.V, "migrationReview")
-					p.Settings = job.Settings
+					p.Settings = db.NewJSON(maps.Clone(job.Settings.V))
 				}
 				p.Settings.V["current"] = result.Candidate
+				if schema := job.Settings.V["switchSchema"]; schema != "" {
+					p.Settings.V["runtimeSchema"] = schema
+					p.Settings.V["runtimeAccount"] = runtimeFor(p.Root, schema)
+					p.Settings.V["rebuildSchema"] = ""
+					if strings.HasPrefix(schema, "hbnew") && result.Candidate != p.Settings.V["legacyAnchor"] {
+						p.Settings.V["rebuildSchema"] = schema
+					}
+					for _, k := range []string{"sourceSchema", "sourceRevision", "switchRevision", "switchSchema", "blueprint"} {
+						delete(p.Settings.V, k)
+					}
+					delete(job.Settings.V, "blueprint")
+				}
+				if job.Settings.V["switchSchema"] != "" || p.Settings.V["rebuildSchema"] != "" {
+					if err := saveBinding(ctx, s, p); err != nil {
+						return err
+					}
+				}
 				if err := model.Save(ctx, &p); err != nil {
 					return err
 				}

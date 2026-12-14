@@ -46,6 +46,15 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(release.current.resolve(),self.old)
             self.assertFalse((release.units/"harbor-example-web-candidate.service").exists())
 
+    def test_provision_refuses_existing_or_partial_site(self):
+        release.root=release.state/"home"/"example"
+        release.check_initial()
+        for path in (release.state/"domain",release.state/"password",release.root.parent,release.site,release.enabled):
+            path.symlink_to("missing")
+            with self.assertRaises(SystemExit):
+                release.check_initial()
+            path.unlink()
+
     def test_existing_database_never_claimed(self):
         with patch.object(release,"query",return_value="example"),patch.object(release,"sql") as sql:
             with self.assertRaises(SystemExit):

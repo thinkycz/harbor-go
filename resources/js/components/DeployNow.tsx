@@ -6,6 +6,7 @@ import type { Project } from './Resources';
 import type { Deployment } from './Deploy';
 import { unlock } from './SudoSession';
 
+type Pair = { liveRevision: string; candidateRevision: string };
 export default function DeployNow({
     project,
     deployments,
@@ -15,11 +16,13 @@ export default function DeployNow({
     deployments: Deployment[];
     rollback?: boolean;
 }) {
+    const [pair, setPair] = useState<Pair>();
     const [status, set] = useState('');
     const [busy, wait] = useState(false);
     const target = rollback ? deployments.find((d) => d.status === 'success')?.previous : '';
     const active = deployments.find((d) => ['unknown', 'running', 'queued'].includes(d.status));
-    async function run() {
+    async function run(rebuild?: Pair) {
+        setPair(undefined);
         if (active) {
             router.visit('/operations/' + active.operationId);
             return;
@@ -33,9 +36,9 @@ export default function DeployNow({
                 await unlock(project.serverId);
             }
             const start = () =>
-                postLocal<{ operationId: number; locked: boolean; message: string }>(
+                postLocal<{ operationId: number; locked: boolean; message: string; rebuild?: Pair }>(
                     '/projects/' + project.id + '/deploy-now',
-                    { rollback, target },
+                    { rollback, target, ...rebuild },
                 );
             let result = await start();
             if (result.locked) {
@@ -43,6 +46,7 @@ export default function DeployNow({
                 await unlock(project.serverId);
                 result = await start();
             }
+            setPair(result.rebuild);
             if (result.operationId) router.visit('/operations/' + result.operationId);
             else set(result.message || 'Review deployment settings.');
         } catch {
@@ -59,15 +63,23 @@ export default function DeployNow({
                 className={rollback ? 'quick' : 'primary cta'}
                 data-testid={rollback ? 'rollback' : 'deploy-now'}
                 disabled={busy}
-                onClick={run}
+                onClick={() => run()}
             >
                 {!rollback && <Rocket size={16} />}
                 {active ? 'View deployment' : rollback ? 'Roll back' : busy ? 'Checking…' : 'Deploy Now'}
             </button>
+            {pair && (
+                <button className="quick" type="button" disabled={busy} onClick={() => run(pair)}>
+                    Review a separate empty database…
+                </button>
+            )}
             {status && (
-                <p role="status" className="mt-2 text-sm">
+                <p
+                    role="status"
+                    className="mt-2 max-h-60 overflow-auto whitespace-pre-line break-words text-left text-sm"
+                >
                     {status}
-                    {status.includes('database access') && (
+                    {(status.includes('database access') || status.includes('MySQL login')) && (
                         <button
                             type="button"
                             className="quick"

@@ -172,8 +172,10 @@ func Quick(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	form, err := r.Validate[struct {
-		Rollback bool   `json:"rollback"`
-		Target   string `json:"target"`
+		Live      string `json:"liveRevision"`
+		Candidate string `json:"candidateRevision"`
+		Rollback  bool   `json:"rollback"`
+		Target    string `json:"target"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
@@ -193,26 +195,35 @@ func Quick(r *web.Request) *web.Response {
 		if p.Kind == "Laravel PHP" {
 			err = commands.RecheckDatabase(ctx, p)
 			if err != nil && !errors.Is(err, services.ErrLocked) {
-				err = errors.New("Check database access on the active and previous releases before retrying.")
+				if !errors.Is(err, actions.ErrBusy) {
+					err = actions.DatabaseCheckRequired()
+				}
 			}
 		}
 		if err == nil {
-			plan, err = actions.PrepareRelease(ctx, p, form.Rollback)
+			if form.Live != "" || form.Candidate != "" {
+				plan, err = actions.PrepareRebuild(ctx, p, form.Live, form.Candidate)
+			} else {
+				plan, err = actions.PrepareRelease(ctx, p, form.Rollback)
+			}
 		}
 		var id int64
 		if err == nil && plan.Target != form.Target {
-			err = errors.New("Recovery target changed. Refresh first.")
+			err = actions.ReviewChanged()
 		}
 		if err == nil {
 			id, err = actions.RunRelease(ctx, plan, false)
 		}
+		var rebuild map[string]string
 		message := ""
 		if err != nil {
-			message = err.Error()
-			if len(message) > 180 || strings.ContainsAny(message, "\n@") {
-				message = "Check repository access and the server connection, then retry."
+			problem := actions.ReleaseProblem(err)
+			problem.Record(ctx)
+			message = problem.Error()
+			if problem.Rewritten() && !form.Rollback {
+				rebuild = map[string]string{"liveRevision": problem.Previous, "candidateRevision": problem.Revision}
 			}
 		}
-		return map[string]any{"operationId": id, "message": message, "locked": errors.Is(err, services.ErrLocked)}, err
+		return map[string]any{"rebuild": rebuild, "operationId": id, "message": message, "locked": errors.Is(err, services.ErrLocked)}, err
 	})
 }
