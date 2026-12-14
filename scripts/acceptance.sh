@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-    all|app|bootstrap|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
-    *) echo 'Choose app, bootstrap, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
+    all|app|codex|bootstrap|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
+    *) echo 'Choose app, codex, bootstrap, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
 esac
 [[ $(uname -sm) == 'Darwin arm64' ]]
 command -v limactl >/dev/null
@@ -48,7 +48,10 @@ check_release() {
     else
         python3 -B scripts/test-server-setup.py refresh base
     fi
+    python3 -B scripts/test-server-setup.py interrupt
+    if [[ $1 == debian-13 ]]; then bash scripts/second-pool.sh prepare; fi
     python3 -B scripts/test-server-setup.py "php$php" mysql redis "node-$node"
+    if [[ $1 == debian-13 ]]; then bash scripts/second-pool.sh verify; fi
     if [[ $vm == harbor-bootstrap ]]; then bash scripts/laravel-fixture.sh; fi
     python3 -B scripts/test-server-setup.py services website occupied
     limactl stop "$vm"
@@ -56,6 +59,12 @@ check_release() {
     limactl shell "$vm" -- bash -ec 'for unit in nginx mysql redis-server harbor-site{1,2}-{mailpit,meilisearch}; do systemctl is-active "$unit"; done'
     remove_guest "$vm"
 }
+if [[ $1 == codex || $1 == all ]]; then
+    start_guest harbor-bootstrap ubuntu-24.04 2
+    HARBOR_MODE= HARBOR_SETUP_LAB=1 go test -timeout=25m -count=1 -run '^TestDisposableAgentSetup$' -v .
+    remove_guest harbor-bootstrap
+    if [[ $1 == codex ]]; then exit 0; fi
+fi
 if [[ $1 == bootstrap || $1 == all ]]; then
     start_guest harbor-bootstrap debian-12 2
     limactl shell harbor-bootstrap -- sh -ec 'sudo install -d -m 700 /root/.ssh; sudo install -m 600 -o root -g root "$HOME"/.ssh/authorized_keys /root/.ssh/authorized_keys'

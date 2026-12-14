@@ -150,6 +150,31 @@ else:
 
 
 for step in sys.argv[1:]:
+    if step == "interrupt":
+        script = Path("actions/remote/software.py").read_text().split("\ntry:\n    print(json.dumps(setup()))")[0]
+        print(guest(script + r"""
+import tempfile, socket
+assert socket.gethostname() in ("lima-harbor-bootstrap","lima-harbor-debian")
+with tempfile.TemporaryDirectory() as tmp:
+    path=Path(tmp)/"test/DEBIAN"
+    path.mkdir(parents=True)
+    (path/"control").write_text("Package: harbor-lab-marker\nVersion: 1\nArchitecture: all\nMaintainer: Lab <lab@example.invalid>\nDescription: Empty fixture\n")
+    run("dpkg-deb","--build",tmp+"/test",tmp+"/marker.deb")
+    run("dpkg","--unpack",tmp+"/marker.deb")
+    args=dict(software="redis",port="22",timezone="UTC")
+    try:
+        setup()
+    except SetupBlocked as e:
+        assert "dpkg" in str(e)
+    else:
+        raise AssertionError("Incomplete package ignored")
+    assert "harbor-lab-marker" in run("dpkg","--audit")
+    run("dpkg","--configure","harbor-lab-marker")
+    assert setup()["digest"]
+    assert not shutil.which("redis-server")
+    print("Interrupted package blocked, explicit repair allowed fresh review without replay")
+"""))
+        continue
     if step == "occupied":
         script = Path("actions/remote/software.py").read_text().split("\ntry:\n    print(json.dumps(setup()))")[0]
         print(guest(script + """

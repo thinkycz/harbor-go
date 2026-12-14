@@ -3,7 +3,7 @@
 Harbor is a single-user macOS app for managing Ubuntu and Debian servers over SSH. Bring your own VPS.
 
 - [SSH hosting guide](docs/ssh-hosting.md) covers fresh server setup, software review, GitLab and GitHub deployments and Laravel development services.
-
+- [Release checks](docs/ssh-release.md) records disposable acceptance results and remaining distribution gates.
 - [Desktop and Codex workflows](docs/harbor-workflows.md) covers daily operations, website setup and current Forge exit checks.
 - [MVP specification](docs/mvp.md) covers product decisions, screens and operating rules.
 - [Implementation plan](docs/implementation-plan.md) tracks milestones, dependencies, tests and acceptance evidence.

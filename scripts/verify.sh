@@ -5,7 +5,7 @@ umask 077
 profile=$(mktemp -d /tmp/harbor-check.XXXXXXXX)
 trap 'rm -rf -- "$profile"' EXIT
 export HARBOR_DATA_DIR="$profile/profile" HARBOR_MODE=lab HARBOR_SIGN_IDENTITY=-
-unset HARBOR_SSH_CONFIG HARBOR_FRESH_VM HARBOR_AGENT_LAB HARBOR_LAB_TEST HARBOR_TEST_RESTORE HARBOR_SMOKE_SERVER
+unset HARBOR_SSH_CONFIG HARBOR_FRESH_VM HARBOR_AGENT_LAB HARBOR_SETUP_LAB HARBOR_LAB_TEST HARBOR_TEST_RESTORE HARBOR_SMOKE_SERVER
 for script in scripts/*.sh services/fresh.sh; do bash -n "$script"; done
 python3 -B - <<'PY'
 from pathlib import Path
