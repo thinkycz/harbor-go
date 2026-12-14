@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
@@ -15,7 +15,19 @@ socket.close();
 const origin = 'http://127.0.0.1:' + port;
 const profile = mkdtempSync('/private/tmp/harbor-ui.');
 const token = randomBytes(32);
-const service = spawn('dist/harbor-dev', [], {
+const binary = 'dist/harbor-dev';
+function mcp(name, args = { serverId: 1 }) {
+    const raw = execFileSync(binary, ['mcp'], {
+        input:
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) + '\n',
+        timeout: 5000,
+        env: { ...process.env, HOME: profile, HARBOR_DATA_DIR: profile, HARBOR_MODE: 'lab' },
+    });
+    const { result } = JSON.parse(raw);
+    assert.equal(result.isError, false, name);
+    return result.structuredContent;
+}
+const service = spawn(binary, [], {
     env: {
         ...process.env,
         HOME: profile,
@@ -92,6 +104,43 @@ try {
     db.prepare(
         "INSERT INTO observations(server_id,kind,checked_at,items,issue,created_at,updated_at) VALUES(1,'monitoring',CURRENT_TIMESTAMP,?,'',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
     ).run(JSON.stringify([monitor, check]));
+    const project = { projectId: 1 };
+    const observed = db.prepare(
+        "INSERT INTO observations(server_id,kind,checked_at,items,issue,created_at,updated_at) VALUES(1,?,CURRENT_TIMESTAMP,?,'',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+    );
+    observed.run('health', JSON.stringify([{ cpu: '24', disk: '56', ram: '61' }]));
+    observed.run('runtimes', JSON.stringify([{ name: 'PHP', version: '8.4', state: 'Installed' }]));
+    observed.run('diagnostics', JSON.stringify([{ name: 'Management helper', state: 'Interactive only' }]));
+    observed.run(
+        'projects',
+        JSON.stringify([{ name: 'Other', root: '/srv/other', domains: 'other.test', current: '/srv/other/current' }]),
+    );
+    const health = mcp('get_server_health');
+    assert.equal(health.usage.cpu, '24');
+    assert.equal(health.monitor, monitor.state);
+    assert.deepEqual(mcp('list_issues').issues, health.issues);
+    assert.ok(health.issues.some((i) => i.check === url && i.severity === 'needs_confirmation'));
+    assert.equal(mcp('get_monitoring_history').confirmations[0].observedStatus, 302);
+    assert.equal(mcp('get_diagnostics').observations[0].items[0].state, 'Interactive only');
+    assert.equal(mcp('get_server_capabilities').runtimes[0].version, '8.4');
+    assert.equal(mcp('inspect_project', project).project.domain, 'app.test');
+    assert.equal(mcp('discover_websites').projects[0].root, '/srv/other');
+    assert.equal(mcp('plan_adoption', { serverId: 1, domain: 'other.test' }).status, 'review_required');
+    assert.equal(mcp('get_preferences', {}).preferences.keyPath, '');
+    assert.ok(mcp('list_admin_actions', {}).resources.nginx.includes('test'));
+    assert.deepEqual(mcp('list_backups').backups, []);
+    assert.equal(mcp('get_recovery_status', project).verifiedLocalSnapshots, 0);
+    assert.deepEqual(mcp('get_deployment_history', project).deployments, []);
+    assert.equal(mcp('list_operations').operations[0].status, 'failed');
+    assert.equal(mcp('get_logs', { operationId: 1 }).steps[0].name, 'Build');
+    assert.deepEqual(mcp('list_active_operations').tasks, []);
+    const report = mcp('get_handover_report').report;
+    const blockers = mcp('get_handover_blockers').report;
+    assert.ok(report.blockers > 0);
+    assert.deepEqual(
+        blockers.groups.flatMap((g) => g.checks ?? []),
+        report.groups.flatMap((g) => g.checks ?? []).filter((c) => !c.passed),
+    );
     const pages = [
         '/dashboard',
         '/servers',
@@ -152,6 +201,8 @@ try {
         .first()
         .waitFor();
     assert.equal(await page.getByRole('button', { name: 'Confirm redirect' }).count(), 0);
+    assert.deepEqual(mcp('get_monitoring_config').confirmations, []);
+    assert.equal(mcp('get_server_health').monitor, 'Healthy');
     db.prepare("UPDATE observations SET items=? WHERE kind='monitoring'").run(
         JSON.stringify([
             { ...monitor, state: 'Degraded' },
@@ -170,8 +221,49 @@ try {
     );
     await page.goto(origin + '/servers/1');
     await page.getByText('Some checks need administrator access').waitFor();
+    const issues = mcp('list_issues').issues;
+    assert.ok(issues.some((issue) => issue.severity === 'critical' && issue.detail.includes('HTTP 500')));
+    assert.ok(issues.some((issue) => issue.severity === 'waiting' && issue.check === 'administrator'));
+    db.exec("UPDATE observations SET checked_at=datetime('now','-2 hours') WHERE kind='health'");
+    assert.equal(mcp('get_server_health').usage, undefined);
+    assert.ok(mcp('list_issues').issues.some((issue) => issue.severity === 'unknown'));
     await page.goto(origin + '/servers/9999');
     await page.getByRole('link', { name: 'Return to dashboard' }).waitFor();
+    db.exec(
+        `INSERT INTO projects VALUES(2,1,'PHP','/srv/php','php','Laravel PHP','php.test','','main','{"managed:harbor-php-mailpit.service":"exclusive"}','{"mailpit":"yes","provision":"0123456789abcdef0123456789abcdef"}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+    );
+    const mapping = {
+        serverId: 1,
+        root: '/srv/other',
+        current: '/srv/other/current',
+        name: 'Other',
+        kind: 'Static site',
+        branch: 'main',
+        domain: 'other.test',
+        workflow: 'static-release',
+        checkedAt: mcp('discover_websites').checkedAt,
+    };
+    const change = {
+        ...mapping,
+        name: 'Sample',
+        root: '/srv/test',
+        previousRoot: '/srv/test',
+        current: '/srv/test',
+        domain: 'app.test',
+        trigger: 'none',
+        updatedAt: mcp('list_projects').projects.find((p) => p.id === 1).updatedAt,
+    };
+    for (const [name, args, fragment] of [
+        ['plan_schedule_update', { projectId: 2, state: 'review' }, 'review'],
+        ['plan_service_action', { projectId: 2, service: 'mailpit', action: 'restart' }, 'mailpit'],
+        ['plan_batch_adoption', { serverId: 1, configuration: JSON.stringify([mapping]) }, 'other.test'],
+        ['plan_update_project', { projectId: 1, configuration: JSON.stringify([change]) }, 'app.test'],
+    ]) {
+        const plan = mcp(name, args);
+        assert.equal(plan.status, 'requires_approval');
+        assert.ok(plan.summary.includes(fragment) && plan.ticket && Date.parse(plan.expires) > Date.now(), name);
+    }
+    assert.equal(mcp('list_projects').projects.length, 2);
     assert.deepEqual(errors, []);
     console.log(
         'PASS',

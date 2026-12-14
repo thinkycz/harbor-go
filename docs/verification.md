@@ -1,5 +1,16 @@
 # Harbor verification record
 
+## Personal release candidate · 14 December 2026
+
+Runtime commit `12283aea5a544631c31e6d1bb5a104f9bb8fe0b0` produced an ad hoc signed macOS arm64 build for personal use. The SHA-256 of Harbor.dmg is `19fa4c92c83171d6ecca252038df9fa700d10408eb88babc9840d11306c6822a`. Developer ID signing, notarization and public distribution are outside this release.
+
+- The clean candidate passed Go tests and vet, frontend type checking, lint, production builds and isolated launch checks. The packaged service migrated a disposable profile copy from 19 to 20 migrations. Running migration twice preserved the saved servers, projects, observations, monitoring drafts, operations and handover checks. The installed profile stayed separate.
+- WebKit exercised 29 screens at 390 and 1280 pixels in light and dark themes. Checks include keyboard search, scoped redirect review and desktop comparisons with MCP on shared fixtures. A complete VoiceOver walkthrough remains open.
+- The [MCP matrix](agent-capabilities.md) records 33 verified behaviors, 29 partial workflows and five blocked workflows across 67 tools. The Ubuntu Codex suite exercised separate elevation review and a lost SSH acknowledgement. The Debian 13 suite and the clean three-guest Ubuntu app suite passed. The latter covered build failure, low storage, rollback and post-activation recovery for five deployment types, plus restore and partial migration failures. These checks used disposable guests and simulated approval responses.
+- Keep the existing application and profile backup until the owner authorizes replacement and verifies the new catalog and inventory on the Mac.
+
+## Earlier verification · 12 December 2026
+
 12 December 2026 · working tree based on `0ded319`. Tests used a separate local profile, disposable Ubuntu 26.10 arm64 VMs and synthetic projects. An approved production SSH inventory ran separately using strict host verification and an existing trusted host key. No production deployment, configuration change, subscription change or credential revocation took place. **Keep Forge available.**
 
 The final package built with `npm run package`. The checks `go test -count=1 ./...`, `go vet ./...`, `npm run types:check`, `npm run check`, `npm run build` and `git diff --check` passed. The binary launched outside the checkout, migrated the empty local profile, listened on IPv4 loopback and returned 200 for the dashboard, Servers, Projects, Operations, Settings and health. An invalid Host returned 403.
