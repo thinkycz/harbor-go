@@ -63,6 +63,11 @@ if [[ $1 == bootstrap || $1 == all ]]; then
     ssh -F "$LIMA_HOME/harbor-bootstrap/ssh.config" -oControlPath=none -oControlMaster=no -l root lima-harbor-bootstrap sh -se <<'VM'
 test "$(hostname)" = lima-harbor-bootstrap
 test "$(id -u)" = 0
+# This guest loses netplan, cloud-init and its interface naming rules with
+# Python. Give the fixture a DHCP lease independent of the interface name.
+install -d /etc/systemd/network
+printf '%s\n' '[Match]' 'Driver=virtio_net' '[Network]' 'DHCP=ipv4' '[DHCPv4]' 'ClientIdentifier=mac' >/etc/systemd/network/01-lab.network
+systemctl enable systemd-networkd
 export SUDO_FORCE_REMOVE=yes DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=180 remove -y python3 python3-minimal sudo
 test ! -x /usr/bin/python3

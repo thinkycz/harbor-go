@@ -1,6 +1,8 @@
 # Harbor
 
-Harbor is a single-user macOS app for managing existing Ubuntu servers over SSH.
+Harbor is a single-user macOS app for managing Ubuntu and Debian servers over SSH. Bring your own VPS.
+
+- [SSH hosting guide](docs/ssh-hosting.md) covers fresh server setup, software review, GitLab and GitHub deployments and Laravel development services.
 
 - [Desktop and Codex workflows](docs/harbor-workflows.md) covers daily operations, website setup and current Forge exit checks.
 - [MVP specification](docs/mvp.md) covers product decisions, screens and operating rules.
@@ -13,7 +15,7 @@ Full scans check enabled public domains from the Mac and report response, latenc
 
 Open `/Applications/Harbor.app`. The **LIVE** badge identifies the workspace for real servers. Select a server, then a project. Harbor reuses the existing profile in `~/Library/Application Support/Harbor`, applies local schema updates and queues a read-only scan at launch. SSH uses the saved connection and your Mac’s OpenSSH configuration. Use **Unlock sudo** for reviewed tasks. **Remember in Keychain** is optional. Standalone commands authenticate separately.
 
-Build the Apple Silicon app with `bash scripts/desktop.sh --production --dmg`. This creates an ad hoc signed local build in `dist/Harbor.app` and `dist/Harbor.dmg`. The live edition requires an existing profile. It does not initialize an empty replacement. The app and laboratory share the same interface but keep separate SSH identities, app data and Keychain entries.
+Build the Apple Silicon app with `bash scripts/desktop.sh --production --dmg`. This creates an ad hoc signed local build in `dist/Harbor.app` and `dist/Harbor.dmg`. If the profile directory is absent, Desktop asks before creating a new one. Quit and restore the old profile if the directory is missing unexpectedly. The app and laboratory share the same interface but keep separate SSH identities, app data and Keychain entries.
 
 Opening the live app interrupts offline observation. After testing, resolve monitor incidents, quit Harbor completely and document a fresh 168-hour interval. The server monitor may continue sampling while the app runs. Healthy samples alone cannot prove Harbor was closed. Genuine scheduled certificate renewal evidence and separate approvals are still required before Forge retirement.
 
@@ -102,4 +104,4 @@ Project **Services**, **Scheduler** and **Databases** list resources linked to t
 
 Open **Leave Forge** on a server for the retirement decision, per-project evidence and a downloadable private report. Read the [operating guide](ops/README.md) before applying infrastructure changes.
 
-For project-specific GitHub deploy keys, scheduler intent and reviewed MySQL account changes, see the [operations guide](ops/README.md) and [verification record](docs/verification.md).
+For project-specific GitHub and GitLab deploy keys, scheduler intent and reviewed MySQL account changes, see the [operations guide](ops/README.md) and [verification record](docs/verification.md).

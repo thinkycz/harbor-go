@@ -60,3 +60,4 @@ server=$(sqlite3 "$HARBOR_DATA_DIR/harbor.sqlite" "SELECT id FROM servers WHERE 
 [[ "$server" =~ ^[0-9]+$ ]]
 HARBOR_SMOKE_SERVER="$server" "dist/Harbor Dev.app/Contents/MacOS/HarborDev" --smoke-test
 HARBOR_SMOKE_SERVER="$server" "dist/Harbor Dev.app/Contents/MacOS/HarborDev" --smoke-test --check-diagnostics
+HARBOR_SMOKE_SERVER="$server" "dist/Harbor Dev.app/Contents/MacOS/HarborDev" --smoke-test --check-website

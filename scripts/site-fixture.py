@@ -214,10 +214,32 @@ delete = delete.replace(
     "except Exception:\n    pass\nprint(json.dumps(reply))",
     "except Exception:\n    raise\nprint(json.dumps(reply))",
 )
-preview = execute(delete, dict(project=project, form=dict(action="preview")))
-assert preview.get("revision"), preview["message"]
-result = execute(
-    delete, dict(project=project, form=dict(action="delete", confirm=owner, revision=preview["revision"]))
-)
-assert result["ok"], result["message"]
-print("Retirement OK")
+
+
+def retire():
+    preview = execute(delete, dict(project=project, form=dict(action="preview")))
+    assert preview.get("revision"), preview["message"]
+    result = execute(
+        delete, dict(project=project, form=dict(action="delete", confirm=owner, revision=preview["revision"]))
+    )
+    assert result["ok"], result["message"]
+    print("Retirement OK")
+
+
+def check_isolation(other):
+    assert owner != other["owner"] and token != other["token"]
+    assert root != other["root"] and info["port"] != other["info"]["port"]
+    assert info["app"] != other["info"]["app"]
+    query = r"""require "vendor/autoload.php";
+    $app = require "bootstrap/app.php";
+    $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $db = $app->make("db")->connection();
+    if ($db->getDatabaseName() !== $argv[1] || count($db->select("select id from users")) !== 1) exit(1);
+    try { $db->select("select id from " . $argv[2] . ".users"); }
+    catch (Illuminate\Database\QueryException $e) { exit(in_array($e->errorInfo[1], [1044, 1142]) ? 0 : 1); }
+    exit(2);"""
+    run("runuser", "-u", owner, "--", "php"+php, "-r", query, owner, other["owner"], cwd=first)
+
+
+if not globals().get("paired"):
+    retire()

@@ -123,11 +123,30 @@ def website():
         "actions/remote/release.py",
     )
     delete = source("actions/remote/nginx.py", "actions/remote/delete.py")
-    print(
-        guest(
-            "setup,runner,delete,addons=" + repr((setup, runner, delete, source("actions/remote/addons.py"))) + "\n" + source("scripts/site-fixture.py")
-        )
+    program = "setup,runner,delete,addons,fixture=" + repr(
+        (setup, runner, delete, source("actions/remote/addons.py"), source("scripts/site-fixture.py"))
     )
+    print(guest(program + """
+from pathlib import Path
+if not Path("/opt/larafixture/artisan").is_file():
+    exec(fixture)
+else:
+    def site():
+        scope=dict(setup=setup,runner=runner,delete=delete,addons=addons,paired=True)
+        exec(fixture,scope)
+        return scope
+    a,b=site(),site()
+    a["check_isolation"](b)
+    b["check_isolation"](a)
+    print("Both Laravel sites reject cross-database reads")
+    a["retire"]()
+    b["verify_index"]()
+    assert b["service"]("mailpit","status")["state"]=="active"
+    assert b["run"]("mysql","-N",b["owner"],"-e","SELECT COUNT(*) FROM users")=="1"
+    assert (b["root"]/"current").resolve()==Path(b["first"])
+    print("Second website kept release, data, inbox and index after first retirement")
+    b["retire"]()
+"""))
 
 
 for step in sys.argv[1:]:

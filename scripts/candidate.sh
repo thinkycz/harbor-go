@@ -6,7 +6,7 @@ umask 077
 revision=$(git rev-parse --verify HEAD)
 mkdir -p dist/candidates
 output=$(mktemp -d "$PWD/dist/candidates/${revision:0:10}.XXXXXXXX")
-scratch=$(mktemp -d /tmp/harbor-check.XXXXXXXX)
+scratch=$(mktemp -d /private/tmp/harbor-check.XXXXXXXX)
 cleanup() {
     if [[ -n ${mounted:-} ]]; then hdiutil detach "$scratch/mount" || return 1; fi
     rm -rf -- "$scratch"

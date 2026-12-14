@@ -34,6 +34,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   var authentication: LAContext?
   var opening = false
   var checkingUnlock = false
+  let smokeWebsite = CommandLine.arguments.contains("--check-website")
   let smokeDiagnostics = CommandLine.arguments.contains("--check-diagnostics")
   let smokeServer = ProcessInfo.processInfo.environment["HARBOR_SMOKE_SERVER"].flatMap(UInt64.init)
   let smoke = CommandLine.arguments.contains("--smoke-test")
@@ -519,8 +520,9 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
           var url = self.origin.appendingPathComponent("servers")
           if self.smoke, let id = self.smokeServer {
             url.appendPathComponent(String(id))
+            if self.smokeWebsite { url.appendPathComponent("projects") }
             url.append(queryItems: [
-              URLQueryItem(name: "tab", value: self.smokeDiagnostics ? "overview" : "maintenance")
+              URLQueryItem(name: "tab", value: self.smokeWebsite ? "create" : (self.smokeDiagnostics ? "overview" : "maintenance"))
             ])
           }
           self.view.load(URLRequest(url: url))
@@ -682,7 +684,57 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         (()=>{if(document.cookie.includes('harbor_desktop')) throw Error('Session cookie exposed');
         if(!document.body.innerText.includes('LAB')) return 'loading';
         if (innerWidth > 400 || document.documentElement.scrollWidth > innerWidth) throw Error('Overflow '+innerWidth+' / '+document.documentElement.scrollWidth);
-        if (\(self.smokeServer != nil)) {
+        if (\(self.smokeWebsite)) {
+          const setup = document.querySelector('ol[aria-label="Website setup"]');
+          if (!setup) {
+            Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Add project')?.click();
+            return 'loading wizard';
+          }
+          const step = setup.querySelector('[aria-current=step]').textContent;
+          const form = setup.parentElement.querySelector('form');
+          function field(name) {
+            return Array.from(form.querySelectorAll('label')).find(l=>l.textContent.trim().startsWith(name))?.querySelector('input,select');
+          }
+          function change(name, value) {
+            const node=field(name);
+            if (node.value===value) return false;
+            const select=node.tagName==='SELECT';
+            Object.getOwnPropertyDescriptor(select?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set.call(node,value);
+            node.dispatchEvent(new Event(select?'change':'input',{bubbles:true}));
+            return true;
+          }
+          switch(step) {
+            case 'Repository':
+              if (change('Git SSH URL','git@gitlab.com:fixture/team/demo.git')) return 'loading repository';
+              break;
+            case 'Application':
+              if (change('Project name','Example')||change('Dedicated Linux user','fixture_web')) return 'loading application';
+              break;
+            case 'Environment':
+              if (!window.checkedProduction) {
+                if (change('Environment','production')) return 'loading production';
+                if (field('Capture outgoing')||field('Dedicated Meilisearch')) throw Error('Production services');
+                window.checkedProduction=true;
+              }
+              if (change('Environment','staging')) return 'loading staging';
+              if (!field('Capture outgoing').checked) throw Error('Mailpit default');
+              if (!field('Dedicated Meilisearch').checked) {field('Dedicated Meilisearch').click();return 'loading search';}
+              break;
+            case 'Infrastructure':
+              if (!form.innerText.includes('Review missing software')) throw Error('Missing runtime review');
+              break;
+            case 'Configuration':
+              if (change('Domain','app.example.test')) return 'loading domain';
+              if (!field('Request a TLS').checked) throw Error('TLS default');
+              break;
+            case 'Deploy':
+              for(const expected of ['fixture/team/demo.git','staging .env','Mailpit','Meilisearch','MySQL','with Certbot','Check prerequisites'])
+                if(!form.innerText.includes(expected)) throw Error('Incomplete review '+expected);
+              break;
+            default: throw Error('Unexpected wizard step');
+          }
+          if (step!=='Deploy') {form.requestSubmit();return 'loading '+step;}
+        } else if (\(self.smokeServer != nil)) {
           if (document.querySelector('[aria-label="Live activity"] .animate-spin')) return 'loading scan';
           const buttons=Array.from(document.querySelectorAll('button'));
           if (document.querySelector('input[type=password]')) throw Error('Unexpected password input');
@@ -738,7 +790,9 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         }
         self.passed = true
         print("PASS: authenticated 390px lab UI, command palette and light/dark text contrast")
-        if self.smokeServer != nil {
+        if self.smokeWebsite {
+          print("PASS: nested GitLab, environment, dependencies and website review without submission")
+        } else if self.smokeServer != nil {
           print(
             self.smokeDiagnostics
               ? "PASS: locked session and background access displayed separately"
