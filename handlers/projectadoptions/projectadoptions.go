@@ -134,7 +134,7 @@ func StoreBatch(r *web.Request) *web.Response {
 	return web.Redirect(fmt.Sprintf("/servers/%d/projects", f.Projects[0].ServerID))
 }
 
-func saveMapping(r context.Context, f adoption, p *models.Project) error {
+func checkMappingTarget(r context.Context, f adoption, p *models.Project) error {
 	if p.ID != 0 {
 		version, _ := time.Parse(time.RFC3339Nano, f.UpdatedAt)
 		if f.ServerID != p.ServerID || (f.Root != p.Root && f.PreviousRoot != p.Root) || !version.Equal(p.UpdatedAt) || p.Settings.V["provision"] != "" {
@@ -147,6 +147,13 @@ func saveMapping(r context.Context, f adoption, p *models.Project) error {
 		if busy {
 			return mappingError{"root", actions.ErrBusy.Error()}
 		}
+	}
+	return nil
+}
+
+func saveMapping(r context.Context, f adoption, p *models.Project) error {
+	if err := checkMappingTarget(r, f, p); err != nil {
+		return err
 	}
 	rows, err := model.Query[models.Observation]().WhereEq("server_id", f.ServerID).Get(r)
 	if err != nil {
@@ -292,7 +299,7 @@ func ReviewedMappings(ctx context.Context, server int64, p models.Project, raw s
 		}
 	}
 	if !apply {
-		return nil
+		return checkMappingTarget(ctx, items[0], &p)
 	}
 	return db.Transaction(ctx, func(tx context.Context) error {
 		for _, item := range items {

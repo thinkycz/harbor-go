@@ -724,7 +724,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		if e != nil {
 			return nil, unavailable
 		}
-		status, next := "success", "Verify the website with verify_project."
+		status, next := "queued", "Follow operationId with get_operation. After deployment succeeds, use verify_project to check the revision and public route."
 		if !result.OK {
 			status, next = "review_required", "Check the operation in Activity before resuming."
 		} else if phase == "prepare" {
@@ -771,7 +771,11 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			return nil, unavailable
 		}
 		_, _ = actions.QueueScan(ctx, s)
-		return object{"operationId": op.ID, "status": op.Status, "nextAction": "Verify certificate inventory after the scan."}, nil
+		next := "Verify certificate inventory after the scan."
+		if e != nil {
+			next = "Check certificate enrollment and Activity before requesting another renewal. Do not retry automatically."
+		}
+		return object{"operationId": op.ID, "status": op.Status, "nextAction": next}, nil
 	}
 	return nil, unavailable
 }
