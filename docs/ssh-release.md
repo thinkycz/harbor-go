@@ -2,6 +2,14 @@
 
 Local candidate testing on Apple Silicon, 14 December 2026. Production distribution remains on hold. Harbor accepts SSH access to a VPS supplied by its owner. No provider credentials are needed.
 
+## Private Mac release
+
+Run `bash scripts/candidate.sh` from the committed revision. Put Lima on PATH and install the matching Playwright WebKit runtime with `node_modules/.bin/playwright-core install webkit` first. The script runs the automated checks, WebKit and the codex and app acceptance suites in a clean checkout before producing ad hoc signed disk images. A completed directory contains BUILD.txt and SHA256SUMS. An output directory alone is not proof of success.
+
+The app suite creates a local Git origin, a managed Mailpit service and a private Pebble certificate authority in a disposable Ubuntu guest. The guest trusts the test CA only within its own OS. The rebuild fixture uses synthetic migration files, real MySQL tables, a small PHP command fixture and a second HTTPS site. It checks rollback, retained data and locked migration accounts. The guest is recreated before password-based tests. Approval responses are simulated in the test binary. Never attach the fixtures to a registered server or a real profile.
+
+For the desktop smoke test, open workspace search with ⌘K, enter a partial destination, move through matches and verify the spoken name and count. Test Escape with a nonempty search and the Close button separately. Review the dashboard in both themes and verify that a redirect with an unconfirmed expectation appears under Requires confirmation. After rollout verify the MCP catalog in a new connection, compare the saved mappings and history against the backup and wait for startup inventory to finish.
+
 ## Repeat the checks
 
 Use a dedicated Mac login without production credentials. Install the Go toolchain from go.mod, Node 24, Python 3, Xcode command line tools and Lima. Encrypted restore rehearsals need local MySQL 8 and PostgreSQL binaries. The disposable acceptance scripts create private temporary Lima and Harbor directories. They run system package changes, reboots, application deployments and deletions only inside the test guests. Keep real SSH keys, repositories, application secrets and customer domains out of these fixtures.

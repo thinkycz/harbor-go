@@ -1,6 +1,16 @@
 # Harbor verification record
 
-## Personal release candidate · 14 December 2026
+## Daily-use verification · 14 December 2026
+
+Runtime commit `ef42fec87e138225556f8773860030f0f98ffc07` adds early mapping checks, accurate first-deployment queue status, clearer MCP guidance and accessible workspace search. The [capability matrix](agent-capabilities.md) records at least one asserted behavior per tool. The catalog sweep covers 67 tools via the packaged service. Additional JSON-RPC tests use the same Go dispatcher, temporary profiles and a test renderer for approval dialogs. Native owner decisions remain separate.
+
+- The Ubuntu setup test checked the readiness report against stage history, rejected ticket reuse and simulated an interrupted command acknowledgement. The application lab verified a Git deployment, rollback, private recovery image, missing-key refusal and readback after configuration changes.
+- A guest-only Git server and Pebble certificate authority exercised new website provisioning, HTTPS and renewal testing. The managed service fixture checked Mailpit restart and archival after retirement. The MySQL exercise switched to a separate database, rolled back and checked the retained row and both locked migration accounts. Debian 13 independently exercised installation, managed services, failed builds and rollback.
+- WebKit checked both themes at two widths, search dismissal, the selected result announcement, two concurrent activities dropping to one then zero, hidden scans and scoped redirect review. The activity sequence uses simulated responses. Native checks covered theme controls, heading hierarchy and search. VoiceOver was activated for keyboard testing. A full spoken walkthrough remains unverified.
+
+The clean release passed Go tests and vet, frontend types, lint, build and WebKit checks, the Ubuntu Codex and app suites, the separate Debian 13 suite and both packaged launch checks. The production image SHA-256 is `9c9b600b828f7dd61656cc966aead6efd74290f63d858551c7577c5ef2d223e6`. The rehearsal ran migrations twice on an isolated copy with no changes to the recorded data. After installation, the startup inventory completed and a fresh Codex connection returned 67 tools.
+
+## Earlier personal release candidate · 14 December 2026
 
 Runtime commit `12283aea5a544631c31e6d1bb5a104f9bb8fe0b0` produced an ad hoc signed macOS arm64 build for personal use. The SHA-256 of Harbor.dmg is `19fa4c92c83171d6ecca252038df9fa700d10408eb88babc9840d11306c6822a`. Developer ID signing, notarization and public distribution are outside this release.
 
