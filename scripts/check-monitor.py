@@ -27,14 +27,14 @@ class Site(http.server.BaseHTTPRequestHandler):
 state = Path.cwd()
 continuity.STATUS = state / "reports"
 subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048", "-days", "90",
-                "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
                 "-keyout", "key.pem", "-out", "cert.pem"], check=True, stderr=subprocess.DEVNULL)
 with http.server.HTTPServer(("127.0.0.1", 0), Site) as site:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("cert.pem", "key.pem")
     site.socket = tls.wrap_socket(site.socket, server_side=True)
     threading.Thread(target=site.serve_forever, daemon=True).start()
-    root = "https://localhost:%d/" % site.server_port
+    root = "https://127.0.0.1:%d/" % site.server_port
     url = root + "account"
     config = dict(mode="local", routes={root: 200, url: 200}, diskWarning=98, diskCritical=99, memoryWarning=99)
 
@@ -44,8 +44,9 @@ with http.server.HTTPServer(("127.0.0.1", 0), Site) as site:
 
     assert any("TLS verification failed" in message for message in sample()["failures"])
     os.environ["SSL_CERT_FILE"] = str(state / "cert.pem")
+    assert continuity.request(url)[0] == 302
     before = sample()
-    assert before["reviews"] == [url] and before["checks"][url] == [302, 200]
+    assert before["reviews"] == [url] and before["checks"][url] == [302, 200], before
     assert not before["failures"] and before["checks"][root] == [200, 200]
     time.sleep(1)
     config["routes"][url] = 302

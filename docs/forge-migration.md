@@ -1,4 +1,6 @@
-# Forge migration checklist
+# Forge migration checklist (historical)
+
+The owner confirmed Forge retirement and cancellation. Prior decisions below describe the migration period. Use [Operational health](harbor-workflows.md#operational-health) for ongoing verification.
 
 Use this alongside the [implementation plan](implementation-plan.md). Copy the per-project checklist into a private operator record for each site. Record dates, revisions, redacted results and exceptions there. An approved read-only scan ran on 12 December 2026. See the [verification record](verification.md) for remaining discrepancies. No deployment, cutover or cancellation took place.
 

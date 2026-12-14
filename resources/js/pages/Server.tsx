@@ -30,7 +30,7 @@ const sections: Record<string, [string, string[]]> = {
     software: ['Software', []],
 
     monitoring: ['Monitoring', []],
-    handover: ['Forge handover', []],
+    handover: ['Operational health', []],
     services: ['Services', ['supervisor', 'systemd']],
     security: ['Security', ['security']],
     maintenance: ['Maintenance', ['maintenance', 'runtimes']],
@@ -147,7 +147,7 @@ export default function Server({
                     </Panel>
                 </>
             ) : section === 'handover' ? (
-                <Handover key={server.id} server={server.id} />
+                <Handover key={server.id + server.checkedAt} server={server.id} />
             ) : section === 'monitoring' ? (
                 <Monitoring releases={releaseMarkers} server={server} inventory={inventory} />
             ) : kinds.length ? (

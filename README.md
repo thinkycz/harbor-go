@@ -4,7 +4,7 @@ Harbor is a single-user macOS app for managing Ubuntu and Debian servers over SS
 
 - [SSH hosting guide](docs/ssh-hosting.md) covers fresh server setup, software review, GitLab and GitHub deployments and Laravel development services.
 - [Release checks](docs/ssh-release.md) records disposable acceptance results and remaining distribution gates.
-- [Desktop and Codex workflows](docs/harbor-workflows.md) covers daily operations, website setup and current Forge exit checks.
+- [Desktop and Codex workflows](docs/harbor-workflows.md) covers daily operations, website setup and operational health.
 - [MVP specification](docs/mvp.md) covers product decisions, screens and operating rules.
 - [Implementation plan](docs/implementation-plan.md) tracks milestones, dependencies, tests and acceptance evidence.
 - [Forge migration checklist](docs/forge-migration.md) covers inventory reconciliation, pilot deployment, recovery and retirement.
@@ -17,13 +17,13 @@ Open `/Applications/Harbor.app`. The **LIVE** badge identifies the workspace for
 
 Build the Apple Silicon app with `bash scripts/desktop.sh --production --dmg`. This creates an ad hoc signed local build in `dist/Harbor.app` and `dist/Harbor.dmg`. If the profile directory is absent, Desktop asks before creating a new one. Quit and restore the old profile if the directory is missing unexpectedly. The app and laboratory share the same interface but keep separate SSH identities, app data and Keychain entries.
 
-Opening the live app interrupts offline observation. After testing, resolve monitor incidents, quit Harbor completely and document a fresh 168-hour interval. The server monitor may continue sampling while the app runs. Healthy samples alone cannot prove Harbor was closed. Genuine scheduled certificate renewal evidence and separate approvals are still required before Forge retirement.
+Server monitoring runs independently of the desktop. Review seven days of samples, the separate one-hour offline test and scheduled certificate renewals under **Operational health**.
 
 ## Run Harbor Dev
 
 The default build remains lab-only. See [laboratory setup and verification](docs/laboratory.md).
 
-Harbor connects to real hosts. The current build supports read-only scans, local adoption, manual releases, recovery, resource operations and project setup. Read the [Ubuntu verification record](docs/verification.md) before relying on a workflow. **Forge handover is still pending.**
+Harbor connects to real hosts. The current build supports read-only scans, local adoption, manual releases, recovery, resource operations and project setup. Read the [Ubuntu verification record](docs/verification.md) before relying on a workflow. Forge retirement and cancellation are recorded in server history.
 
 Use the Go version in `go.mod`, a Node version supported by `package.json` and the system OpenSSH client. From the repository root run
 
@@ -66,15 +66,15 @@ For existing release layouts with the same non-root SSH and project account, the
 4. **Deploy** normally stages a transient systemd job under `/var/lib/harbor/jobs/<request-id>`. The controller manages system resources and runs project commands as the project owner. **Activity** shows its result and release paths. If SSH disconnects, reconnect and let Harbor reconcile the existing job. If nginx recovery fails, inspect the active upstream and release link before stopping any retained services. Do not replay an unknown migration. **Roll back** restores application code only.
 5. For **New project**, use a fresh account and path below `/var/www/{user}/`. Review the plan before creating anything. Register the displayed public key for read access and establish the Git host's verified SSH key for the new user before continuing. Resume from Projects if interrupted. Laravel setup creates a shared environment and storage. Confirm application-specific database configuration before relying on it. Node and Go need a managed nginx upstream. An existing site without this layout requires separate preparation.
 6. Review resource changes carefully. Database passwords are displayed once. New PostgreSQL databases remove default PUBLIC database privileges. Existing databases retain inherited access. Review warnings after revoking direct grants. Environment values travel over SSH on explicit access. Save operations create a remote backup under the project’s private `.harbor-backups` directory. Certificate issuance through the resource panel requires an unambiguous, self-contained HTTP site. Server deletion requires a dedicated Harbor-created project with intact receipts and no TLS or unaccounted dependencies. It archives the project, nginx definition and applicable runtime configuration under `/var/lib/harbor/projects/<plan-id>/retired`. It retains the account, keys and databases. Treat these recovery files as sensitive.
-7. Save a private **Download handover checklist** from server settings and follow the [Forge migration checklist](docs/forge-migration.md). This is an operator decision. Harbor does not cancel Forge.
+7. Save a private copy of **Download recovery guide** from Operational health. Verify backup coverage, restore access and deployment independence regularly.
 
-## Handover controls
+## Operational controls
 
 Select **Edit connection** to retest and replace credentials on the same endpoint. **Scan server** refreshes diagnostics, origin certificate evidence, public routes and server backup metadata. Open **Backups** for encrypted copies on this Mac and manual exports. See [local recovery](docs/harbor-workflows.md#local-backups). See [server jobs](ops/README.md) for deployment prerequisites. The 30-second metrics refresh skips public requests. To adopt a batch, review each project, add it to the reviewed list, then confirm local adoption. Batch adoption marks external deployment triggers active. Verify ownership before claiming exclusive resources.
 
 Resolve the intended commit to preview a deployment. Harbor checks the revision again before cloning. A changed branch stops the attempt. Active triggers, destructive reset workflows and in-place layouts require separate resolution. The reset command check catches common Artisan commands and cannot establish the safety of arbitrary shell scripts. Review all scripts and backups independently.
 
-The [standalone jobs](ops/README.md) describe server monitoring and legacy backup recovery. Keep backup timers disabled. Production retirement requires separate evidence.
+The [standalone jobs](ops/README.md) describe server monitoring and legacy backup recovery. Keep backup timers disabled. Review independent recovery regularly.
 
 ## Development
 
@@ -102,6 +102,6 @@ Open server **Settings** for the administrator audit. **Security** displays SSH 
 
 Project **Services**, **Scheduler** and **Databases** list resources linked to that project. **Logs** fetches the latest redacted lines on demand and optionally refreshes every ten seconds. Review downloaded excerpts before sharing them.
 
-Open **Leave Forge** on a server for the retirement decision, per-project evidence and a downloadable private report. Read the [operating guide](ops/README.md) before applying infrastructure changes.
+Open **Operational health** for current checks and server history. Read the [operating guide](ops/README.md) before applying infrastructure changes.
 
 For project-specific GitHub and GitLab deploy keys, scheduler intent and reviewed MySQL account changes, see the [operations guide](ops/README.md) and [verification record](docs/verification.md).

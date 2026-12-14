@@ -1,20 +1,197 @@
 import { useEffect, useState } from 'react';
 import { Badge, Panel } from './Resources';
-type Report = {
-    decision: string;
-    blockers: number;
-    groups: {
-        name: string;
-        checks: { key: string; label: string; passed: boolean; manual: boolean; detail: string }[];
-    }[];
+import EvidenceReview from './EvidenceReview';
+import { postLocal } from './Manage';
+
+type Check = {
+    key: string;
+    label: string;
+    status: string;
+    passed: boolean;
+    manual: boolean;
+    detail: string;
+    evidenceScope?: string;
 };
+type Group = { id: number; name: string; scope: string; checks: Check[] };
+type Report = {
+    status: string;
+    nextAction: string;
+    history?: { recordedAt: string };
+    groups: Group[];
+    renewals: Check[] | null;
+    recovery:
+        | {
+              domain: string;
+              projectId: number;
+              latest?: string;
+              verified?: string;
+              scope: string;
+              keyAvailable: boolean;
+              readable: boolean;
+              previousRecorded: boolean;
+              restoreMs?: number;
+          }[]
+        | null;
+    observation: {
+        checked: number;
+        active: boolean;
+        since?: number;
+        healthyHours: number;
+        requiredHours: number;
+        verified: boolean;
+        offlineStart?: number;
+        offlineEnd?: number;
+        offlineVerified: boolean;
+        routes: number;
+        alerts: number;
+    };
+};
+
+function label(state: string) {
+    return state === 'collecting_evidence' ? 'Collecting evidence' : state.charAt(0).toUpperCase() + state.slice(1);
+}
+function when(stamp: number) {
+    return new Date(stamp * 1000).toLocaleString();
+}
+function Checks({ checks, review }: { checks: Check[]; review?: { path: string; group: Group; reload: () => void } }) {
+    return checks.map((c) => (
+        <div key={c.key + c.label} className="border-t border-slate-100 py-3 wrap-anywhere">
+            <Badge state={label(c.status)} /> <strong>{c.label}</strong>
+            {!c.passed && <p className="mt-1 text-sm">{c.detail}</p>}
+            {c.passed && c.detail && (
+                <details className="mt-1 text-sm">
+                    <summary className="cursor-pointer">Evidence</summary>
+                    {c.detail}
+                </details>
+            )}
+            {review && c.manual && (
+                <EvidenceReview
+                    path={review.path}
+                    scope={review.group.scope}
+                    projectId={review.group.id}
+                    criterion={c.key}
+                    passed={c.passed}
+                    reload={review.reload}
+                />
+            )}
+        </div>
+    ));
+}
+
+function ObservationReview({ report, path, reload }: { report: Report; path: string; reload: () => void }) {
+    const o = report.observation;
+    const [message, setMessage] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [confirm, setConfirm] = useState(false);
+    async function save(key: string, file?: File) {
+        const c = report.groups[0].checks.find((item) => item.key === key);
+        if (!c || saving) return;
+        setSaving(true);
+        try {
+            if (file && file.size > 128 * 1024) throw Error();
+            await postLocal(path, {
+                key,
+                scope: c.evidenceScope,
+                projectId: 0,
+                confirmOffline: confirm,
+                start: o.offlineStart,
+                end: o.offlineEnd,
+                evidence: await file?.text(),
+            });
+            reload();
+        } catch {
+            setMessage(
+                'Could not verify this evidence. Refresh the report and check the interval and monitoring configuration.',
+            );
+        } finally {
+            setSaving(false);
+        }
+    }
+    return (
+        <Panel title="Unattended operation">
+            <div className="space-y-3 p-5 text-sm">
+                <strong>
+                    Server monitoring · {o.healthyHours} / {o.requiredHours} hours
+                </strong>
+                <progress
+                    aria-label="Continuous healthy hours"
+                    className="block w-full accent-blue-600"
+                    max={o.requiredHours}
+                    value={Math.min(o.healthyHours, o.requiredHours)}
+                />
+                <p>
+                    Harbor can stay open. A changed configuration, failed check or gap over 15 minutes resets the
+                    interval.
+                </p>
+                {o.verified ? (
+                    <Badge state="Verified" />
+                ) : o.healthyHours >= o.requiredHours ? (
+                    <label>
+                        Import reviewed seven-day evidence{' '}
+                        <input
+                            type="file"
+                            accept=".json"
+                            className="block w-full"
+                            disabled={saving}
+                            onChange={(event) => {
+                                const file = event.target.files?.[0];
+                                if (file) void save('observation', file);
+                                event.target.value = '';
+                            }}
+                        />
+                    </label>
+                ) : (
+                    <Badge state={o.active ? 'Collecting evidence' : 'Unknown'} />
+                )}
+                <hr className="border-slate-200" />
+                {o.since && <p>Current interval started {when(o.since)}.</p>}
+                <strong>One hour with Harbor closed</strong>
+                {o.offlineVerified ? (
+                    <p>{report.groups[0].checks.find((c) => c.key === 'offline_hour')?.detail}</p>
+                ) : (
+                    <>
+                        <p>
+                            Quit Harbor for at least 65 minutes. Reopen it and refresh inventory. Review the sample
+                            times, workers and scheduled jobs before confirming.
+                        </p>
+                        {o.offlineStart && o.offlineEnd && (
+                            <>
+                                <label className="block">
+                                    <input
+                                        type="checkbox"
+                                        checked={confirm}
+                                        onChange={(e) => setConfirm(e.target.checked)}
+                                    />{' '}
+                                    I verified worker and scheduler activity and Harbor stayed closed from{' '}
+                                    {when(o.offlineStart)} to {when(o.offlineEnd)}.
+                                </label>
+                                <button disabled={!confirm || saving} onClick={() => void save('offline_hour')}>
+                                    Record offline test
+                                </button>
+                            </>
+                        )}
+                    </>
+                )}
+                <p role="status">{message}</p>
+            </div>
+        </Panel>
+    );
+}
+
 export default function Handover({ server }: { server: number }) {
     const [report, set] = useState<Report>();
     const [failed, fail] = useState(false);
     const [revision, reload] = useState(0);
+    const base = '/servers/' + server;
+    const path = base + '/readiness';
+    function refresh() {
+        fail(false);
+        set(undefined);
+        reload((n) => n + 1);
+    }
     useEffect(() => {
         const controller = new AbortController();
-        fetch('/servers/' + server + '/readiness', { signal: controller.signal, cache: 'no-store' })
+        fetch(path, { signal: controller.signal, cache: 'no-store' })
             .then((r) => {
                 if (!r.ok) throw Error();
                 return r.json();
@@ -26,53 +203,158 @@ export default function Handover({ server }: { server: number }) {
                 if (!controller.signal.aborted) fail(true);
             });
         return () => controller.abort();
-    }, [server, revision]);
-    return (
-        <>
-            <Panel
-                title="Forge handover"
-                action={
-                    <button
-                        onClick={() => {
-                            fail(false);
-                            set(undefined);
-                            reload(revision + 1);
-                        }}
-                    >
-                        Refresh report
-                    </button>
-                }
-            >
-                <div className="space-y-2 p-5">
-                    <p>
-                        {failed
-                            ? 'Report unavailable. Refresh to try again.'
-                            : report
-                              ? report.decision + ' · ' + report.blockers + ' outstanding checks'
-                              : 'Checking saved evidence…'}
-                    </p>
-                    <p className="text-sm text-slate-500">
-                        The final configuration needs 168 continuous hours of offline observation. Opening Harbor
-                        interrupts that interval. Retirement requires separate approval.
-                    </p>
-                    <a className="quick" href={'/servers/' + server + '/handover'} download>
-                        Download inventory and recovery guide
-                    </a>
+    }, [path, revision]);
+    if (!report)
+        return (
+            <Panel title="Operational health">
+                <div role="status" className="p-5">
+                    {failed ? (
+                        <>
+                            <p>Report unavailable.</p>
+                            <button onClick={refresh}>Try again</button>
+                        </>
+                    ) : (
+                        'Checking saved evidence…'
+                    )}
                 </div>
             </Panel>
-            {report?.groups.map((group, i) => (
-                <Panel key={i} title={group.name}>
-                    {group.checks.map((check) => (
-                        <div key={check.key} className="border-t border-slate-100 p-4">
-                            <Badge
-                                state={check.passed ? 'Healthy' : check.manual ? 'Waiting for evidence' : 'Review'}
-                            />{' '}
-                            <strong>{check.label}</strong>
-                            <p className="mt-1 text-sm text-slate-500">{check.detail}</p>
-                        </div>
+        );
+    const o = report.observation;
+    const sites = report.groups.slice(1);
+    const gaps = sites.filter((g) => g.checks.some((c) => c.key === 'monitor' && c.status === 'review'));
+    return (
+        <>
+            <Panel title="Operational health" action={<button onClick={refresh}>Refresh report</button>}>
+                <div className="space-y-3 p-5">
+                    <p role="status">
+                        <Badge state={label(report.status)} /> {report.nextAction}
+                    </p>
+                    <p>
+                        {sites.length} websites ·{' '}
+                        {o.checked
+                            ? o.routes + ' monitored routes · ' + o.alerts + ' alerts · ' + when(o.checked)
+                            : 'Refresh inventory for current monitoring data'}
+                    </p>
+                    <div className="flex flex-wrap gap-3 text-sm">
+                        <a className="quick" href={base + '?tab=monitoring'}>
+                            Monitoring
+                        </a>
+                        <a className="quick" href={base + '?tab=certificates'}>
+                            Certificates
+                        </a>
+                        <a className="quick" href={base + '/backups'}>
+                            Backups
+                        </a>
+                        <a className="quick" href={base + '/handover'} download>
+                            Download recovery guide
+                        </a>
+                    </div>
+                </div>
+            </Panel>
+            <Panel title="Infrastructure">
+                <div className="px-5">
+                    <Checks
+                        review={{ path, group: report.groups[0], reload: refresh }}
+                        checks={report.groups[0].checks.filter((c) => !['observation', 'offline_hour'].includes(c.key))}
+                    />
+                </div>
+            </Panel>
+            <Panel title="Automatic certificate renewal">
+                <div className="space-y-2 p-5">
+                    {gaps.map((g) => (
+                        <p key={g.id}>
+                            <Badge state="Review" /> {g.name} · {g.checks.find((c) => c.key === 'monitor')?.detail}
+                        </p>
                     ))}
+                    {report.renewals?.length ? (
+                        <details>
+                            <summary className="cursor-pointer">
+                                {report.renewals.filter((c) => c.passed).length} of {report.renewals.length} scheduled
+                                renewals verified
+                            </summary>
+                            <Checks checks={report.renewals} />
+                        </details>
+                    ) : (
+                        <p>Refresh certificate inventory to check automatic renewals.</p>
+                    )}
+                </div>
+            </Panel>
+            <Panel title="Website recovery">
+                <div className="p-5">
+                    <p className="mb-3 text-sm">
+                        Verify the matching revision, environment and shared uploads separately before rebuilding a
+                        website.
+                    </p>
+                    {report.recovery?.map((b) => (
+                        <details key={b.projectId} className="border-t border-slate-100 py-2 wrap-anywhere">
+                            <summary className="cursor-pointer">
+                                <Badge
+                                    state={
+                                        !b.readable ? 'Unknown' : b.verified && b.keyAvailable ? 'Verified' : 'Review'
+                                    }
+                                />{' '}
+                                {b.domain} · {b.scope}
+                            </summary>
+                            <p className="text-sm">
+                                {!b.readable
+                                    ? 'Backup folder unavailable.'
+                                    : !b.latest
+                                      ? 'No local backup found.'
+                                      : 'Latest backup ' +
+                                        new Date(b.latest).toLocaleString() +
+                                        (b.keyAvailable ? ' · Key available' : ' · Key missing') +
+                                        (b.verified
+                                            ? ' · Restore tested ' + new Date(b.verified).toLocaleString()
+                                            : ' · Restore test pending')}
+                            </p>
+                            <p className="text-sm">
+                                {b.restoreMs ? 'Restore duration ' + (b.restoreMs / 1000).toFixed(1) + ' s · ' : ''}
+                                {b.previousRecorded
+                                    ? 'Previous release recorded. Check database compatibility before rollback.'
+                                    : 'No previous release recorded for rollback.'}
+                            </p>
+                        </details>
+                    ))}
+                </div>
+            </Panel>
+            <ObservationReview report={report} path={path} reload={refresh} />
+            <Panel title="Website checks">
+                <div className="px-5">
+                    {sites.map((g) => {
+                        const count = g.checks.filter((c) => !c.passed).length;
+                        return (
+                            <details key={g.id} className="border-t border-slate-100 py-3 wrap-anywhere">
+                                <summary className="cursor-pointer">
+                                    <Badge
+                                        state={
+                                            count
+                                                ? g.checks.some((c) => c.status === 'unknown')
+                                                    ? 'Unknown'
+                                                    : 'Review'
+                                                : 'Healthy'
+                                        }
+                                    />{' '}
+                                    {g.name} {count > 0 && '· ' + count + ' to check'}
+                                </summary>
+                                <a className="quick" href={'/projects/' + g.id}>
+                                    Open website
+                                </a>
+                                <Checks checks={g.checks} review={{ path, group: g, reload: refresh }} />
+                            </details>
+                        );
+                    })}
+                </div>
+            </Panel>
+            {report.history && (
+                <Panel title="Server history">
+                    <div className="p-5">
+                        <p>Forge retired and subscription cancelled</p>
+                        <p className="text-sm">
+                            Owner confirmation recorded {new Date(report.history.recordedAt).toLocaleString()}
+                        </p>
+                    </div>
                 </Panel>
-            ))}
+            )}
         </>
     );
 }

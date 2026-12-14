@@ -76,7 +76,7 @@ export default function Shell({
               ['Domains', Network, 'websites'],
               ['Certificates', ShieldCheck, 'certificates'],
               ['Monitoring', Activity, 'monitoring'],
-              ['Forge handover', ListChecks, 'handover'],
+              ['Operational health', ListChecks, 'handover'],
               ['Backups', HardDrive, 'backups'],
 
               ['Security', KeyRound, 'security'],

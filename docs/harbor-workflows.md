@@ -155,3 +155,15 @@ scheduler: true
 Development and staging default to captured email and require a dedicated database. Production excludes both development services. Debug mode stays off. Harbor previews empty setting names from the corresponding example template and falls back to .env.example. It never evaluates the template or imports its secrets. Provisioning generates the managed values once. Routine releases preserve shared configuration. Review application-specific settings before relying on the first release.
 
 Use **Workers & services** on a managed site to refresh authenticated status. Mailpit retains 500 messages. **Open inbox** opens a read-only local browser session over SSH for up to ten minutes, ending when administrator access is locked. Clearing all messages needs separate approval. Reindexing requires an installed Laravel Scout package and a model such as App\Models\Product. Application rollback leaves captured mail and search data in place. Database backups exclude both. Retirement keeps private systemd state directories and shared binaries. Review certificate retirement separately for active TLS sites.
+
+## Operational health
+
+Open a server and choose **Operational health**. Refresh report reads existing observations. Scan the server to refresh stale data. Compare actual routes and renewal names before replacing a monitor. A saved draft can predate today's websites. A Linux account or path named forge provides no evidence of an active external dependency.
+
+Owner-confirmed provider history uses a durable local record scoped to the saved server. The local service command `server:record-forge-retirement --server=ID --confirm="Exact server name"` records the owner statement once. It records when confirmation was entered, never contacts a provider and never certifies any operational checks. The MCP bridge cannot create owner attestations.
+
+Check **Website recovery** against each website. The latest snapshot, matching verification receipt, restore duration when available, readable key and previous release are distinct facts. Reverify a snapshot in Backups. A successful database test still requires an independent copy of the application revision, configuration and uploads for complete recovery. A code rollback preserves database changes.
+
+Server monitoring continues with the desktop open. After seven days, use the [read-only evidence collector](laboratory.md) to review samples with the approved scope. Gaps over 15 minutes, failed samples and scope changes interrupt continuity. Track automatic rotation independently for every certificate alias. Allow the real timer to run.
+
+For a separate offline test, finish active tasks, record the time and quit Harbor for at least 65 minutes. Reopen, refresh inventory and compare the exact displayed hour with the period when Harbor was closed. Verify worker processing, scheduled executions and route results before confirming. If the interval overlaps an open session, leave it unconfirmed and repeat the test. A server sample cannot prove the desktop was closed.

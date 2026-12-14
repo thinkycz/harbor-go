@@ -14,7 +14,7 @@ The fixed helper accepts nginx-test, nginx-reload, monitor and renewal-check. Th
 
 Local mode neither calls an external alert service nor checks backup age. The timer checks every five minutes. Its private SQLite database stores samples for 30 days and incident changes for 90 days. The dashboard reads a bounded summary on scan, including the last 288 samples and per-route availability across retained samples. Gaps are not successful uptime measurements. The monitor cannot report an entire server outage until the next successful connection. Marker modification times indicate scheduler activity only. Verify real job completion separately. The unit exposes home directories read-only for legacy markers.
 
-Keep observationEnabled false until every handover is complete. Add the independently enrolled domain names to renewals and the Certbot timer to services. Verify all worker and route coverage before starting the seven-day observation. A failure, configuration change or gap over 15 minutes resets progress. File recovery and notification delivery are outside this phase.
+Keep the existing observation interval running while reviewing operational evidence. Add the independently enrolled domain names to renewals and the Certbot timer to services. Verify all worker and route coverage before starting the seven-day observation. A failure, configuration change or gap over 15 minutes resets progress. File recovery and notification delivery are outside this phase.
 
 ## Existing TLS takeover
 
@@ -108,11 +108,11 @@ For a single apex server block with a separate www redirect, use the reviewed ve
 
 The helper preserves a second receipt named `SITE-www-REDIRECT_DIGEST` in the same root-only directory. A failed hook restores both bindings before reloading. For a manual rollback restore both files together. If the redirect file also serves HTTP validation, distinguish the original pre-enrollment file from the later version containing the challenge location. Leave the validation location available for any active lineage. Check exact file hashes before restoring. Never apply the helper to a shared provider wildcard.
 
-## Migration readiness
+## Operational health
 
-Choose a server and open **Migration readiness**. The report combines the latest local observations, actual release paths, deployment records, timer evidence and scoped operator attestations. A full scan is needed within 15 minutes. Record only a private verification reference. Project evidence is tied to the project mapping and observed revision. Reopen an entry to append a revocation. Manual evidence expires after 90 days. The report is advisory and never disconnects the provider.
+Choose a server and open **Operational health**. The report combines the latest local observations, actual release paths, deployment records, timer evidence and scoped operator attestations. A full scan is needed within 15 minutes. Record only a private verification reference. Project evidence is tied to the project mapping and observed revision. Reopen an entry to append a revocation. Manual operational evidence expires after 90 days. Owner-confirmed provider history is permanent. The report is advisory and never disconnects the provider.
 
-Use GET and POST on `/servers/{server}/readiness` for the report and append-only manual checks. POST accepts the displayed group scope, projectId (zero for server), key and reference or revoke. Calculated checks cannot be overridden. Download the same decision and supporting inventory through `/servers/{server}/handover`. Keep the export private.
+Use GET and POST on `/servers/{server}/readiness` for the report and append-only manual checks. POST accepts the displayed group scope, projectId (zero for server), key and reference or revoke. Calculated checks cannot be overridden. Download the operational summary and supporting inventory through `/servers/{server}/handover`. Keep the export private.
 
 Stage monitoring with observation disabled first. Include every application and alias with its actual expected first response, every enrolled hostname, supervised process, scheduler marker and critical unit including certbot.timer. Scan after installation. After release, inventory and operator checks pass, install a fresh version with observation enabled. The CLI allows scheduled renewal, offline testing and billing review to finish during or after observation. Real rotation remains required for sign-off.
 

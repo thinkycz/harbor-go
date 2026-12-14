@@ -140,7 +140,20 @@ try {
     assert.equal(mcp('list_operations').operations[0].status, 'failed');
     assert.equal(mcp('get_logs', { operationId: 1 }).steps[0].name, 'Build');
     assert.deepEqual(mcp('list_active_operations').tasks, []);
+    assert.equal(mcp('get_operational_health').report.forgeRetired, false);
+    execFileSync(binary, ['server:record-forge-retirement', '--server=1', '--confirm=Test lab'], {
+        env: { ...process.env, HOME: profile, HARBOR_DATA_DIR: profile, HARBOR_MODE: 'lab' },
+    });
     const report = mcp('get_handover_report').report;
+    assert.equal(report.history.ownerConfirmed, true);
+    assert.deepEqual(mcp('get_operational_health').report, report);
+    assert.deepEqual(mcp('get_independence_report').report.groups, report.groups);
+    assert.deepEqual(mcp('get_observation_status').observation, report.observation);
+    assert.deepEqual(mcp('get_certificate_renewal_report').renewals, report.renewals);
+    assert.deepEqual(mcp('get_recovery_report').recovery, report.recovery);
+    assert.equal(report.recovery[0].domain, 'app.test');
+    assert.equal(report.observation.requiredHours, 168);
+    assert.equal(report.observation.offlineVerified, false);
     const blockers = mcp('get_handover_blockers').report;
     assert.ok(report.blockers > 0);
     assert.deepEqual(
@@ -175,6 +188,16 @@ try {
                 if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
                     errors.push('Overflow ' + mode + ' ' + path);
                 assert.equal(await page.locator('[aria-label="Live activity"]').count(), 0);
+                if (path.endsWith('tab=handover')) {
+                    await page.getByText('Forge retired and subscription cancelled').waitFor();
+                    assert.equal(await page.getByText(/NO-GO|Retirement requires separate approval/).count(), 0);
+                    await page.getByRole('button', { name: 'Refresh report' }).click();
+                    await page.getByText('One hour with Harbor closed').waitFor();
+                    const summary = page.locator('summary').filter({ hasText: 'app.test' }).first();
+                    await summary.focus();
+                    await page.keyboard.press('Enter');
+                    await page.getByText('No local backup found.').waitFor();
+                }
                 if (path.endsWith('tab=monitoring'))
                     await page.getByText('Confirm redirect', { exact: true }).first().waitFor();
                 if (path === '/servers/1/backups') {
@@ -186,6 +209,16 @@ try {
             }
         }
     }
+    await page.goto(origin + '/servers/1?tab=handover');
+    await page.getByText('Record a review', { exact: true }).first().click();
+    await page.getByPlaceholder('Review record or operation number').first().fill('Lab console verification');
+    await page.getByRole('button', { name: 'Confirm verified evidence' }).click();
+    await page.getByText('Withdraw confirmation', { exact: true }).first().click();
+    assert.equal(mcp('get_operational_health').report.groups[0].checks.find((c) => c.key === 'console').passed, true);
+    await page.getByRole('button', { name: 'Withdraw review' }).click();
+    await page.getByText('Record a review', { exact: true }).first().waitFor();
+    await page.waitForFunction(() => !document.body.innerText.includes('Withdraw confirmation'));
+    assert.equal(mcp('get_operational_health').report.groups[0].checks.find((c) => c.key === 'console').passed, false);
     const started = new Date().toISOString();
     const activity = (id, title) => ({
         id,

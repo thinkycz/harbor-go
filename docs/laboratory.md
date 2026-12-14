@@ -1,6 +1,6 @@
 # Harbor Dev and live testing
 
-Use the development build for isolated work. Never point automated tests at the live profile. The live app can stay open. See [current workflows](harbor-workflows.md) for retirement criteria. Backups remain deferred.
+Use the development build for isolated work. Never point automated tests at the live profile. The live app can stay open. See [current workflows](harbor-workflows.md) for operational health. Backups remain deferred.
 
 ## Local build
 
@@ -56,9 +56,9 @@ Build the standalone collector with `python3 scripts/evidence.py`. The resulting
 
 Run `python3 -IB harbor-evidence.pyz REVIEWED_SCOPE_SHA256` under authorized read access on the monitored host. Capture stdout privately with mode 0600 outside this repository. A failed command or an incomplete capture cannot establish readiness. Retry if the monitor advanced during the read. Collect after at least 168 healthy hours and while samples remain available. Samples expire after 30 days. Preserve the first qualifying report while waiting for automatic renewals.
 
-The collector checks retained sample timestamps and route outcomes, incidents, monitored scope and evidence for ten certificate lineages covering twelve hostnames. A pending rotation leaves the decision at NO-GO. A complete collector result still requires operator review. Only genuine timer events with matching previous and replacement fingerprints across aliases, valid dates, reload and serving evidence qualify. Never use forced renewals to shorten the wait.
+The collector checks retained sample timestamps and route outcomes, incidents, monitored scope and evidence for each configured certificate lineage and all its hostnames. A pending rotation leaves the decision at NO-GO. A complete collector result still requires operator review. Only genuine timer events with matching previous and replacement fingerprints across aliases, valid dates, reload and serving evidence qualify. Never use forced renewals to shorten the wait.
 
-After the freeze, compare fresh inventory with the saved observation interval. Import the private JSON in Migration readiness and attest that Harbor was closed throughout the reviewed interval. The local record stores the scoped sample digest. An operator-provided report is not a cryptographically signed attestation. Preserve original evidence independently. A changed interval or monitored resource set needs new evidence. Refresh stale checks and review current Forge terms, billing, provider recovery and credential ownership. Download the private handover report. Its checksum covers all bytes before the final checksum line.
+Compare fresh inventory with the saved observation interval. Import the private JSON in Operational health. Review an independent one-hour offline interval separately. The local record stores the scoped sample digest. An operator-provided report is not a cryptographically signed attestation. Preserve original evidence independently. A changed interval or monitored resource set needs new evidence. Refresh stale checks and review provider recovery and credential ownership. Download the private handover report. Its checksum covers all bytes before the final checksum line.
 
 A GO decision authorizes no action. Approve cleanup, disconnection, credential revocation and subscription cancellation independently. No automated retirement is included.
 
