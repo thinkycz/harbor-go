@@ -5,6 +5,8 @@ import type { Machine, Project } from './Resources';
 const serverActions: Record<string, string[][]> = {
     services: [['restart', 'Restart a system service']],
     maintenance: [
+        ['ubuntu-security', 'Verify Ubuntu security source and refresh package lists'],
+        ['ubuntu-patches', 'Review security upgrades without service restarts'],
         ['disk', 'Analyze disk usage'],
         ['clean-cache', 'Review package cache cleanup'],
         ['audit', 'Run read-only administrator audit'],

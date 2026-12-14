@@ -1,4 +1,5 @@
 # Executed over SSH with isolated Python. Return metadata only.
+import re
 import configparser
 import datetime
 from pathlib import Path
@@ -36,6 +37,21 @@ def health():
         load=" ".join(Path("/proc/loadavg").read_text().split()[:3]),
         uptime=str(int(float(Path("/proc/uptime").read_text().split()[0]))),
     )
+
+
+def managed_go(root=Path("/opt/go1.27.5")):
+    binary = root / "bin/go"
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return None
+    version = ""
+    try:
+        with (root / "VERSION").open() as f:
+            line = f.readline(64).strip()
+        if re.fullmatch(r"go[0-9]+\.[0-9]+(?:\.[0-9]+)?", line):
+            version = line[2:]
+    except (OSError, UnicodeError):
+        pass
+    return dict(name="go", state="Installed", path=str(binary), version=version)
 
 
 def package_candidates():
@@ -124,6 +140,9 @@ def runtime_tools():
         "crontab",
     ]:
         if tool in ("yarn","pnpm") and (Path("/opt/harbor")/tool/"bin"/tool).is_file():
+            continue
+        if tool == "go" and (managed := managed_go()):
+            yield managed
             continue
         binary = shutil.which(tool)
         version = ""
@@ -380,7 +399,7 @@ def supervisor():
         if re.fullmatch(r"[\w.-]+", program):
             cfg.read("/etc/supervisor/conf.d/" + program + ".conf")
         info = cfg["program:" + program] if cfg.has_section("program:" + program) else {}
-        yield dict(name=name, state=state, directory=info.get("directory", ""), owner=info.get("user", ""))
+        yield dict(name=name, state=state, autostart=info.get("autostart", "true").lower(), directory=info.get("directory", ""), owner=info.get("user", ""))
 
 
 def other_crons():
@@ -488,10 +507,90 @@ def maintenance():
     if shutil.which("apt"):
         lines = run("apt", "list", "--upgradable").splitlines()
         yield dict(name="Package upgrades", state=str(sum(" [upgradable from:" in l for l in lines))+" in local apt index",
-                   review="Package lists are not refreshed during a scan.")
+                   review="Ordinary account view only. Check Security with administrator access for Ubuntu patch coverage.")
+
+
+def apt_security():
+    result = security_check("Security versions", cached_security_versions)["state"]
+    if result != "Unknown":
+        return result
+    try:
+        check = subprocess.run(["/usr/lib/update-notifier/apt-check"], capture_output=True,
+                               timeout=15, check=True, text=True)
+        counts = re.fullmatch(r"(\d+);(\d+)", check.stderr.strip())
+        if counts:
+            return f"{counts[2]} security upgrades among {counts[1]} upgrades reported by apt-check"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    policy = run("apt-cache", "policy")
+    if not re.search(r"\ba=[\w.-]+-security(?:,|$)", policy, re.M):
+        return "No security suite identified in APT policy"
+    upgrades = run("apt", "list", "--upgradable").splitlines()
+    candidates = [line.split(" ", 1)[0].split("/", 1)[1] for line in upgrades
+                  if " [upgradable from:" in line and "/" in line]
+    matches = sum(any(s.endswith("-security") for s in suites.split(",")) for suites in candidates)
+    if not matches:
+        return "Unknown · no explicit security candidates in apt list"
+    return f"{matches} direct security candidates in apt list · superseded fixes uncounted"
+
+
+def allowed_origins():
+    import apt_pkg
+    apt_pkg.init()
+    rules = apt_pkg.config.value_list("Unattended-Upgrade::Allowed-Origins")
+    patterns = apt_pkg.config.value_list("Unattended-Upgrade::Origins-Pattern")
+    if not rules and not patterns:
+        return "Unknown"
+    explicit = sum("-security" in rule for rule in rules + patterns)
+    return f"{len(rules) + len(patterns)} origin rules, {explicit} explicitly reference -security"
+
+
+def update_policy():
+    import apt_pkg
+    apt_pkg.init()
+    config = apt_pkg.config
+    if config.find("APT::Periodic::Enable", "1") == "0":
+        return "Periodic updates disabled"
+    interval = config.find("APT::Periodic::Unattended-Upgrade")
+    if interval == "0":
+        return "Disabled"
+    if interval == "always":
+        return "Every timer run"
+    if re.fullmatch(r"[1-9][0-9]{0,4}", interval):
+        return f"Every {interval} day(s)"
+    return "Unknown"
+
+
+def last_apt_run(unit):
+    fields = dict(s.split("=", 1) for s in run("systemctl", "show", unit,
+                  "-p", "Result,ExecMainExitTimestamp").splitlines() if "=" in s)
+    stamp = fields.get("ExecMainExitTimestamp", "")
+    if not stamp or stamp == "n/a":
+        return "Unknown"
+    return ("Success" if fields["Result"] == "success" else "Unsuccessful") + " · " + stamp
+
+
+def ubuntu_security():
+    locked = not args.get("unlocked")
+    if locked:
+        source = security_check("Release security source", security_source_status)
+        source["review"] = "Limited account view. Unlock and scan before drawing conclusions about missing repositories."
+        yield source
+    else:
+        yield dict(name="Release security source", state="Requires sudo")
+    yield security_check("Automatic installation", update_policy)
+    yield security_check("Unattended upgrade origins", allowed_origins)
+    yield security_check("Last APT list job", lambda: last_apt_run("apt-daily.service"))
+    yield security_check("Last APT upgrade job", lambda: last_apt_run("apt-daily-upgrade.service"))
+    updates = security_check("Ubuntu security upgrades", apt_security) if locked else dict(name="Ubuntu security upgrades", state="Requires sudo")
+    updates["review"] = "Uses cached Ubuntu lists. Excludes third-party fixes. A successful timer job can skip updates."
+    yield updates
+    for name in ("Security upgrade simulation", "nftables input policy", "AppArmor profiles", "Recent unattended upgrade result"):
+        yield dict(name=name, state="Requires sudo", review="Unlock Harbor administrator access and scan again.")
 
 
 def security():
+    yield from ubuntu_security()
     keys = Path.home()/".ssh/authorized_keys"
     if keys.exists():
         if keys.is_symlink() or not keys.is_file() or keys.stat().st_size > 262144:

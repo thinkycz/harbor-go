@@ -183,7 +183,7 @@ export function InventoryTable({ obs, controls }: { obs: Observation; controls?:
     const [query, setQuery] = useState('');
     const labels: Record<string, string> = {
         nginx: 'Website domains',
-        security: 'SSH access and firewall',
+        security: 'Ubuntu security and SSH access',
         maintenance: 'System maintenance',
         runtimes: 'Installed runtimes',
         mysql: 'MySQL',

@@ -131,6 +131,10 @@ func TestScopedAdminPlan(t *testing.T) {
 	}
 	c.Get("/navigation?server=1").AssertOK().AssertSee("east app").AssertDontSee("west app")
 	url := "/servers/1/admin-plans"
+	c.PostJSON(url, map[string]any{"task": "ubuntu-security", "projectId": 1}).AssertStatus(422)
+	c.PostJSON(url, map[string]any{"task": "ubuntu-security"}).AssertOK()
+	c.PostJSON(url, map[string]any{"task": "ubuntu-patches", "projectId": 1}).AssertStatus(422)
+	c.PostJSON(url, map[string]any{"task": "ubuntu-patches"}).AssertOK()
 	c.PostJSON(url, map[string]any{"task": "shell"}).AssertStatus(422)
 	for _, action := range []string{"forge-review", "forge-retire"} {
 		c.PostJSON(url, map[string]any{"task": action, "projectId": 1}).AssertStatus(422)

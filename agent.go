@@ -461,6 +461,17 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 		}
 		for _, v := range o.Items.V {
 			switch o.Kind {
+			case "security", "maintenance":
+				if p.ID != 0 {
+					continue
+				}
+				switch v["name"] {
+				case "Security upgrade simulation", "Automatic installation", "Last APT list job", "Last APT upgrade job", "Recent unattended upgrade result",
+					"Ubuntu security upgrades", "Release security source", "Unattended upgrade origins", "nftables input policy", "AppArmor profiles",
+					"UFW", "System restart", "Package upgrades", "apt-daily.timer", "apt-daily-upgrade.timer":
+					checks, _ := out["ubuntuChecks"].([]object)
+					out["ubuntuChecks"] = append(checks, object{"name": v["name"], "state": v["state"], "checked": o.CheckedAt})
+				}
 			case "health":
 				out["usage"] = object{"cpu": v["cpu"], "disk": v["disk"], "memory": v["ram"], "load": v["load"], "checked": o.CheckedAt}
 			case "monitoring":

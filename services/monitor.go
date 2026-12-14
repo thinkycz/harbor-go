@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"time"
 
@@ -149,6 +150,14 @@ func adminProgram(kind string, p models.Project) ([]byte, error) {
 	data, err := ops.Assets.ReadFile("admin.py")
 	if err != nil {
 		return nil, err
+	}
+	if kind == "ubuntu-security" || kind == "ubuntu-patches" {
+		archive, err := ops.Assets.ReadFile(strings.ReplaceAll(kind, "-", "_") + ".py")
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, '\n')
+		data = append(data, archive...)
 	}
 	if kind == "forge-review" || kind == "forge-retire" {
 		retirement, err := ops.Assets.ReadFile("forge_retirement.py")

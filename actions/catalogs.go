@@ -23,6 +23,9 @@ const requiresSudo = "Requires sudo"
 func readCatalogs(ctx context.Context, s models.Server, data map[string]report) {
 	const setup = "\nos.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C')\n"
 	program := ""
+	if security, ok := data["security"]; ok && security.Issue == "" {
+		program += "collect('security', protected_security)\n"
+	}
 	for _, read := range []struct{ kind, call string }{
 		{"rootCron", "collect('rootCron', lambda: crons(root=True, elevated=True))"},
 		{"mysql", "collect('mysql', lambda: databases('mysql', elevated=True))"},
@@ -65,6 +68,18 @@ func readCatalogs(ctx context.Context, s models.Server, data map[string]report) 
 }
 
 func mergeCatalogs(data, results map[string]report) {
+	for _, row := range data["security"].Items {
+		if row["state"] != requiresSudo {
+			continue
+		}
+		row["state"], row["review"] = "Unknown", "Administrator check incomplete."
+		for _, checked := range results["security"].Items {
+			if checked["name"] == row["name"] && checked["state"] != "" {
+				row["state"], row["review"] = checked["state"], checked["review"]
+				break
+			}
+		}
+	}
 	for kind, label := range map[string]string{"projectCron": "Project schedules", "rootCron": "Root crontab", "mysql": "mysql", "postgresql": "postgresql"} {
 		if data[kind].Issue != requiresSudo {
 			continue

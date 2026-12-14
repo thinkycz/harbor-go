@@ -198,6 +198,10 @@ def admin(kind, owner, domain, root, version):
         confirm("Restart "+unit+". Check clients for interruption. Recover with systemctl start "+unit)
         execute("systemctl","restart",unit+".service",timeout=180)
         execute("systemctl","is-active",unit+".service")
+    elif kind=="ubuntu-patches":
+        patch_security()
+    elif kind=="ubuntu-security":
+        refresh_security()
     elif kind=="packages":
         pkg=input("Installed Ubuntu package · ")
         require(re.fullmatch("[a-z0-9][a-z0-9+.-]{1,95}",pkg),"Invalid package")

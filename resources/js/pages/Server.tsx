@@ -153,8 +153,9 @@ export default function Server({
                     )}
                     {section === 'security' && (
                         <p>
-                            Read-only review of the SSH account’s authorized_keys file and local UFW status. Verify
-                            console recovery and key ownership before revoking access.
+                            Server scans read local package lists without refreshing them. Unlock administrator access
+                            before scanning to include nftables and AppArmor summaries. Verify console recovery and key
+                            ownership before revoking access.
                         </p>
                     )}
                     {section === 'services' && (

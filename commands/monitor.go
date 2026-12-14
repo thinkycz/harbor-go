@@ -169,7 +169,7 @@ func (a *AdminTask) Run(ctx context.Context, c *console.Console) error {
 		if err != nil {
 			return err
 		}
-	case "forge-review", "forge-retire", "monitor", "disk", "clean-cache", "audit", "mysql-create", "packages", "firewall", "restart", "database":
+	case "forge-review", "forge-retire", "monitor", "disk", "clean-cache", "ubuntu-security", "ubuntu-patches", "audit", "mysql-create", "packages", "firewall", "restart", "database":
 	default:
 		return errors.New("unsupported task")
 	}
