@@ -60,6 +60,17 @@ func TestProjectReviewTracksDriftAndScheduleIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("database", true)
+	p.Settings.V["current"] = "/srv/sample/releases/2"
+	if err := model.Save(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	check("database", false)
+	check("schedulePolicy", true)
+	p.Settings.V["current"] = "/srv/sample/releases/1"
+	if err := model.Save(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	check("database", true)
 	cron.Items.V[0] = models.Resource{"task": "Laravel scheduler", "directory": p.Root + "/current/"}
 	if err := model.Save(ctx, &cron); err != nil {
 		t.Fatal(err)

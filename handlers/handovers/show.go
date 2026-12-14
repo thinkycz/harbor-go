@@ -41,6 +41,9 @@ func Show(r *web.Request) *web.Response {
 	fmt.Fprintf(&report, "Operational health · %s · %s\n", health.Status, health.NextAction)
 	for _, b := range health.Recovery {
 		fmt.Fprintf(&report, "%s · %s · last restore verification %s · key available %t\n", label(b.Domain), b.Scope, label(b.Verified), b.Key)
+		for _, c := range b.Components {
+			fmt.Fprintf(&report, "  %s · %s\n", label(c.Label), label(c.Status))
+		}
 	}
 	report.WriteString("Confirm environment, shared uploads and revision separately. A database export alone cannot rebuild a website.\n")
 	report.WriteString("PRIVATE WORKING COPY · Keep credentials outside this report.\n[ ] Verify SSH, console access, release rollback and local backup restoration.\n[ ] Review sites, DNS, schedules, monitoring and external triggers.\n")

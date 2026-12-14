@@ -50,16 +50,23 @@ func (g *Group) add(key, label string, ok bool, detail string) {
 	g.Checks = append(g.Checks, Check{Key: key, Label: label, Passed: ok, Detail: detail})
 }
 func (g *Group) witness(key, label string, records []models.HandoverCheck, now time.Time) {
-	c := Check{Key: key, Label: label, Manual: true, Detail: "Evidence required"}
+	g.review(key, label, g.Scope, records, now)
+}
+func (g *Group) review(key, label, expected string, records []models.HandoverCheck, now time.Time) {
+	c := Check{Key: key, Label: label, Manual: true, Detail: "Evidence required", EvidenceScope: expected}
 	for _, e := range records {
 		if e.ProjectID != g.ID || e.Criterion != key {
 			continue
 		}
 		if e.Reference != "" {
 			c.Detail = e.Reference + " · " + e.CreatedAt.Format("2006-01-02")
-			c.Passed = e.Scope == g.Scope && !e.CreatedAt.After(now) && now.Sub(e.CreatedAt) < 90*24*time.Hour
+			c.Passed = (e.Scope == expected || e.Scope == g.Scope) && !e.CreatedAt.After(now) && now.Sub(e.CreatedAt) < 90*24*time.Hour
 			if !c.Passed {
-				c.Detail = "Review again · " + c.Detail
+				if e.Scope != expected && e.Scope != g.Scope {
+					c.Detail = "Settings changed since verification · " + c.Detail
+				} else {
+					c.Detail = "Evidence expired or date unavailable · " + c.Detail
+				}
 			}
 		}
 		break
@@ -194,7 +201,7 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			d = ds[0]
 		}
 		b.PreviousRecorded = d.Status == "success" && d.Previous != ""
-		out.Recovery = append(out.Recovery, b)
+
 		g := Group{Name: p.Name, ID: p.ID, Scope: scope(server.Scope, p.ID, p.Domain, p.Repo, p.Branch, p.Root, live["revision"], live["current"], p.Settings.V["trigger"], p.Settings.V["workflow"])}
 		if key := p.Settings.V["deployKey"]; key != "" {
 			g.Scope = scope(g.Scope, key)
@@ -277,7 +284,14 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			}
 			if policy.ID != 0 {
 				label := map[string]string{"active": "Expected active", "inactive": "Intentionally inactive", "review": "Review required"}[policy.State]
-				match := policy.Scope == expected && len(inv["systemCron"]) > 0 && ((policy.State == "active" && active) || (policy.State == "inactive" && !active))
+				releases := ds
+				if !models.ScheduleMatches(s, p, policy, ds) {
+					releases, err = model.Query[models.Deployment]().WhereEq("project_id", p.ID).OrderByDesc("id").Limit(10).Get(ctx)
+					if err != nil {
+						return out, err
+					}
+				}
+				match := models.ScheduleMatches(s, p, policy, releases) && len(inv["systemCron"]) > 0 && ((policy.State == "active" && active) || (policy.State == "inactive" && !active))
 				if !match {
 					label += " · Compare the declared policy with current cron entries"
 				}
@@ -286,9 +300,22 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 				g.add("schedulePolicy", "Scheduler policy", false, "Review whether this site should run scheduled tasks.")
 			}
 		}
-		for _, pair := range [][2]string{{"git", "Independent repository access verified"}, {"recovery", "Rollback and shared files verified"}, {"resources", "Application data, workers and schedules verified"}} {
-			g.witness(pair[0], pair[1], records, now)
+		repo := models.RepositoryScope(s, p)
+		published := publishedRevision(p.ID, repo, records, now)
+		if published != "" {
+			g.add("git", "Independent repository access verified", true, p.Branch+" · "+published)
+		} else {
+			g.review("git", "Independent repository access verified", repo, records, now)
 		}
+		identity := scope(server.Scope, p.ID, p.Root, p.Domain, p.Owner)
+		if d.Status == "success" && d.Candidate == live["current"] && live["owner"] == p.Owner && strings.HasPrefix(d.Previous, p.Root+"/releases/") && slices.Contains(strings.Fields(live["sharedReleases"]), strings.TrimPrefix(d.Previous, p.Root+"/releases/")) {
+			g.add("recovery", "Previous release and shared files available", true, "The recorded rollback target shares storage and environment with the current release. Check database compatibility before rollback.")
+		} else {
+			g.review("recovery", "Rollback and shared files verified", scope(identity, live["current"], d.Previous, live["storage"], live["environment"]), records, now)
+		}
+		g.review("resources", "Application data, workers and schedules verified", scope(identity, live["databaseGeneration"], latest[p.ID]["schedule"].State, p.Settings.V["workflow"], live["revision"]), records, now)
+		b.components(p, identity, published, live, records, now)
+		out.Recovery = append(out.Recovery, b)
 		out.Groups = append(out.Groups, g)
 	}
 	for _, g := range out.Groups {
@@ -360,6 +387,9 @@ func Store(r *web.Request) *web.Response {
 	report, err := Build(r, s)
 	if err != nil {
 		return web.Fail(err)
+	}
+	for _, b := range report.Recovery {
+		report.Groups = append(report.Groups, Group{ID: b.ProjectID, Checks: b.Components})
 	}
 	for _, g := range report.Groups {
 		if g.ID != f.ProjectID {

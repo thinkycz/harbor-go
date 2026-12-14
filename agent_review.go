@@ -178,7 +178,7 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 		e = model.Create(ctx, &v)
 		done["versionId"] = v.ID
 	case "plan_schedule_update":
-		v := models.ProjectReview{ServerID: s.ID, ProjectID: p.ID, Scope: models.ReviewScope(s, p), Area: "schedule", State: a.State}
+		v := models.ProjectReview{ServerID: s.ID, ProjectID: p.ID, Scope: models.ScheduleScope(s, p), Area: "schedule", State: a.State}
 		e = model.Create(ctx, &v)
 	case "plan_resource_change":
 		var change actions.Change
@@ -228,6 +228,9 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 			ticket = plan.Ticket
 		}
 		_, e = commands.DesktopTask(ctx, s, ticket, draftID, a.MonitorRevision)
+		if e != nil && draftID != 0 {
+			return nil, errors.New("Monitoring update unconfirmed. Read get_live_monitoring_config and compare_monitoring_config before requesting a fresh review.")
+		}
 		if e == nil {
 			op, err := actions.QueueScan(ctx, s)
 			if err == nil {

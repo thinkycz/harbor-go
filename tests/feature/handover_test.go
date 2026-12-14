@@ -41,6 +41,11 @@ func TestObservationWaitsForHandoverButNotScheduledRenewal(t *testing.T) {
 	if readiness.BeforeObservation(r) == nil {
 		t.Fatal("unverified release allowed")
 	}
+	r.ForgeRetired = true
+	if err := readiness.BeforeObservation(r); err != nil {
+		t.Fatal(err)
+	}
+	r.ForgeRetired = false
 	r.Groups[1].Checks[1].Passed = true
 	if err := readiness.BeforeObservation(r); err != nil {
 		t.Fatal(err)

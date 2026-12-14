@@ -43,3 +43,31 @@ func TestOfflineWindowsRemainSelectable(t *testing.T) {
 		t.Fatal("unobserved end time")
 	}
 }
+
+func TestRecoveryCoverageSeparatesProof(t *testing.T) {
+	now := time.Now()
+	rev := strings.Repeat("a", 40)
+	p := models.Project{ID: 5}
+	records := []models.HandoverCheck{{ProjectID: p.ID, Criterion: "published", Scope: "repo", Reference: rev, CreatedAt: now}}
+	if publishedRevision(5, "repo", records, now) != rev || publishedRevision(5, "changed", records, now) != "" || publishedRevision(5, "repo", records, now.Add(91*24*time.Hour)) != "" {
+		t.Fatal("repository evidence escaped its scope")
+	}
+	b := Recovery{Scope: "Release files", Readable: true, Key: true, Verified: now.Format(time.RFC3339)}
+	live := models.Resource{"revision": rev, "current": "/site/current"}
+	b.components(p, "identity", rev, live, records, now)
+	if len(b.Components) != 8 || !b.Components[0].Passed || b.Components[1].Passed || b.Components[7].Passed {
+		t.Fatal(b)
+	}
+	records = append(records, models.HandoverCheck{ProjectID: 5, Criterion: "uploadsRestore", Scope: b.Components[3].EvidenceScope, Reference: "verified", CreatedAt: now})
+	live["revision"] = "changed"
+	b.Scope = "Database"
+	b.components(p, "identity", rev, live, records, now)
+	if b.Components[0].Passed || !b.Components[1].Passed || !b.Components[3].Passed || b.Components[7].Passed {
+		t.Fatal(b)
+	}
+	live["storage"] = "new"
+	b.components(p, "identity", rev, live, records, now)
+	if b.Components[3].Passed {
+		t.Fatal("uploads evidence followed a storage change")
+	}
+}

@@ -22,10 +22,10 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if p.Kind != "Laravel PHP" || f.Scope != models.ReviewScope(s, p) || (f.State != "inactive" && f.State != "active" && f.State != "review") {
+	if p.Kind != "Laravel PHP" || (f.Scope != models.ScheduleScope(s, p) && f.Scope != models.ReviewScope(s, p)) || (f.State != "inactive" && f.State != "active" && f.State != "review") {
 		return web.Invalid("state", "Refresh the project and select a scheduler policy.")
 	}
-	v := models.ProjectReview{ServerID: s.ID, ProjectID: p.ID, Scope: f.Scope, Area: "schedule", State: f.State}
+	v := models.ProjectReview{ServerID: s.ID, ProjectID: p.ID, Scope: models.ScheduleScope(s, p), Area: "schedule", State: f.State}
 	if err = model.Create(r, &v); err != nil {
 		return web.Fail(err)
 	}

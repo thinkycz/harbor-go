@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go.laravel.com/model"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,6 +56,15 @@ func CheckoutRevision(ctx context.Context, p models.Project) (string, error) {
 	rev := git("rev-parse", "HEAD")
 	if !regexp.MustCompile("^[a-f0-9]{40}$").MatchString(rev) || git("remote", "get-url", "origin") != p.Repo || git("ls-remote", "origin", ref) != rev+"\t"+ref {
 		return "", errors.New("Verify the local checkout and push the configured branch before deploying.")
+	}
+	if p.ID > 0 {
+		s, err := model.Find[models.Server](ctx, p.ServerID)
+		if err != nil {
+			return "", err
+		}
+		if err = models.RecordPublished(ctx, s, p, rev); err != nil {
+			return "", err
+		}
 	}
 	return rev, nil
 }

@@ -248,6 +248,32 @@ def shared_path(live, name):
     return "Release-local" if path.exists() else "Missing"
 
 
+def shared_releases(root, live):
+    # Match the actual shared objects. Never read credentials or application data.
+    try:
+        directory = root / "releases"
+        current = live.resolve(strict=True)
+        if current.parent != directory or directory.is_symlink():
+            return ""
+        storage = (current / "storage").resolve(strict=True)
+        env = (current / ".env").resolve(strict=True)
+        if (not storage.is_dir() or not env.is_file() or directory in storage.parents
+                or directory in env.parents or root not in storage.parents or root not in env.parents):
+            return ""
+        targets = []
+        for i, old in enumerate(directory.iterdir()):
+            if i >= 500:
+                return ""
+            if (old != current and not old.is_symlink() and old.is_dir()
+                    and old.owner() == current.owner()
+                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}", old.name)
+                    and (old / "storage").resolve() == storage and (old / ".env").resolve() == env):
+                targets.append(old.name)
+        return " ".join(sorted(targets))
+    except (OSError, RuntimeError, KeyError):
+        return ""
+
+
 def projects(bases=None):
     if results.get("nginx", {}).get("issue"):
         raise ValueError()
@@ -334,6 +360,7 @@ def projects(bases=None):
             branch=branch[16:] if branch.startswith("ref: refs/heads/") else "",
             runtime=runtime_requirement(kind,read),
             storage=shared_path(live,"storage"),
+            sharedReleases=shared_releases(root,live),
             databaseGeneration=database_generation(live) if kind=="Laravel PHP" else "",
             environment=shared_path(live,".env"),
             releases="Yes" if current.is_symlink() else "No",

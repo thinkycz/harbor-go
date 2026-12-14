@@ -15,6 +15,7 @@ import { Badge, time, Panel, type Machine, type Observation, type Project } from
 export default function Detail({
     databaseReview,
     schedulePolicy,
+    scheduleScope,
     reviewScope,
     project: p,
     deployments,
@@ -23,6 +24,7 @@ export default function Detail({
 }: {
     databaseReview: ReviewRecord;
     schedulePolicy: ReviewRecord;
+    scheduleScope: string;
     reviewScope: string;
     project: Project;
     deployments: Deployment[];
@@ -324,7 +326,7 @@ export default function Detail({
                 </details>
             )}
             {p.kind === 'Laravel PHP' && tab === 'scheduler' && (
-                <SchedulerPolicy key={reviewScope} project={p} scope={reviewScope} policy={schedulePolicy} />
+                <SchedulerPolicy key={scheduleScope} project={p} scope={scheduleScope} policy={schedulePolicy} />
             )}
             {p.kind === 'Laravel PHP' && tab === 'databases' && (
                 <DatabaseAccess

@@ -30,6 +30,7 @@ type Report = {
               readable: boolean;
               previousRecorded: boolean;
               restoreMs?: number;
+              components: Check[];
           }[]
         | null;
     observation: {
@@ -66,7 +67,7 @@ function Checks({ checks, review }: { checks: Check[]; review?: { path: string; 
             {review && c.manual && (
                 <EvidenceReview
                     path={review.path}
-                    scope={review.group.scope}
+                    scope={c.evidenceScope ?? review.group.scope}
                     projectId={review.group.id}
                     criterion={c.key}
                     passed={c.passed}
@@ -331,6 +332,53 @@ export default function Handover({ server }: { server: number }) {
                                     ? 'Previous release recorded. Check database compatibility before rollback.'
                                     : 'No previous release recorded for rollback.'}
                             </p>
+                            <Checks
+                                checks={b.components}
+                                review={{
+                                    path,
+                                    group: { id: b.projectId, name: b.domain, scope: '', checks: b.components },
+                                    reload: refresh,
+                                }}
+                            />
+                            <details className="my-4 space-y-3">
+                                <summary>Rebuild {b.domain} on a fresh server</summary>
+                                <ol className="list-decimal space-y-3 pl-5 text-sm">
+                                    <li>
+                                        Open{' '}
+                                        <a className="underline" href={'/projects/' + b.projectId}>
+                                            website settings
+                                        </a>{' '}
+                                        and record the revision, runtime versions and service definitions.
+                                    </li>
+                                    <li>
+                                        Use{' '}
+                                        <a className="underline" href="/servers">
+                                            Add server
+                                        </a>{' '}
+                                        for an isolated test host. Verify the host identity and install the matching
+                                        runtime. Keep public DNS unchanged and disable outbound messages, workers and
+                                        scheduled jobs.
+                                    </li>
+                                    <li>
+                                        Deploy the verified revision with test settings. Keep production credentials and
+                                        data on this Mac. Check the encrypted environment and secret recovery procedure
+                                        privately.
+                                    </li>
+                                    <li>
+                                        Open{' '}
+                                        <a className="underline" href={base + '/backups'}>
+                                            Backups
+                                        </a>{' '}
+                                        to test a separate local restore. Verify uploads and database integrity. Use
+                                        only synthetic fixtures on the isolated server.
+                                    </li>
+                                    <li>
+                                        Test sign-in, a file upload, queue processing, one scheduled run and rollback.
+                                        Record each result above. Record the full rebuild only after testing the
+                                        reconstructed website.
+                                    </li>
+                                </ol>
+                            </details>
                         </details>
                     ))}
                 </div>

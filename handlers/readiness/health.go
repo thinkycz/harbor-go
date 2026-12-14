@@ -49,6 +49,7 @@ type Observation struct {
 	Alerts          int        `json:"alerts"`
 }
 type Recovery struct {
+	Components       []Check    `json:"components"`
 	RestoreMS        int64      `json:"restoreMs,omitempty"`
 	PreviousRecorded bool       `json:"previousRecorded"`
 	ProjectID        int64      `json:"projectId"`
@@ -84,7 +85,7 @@ func recovery(p models.Project, files []services.LocalBackup, readable bool, now
 
 func (r *Report) evidence(s models.Server, records []models.HandoverCheck, now time.Time) {
 	for _, e := range records {
-		if e.Criterion == retired && e.ProjectID == 0 && e.ServerID == s.ID && e.Reference != "" && !e.CreatedAt.After(now) {
+		if e.Criterion == retired && e.ProjectID == 0 && e.ServerID == s.ID && e.Scope == scope(s.ID, s.Host, s.Port) && e.Reference != "" && !e.CreatedAt.After(now) {
 			r.ForgeRetired = true
 			r.History = &History{"Forge", e.CreatedAt, true}
 			return

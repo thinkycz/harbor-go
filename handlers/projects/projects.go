@@ -66,7 +66,10 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return inertia.Render("Project", inertia.Props{"databaseReview": dbReview, "schedulePolicy": schedule, "reviewScope": models.ReviewScope(s, p), "deployments": releases, "project": p, "server": s, "inventory": inventory})
+	if models.ScheduleMatches(s, p, schedule, releases) {
+		schedule.Scope = models.ScheduleScope(s, p)
+	}
+	return inertia.Render("Project", inertia.Props{"scheduleScope": models.ScheduleScope(s, p), "databaseReview": dbReview, "schedulePolicy": schedule, "reviewScope": models.ReviewScope(s, p), "deployments": releases, "project": p, "server": s, "inventory": inventory})
 }
 
 func Destroy(r *web.Request) *web.Response {

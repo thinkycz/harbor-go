@@ -20,6 +20,14 @@ func Inspect(ctx context.Context, p models.Project, source string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	result, err := inspectSource(ctx, s, p, source)
+	if err == nil && source == "revision" {
+		err = models.RecordPublished(ctx, s, p, result)
+	}
+	return result, err
+}
+func inspectSource(ctx context.Context, s models.Server, p models.Project, source string) (string, error) {
+	var err error
 	if source == "revision" && p.Owner != s.RemoteUser && p.Settings.V["provision"] != "" {
 		if services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return "", services.ErrLocked
