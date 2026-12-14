@@ -1,0 +1,281 @@
+package main
+
+import (
+	"app/actions"
+	"app/handlers/readiness"
+	"app/models"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.laravel.com/date"
+	"go.laravel.com/model"
+)
+
+var extensions = map[string]string{
+	"get_preferences": "", "plan_preferences_update": "configuration", "plan_remove_mapping": "projectId",
+	"list_capabilities": "", "describe_capability": "capability",
+	"test_connection": "configuration", "plan_add_server": "configuration", "plan_update_server": "serverId configuration", "refresh_inventory": "serverId",
+	"get_monitoring_history": "serverId", "get_monitoring_config": "serverId", "plan_monitoring_update": "serverId configuration", "run_monitoring_check": "serverId",
+	"list_operations": "serverId", "get_diagnostics": "serverId", "cancel_operation": "serverId task",
+	"get_handover_report": "serverId", "get_handover_blockers": "serverId",
+	"get_schedule_policy": "projectId", "plan_schedule_update": "projectId state",
+	"plan_backup_retention": "serverId count", "get_deployment_script": "projectId", "plan_script_update": "projectId build migrate post",
+	"preview_deployment": "projectId", "list_admin_actions": "", "plan_admin_action": "serverId task projectId?",
+	"plan_resource_change": "serverId configuration", "plan_retire_project": "projectId", "plan_update_project": "projectId configuration", "plan_batch_adoption": "serverId configuration",
+	"plan_acknowledge_command": "serverId operationId", "plan_ssh_command": "serverId command path purpose timeoutSeconds elevated", "get_command_result": "operationId",
+}
+
+func init() {
+	for name, fields := range extensions {
+		toolsList[name] = fields
+	}
+}
+
+func storeProposal(ticket string, q proposal) {
+	proposals.Store(ticket, q)
+	time.AfterFunc(time.Until(q.Expires), func() { proposals.Delete(ticket) })
+}
+
+func capabilityDescription(name string) string {
+	help := map[string]string{
+		"plan_ssh_command":        "Review one custom SSH command. Use an absolute remote directory in path and a printable single-line command. Elevated execution needs an unlocked session and separate approval. Output sharing requires review.",
+		"get_command_result":      "Read the recorded SSH outcome by operationId. Output is never stored.",
+		"list_admin_actions":      "List administrator tasks by target. Use plan_admin_action and supply projectId for project tasks.",
+		"plan_monitoring_update":  "Review a complete local monitor replacement. configuration is a JSON string containing mode local, routes (HTTPS URL to exact status), workers, services, renewals, schedulers, diskWarning, diskCritical, memoryWarning and observationEnabled.",
+		"plan_batch_adoption":     "configuration is a JSON array string of 1–100 reviewed mappings from discover_websites. Include serverId, root, current, checkedAt, name, kind, domain, repo, branch, links and workflow.",
+		"plan_update_project":     "Use the plan_batch_adoption format with one mapping, updatedAt, previousRoot and trigger.",
+		"plan_resource_change":    "configuration is a JSON string with kind, action, name and optional account, value, revision, confirm, projectId. Read list_admin_actions for supported resource types and actions. Confirm the exact target for changes.",
+		"plan_preferences_update": "configuration is a JSON string with username, port (string), folder, php and incidentNotifications. Preserve private key selection on the Mac.",
+		"plan_script_update":      "Save a version of the build, migrate and post steps. Saving does not execute them.",
+		"get_deployment_script":   "Request permission to share saved deployment script versions.",
+		"get_monitoring_config":   "Read local drafts separately from observed expectations. A saved draft is not proof of installation.",
+		"plan_restore_backup":     "Restore an isolated local copy of a snapshot from list_backups. Never overwrite the live database.",
+		"plan_backup_retention":   "Set verified deployment backup retention per website. Zero keeps all.",
+		"cancel_operation":        "Request cancellation using an active task ID. An interrupted remote command can have an unknown outcome.",
+	}
+	text := help[name]
+	switch name {
+	case "test_connection", "plan_add_server", "plan_update_server":
+		text = "configuration is a JSON string with name, host, port (integer), username and environment. Use Mac SSH configuration. Use test_connection for native host fingerprint review. Register a different host as a new server."
+	}
+	if text == "" {
+		text = "Harbor " + strings.ReplaceAll(name, "_", " ") + "."
+	}
+	if reviewedTool(name) {
+		text += " Use execute_approved_operation once with the returned ticket within ten minutes. The Mac owner approves."
+	}
+	return text
+}
+func reviewedTool(n string) bool {
+	return n != "plan_adoption" && strings.HasPrefix(n, "plan_") || slices.Contains([]string{"cancel_operation", "test_connection", "run_monitoring_check", "get_deployment_script"}, n)
+}
+
+func capabilities(name string) (object, error) {
+	tools := toolSchemas()
+	slices.SortFunc(tools, func(a, b object) int { return strings.Compare(a["name"].(string), b["name"].(string)) })
+	for _, tool := range tools {
+		n := tool["name"].(string)
+		plan := reviewedTool(n)
+		tool["context"] = strings.Fields(toolsList[n])
+		switch n {
+		case "plan_ssh_command":
+			tool["execution"] = "Registered SSH account or separately approved administrator session"
+		case "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
+			tool["execution"] = "Local state"
+		case "plan_monitoring_update", "plan_admin_action", "plan_retire_project", "plan_resource_change", "run_monitoring_check":
+			tool["execution"] = "Remote administrator access"
+		}
+		tool["availability"] = "Requires the local Harbor app and the selected resource. Inspect get_server_readiness for host prerequisites."
+		tool["outputSchema"] = object{"type": "object", "properties": object{"status": object{"type": "string"}, "operationId": object{"type": "integer"}, "nextAction": object{"type": "string"}}, "additionalProperties": true}
+		tool["effect"] = "inspect"
+		if plan {
+			tool["effect"] = "propose"
+			tool["outputSchema"] = object{"type": "object", "properties": object{"status": object{"type": "string"}, "ticket": object{"type": "string"}, "summary": object{"type": "string"}, "expires": object{"type": "string"}}}
+		}
+		if n == "refresh_inventory" {
+			tool["effect"] = "refresh local inventory over SSH"
+		}
+		if n == "execute_approved_operation" {
+			tool["effect"] = "apply reviewed local or remote operation"
+		}
+		tool["requiresMacApproval"] = plan || n == "execute_approved_operation"
+		tool["progress"] = "list_active_operations / get_operation_events"
+		tool["verification"] = "Read the returned status and refresh the affected resource. Never repeat an unknown outcome."
+		tool["cancellation"] = "Only while the active task reports cancellable"
+		if name == n {
+			return tool, nil
+		}
+	}
+	if name != "" {
+		return nil, unavailable
+	}
+	return object{"capabilities": tools, "status": "ready", "authentication": "Credentials and native approvals stay on the Mac."}, nil
+}
+
+func additionalTool(ctx context.Context, name string, a toolArgs) (object, error) {
+	switch name {
+	case "get_preferences":
+		prefs, e := models.Defaults(ctx)
+		if e != nil {
+			return nil, unavailable
+		}
+		prefs.KeyPath = ""
+		return object{"preferences": prefs, "keyPathManagedOnMac": true}, nil
+	case "list_capabilities":
+		return capabilities("")
+	case "describe_capability":
+		if a.Capability == "" {
+			return nil, unavailable
+		}
+		return capabilities(a.Capability)
+	case "list_admin_actions":
+		return object{"actions": actions.AdminTasks(), "resources": actions.ResourceActions()}, nil
+	case "get_command_result":
+		return commandResult(ctx, a.Operation)
+	}
+	var s models.Server
+	var p models.Project
+	var err error
+	if strings.HasPrefix(extensions[name], "projectId") || name == "plan_admin_action" && a.Project != 0 {
+		p, err = model.Find[models.Project](ctx, a.Project)
+		if err != nil || a.Server != 0 && a.Server != p.ServerID {
+			return nil, unavailable
+		}
+		a.Server = p.ServerID
+	} else if a.Project != 0 {
+		return nil, unavailable
+	}
+	if name != "plan_add_server" && name != "test_connection" && name != "plan_preferences_update" {
+		s, err = model.Find[models.Server](ctx, a.Server)
+		if err != nil {
+			return nil, unavailable
+		}
+	} else if a.Server != 0 {
+		return nil, unavailable
+	}
+	switch name {
+	case "refresh_inventory":
+		op, e := actions.QueueScan(ctx, s)
+		return object{"operationId": op.ID, "status": op.Status}, e
+	case "get_monitoring_history", "get_monitoring_config", "get_diagnostics":
+		query := model.Query[models.Observation]().WhereEq("server_id", s.ID)
+		if name == "get_diagnostics" {
+			query = query.WhereEq("kind", "diagnostics")
+		} else {
+			query = query.WhereEq("kind", "monitoring")
+		}
+		rows, e := query.Get(ctx)
+		if e != nil {
+			return nil, unavailable
+		}
+		result := object{"serverId": s.ID, "observations": rows, "issues": actions.Attention(rows, date.Now(ctx))}
+		checks := []object{}
+		for _, row := range rows {
+			for _, item := range row.Items.V {
+				if name == "get_monitoring_config" {
+					delete(item, "history")
+					delete(item, "incidents")
+				}
+				if item["review"] == "redirect" && row.Issue == "" {
+					observed, e1 := strconv.Atoi(item["observedStatus"])
+					expected, e2 := strconv.Atoi(item["expectedStatus"])
+					if e1 != nil || e2 != nil {
+						continue
+					}
+					checks = append(checks, object{"status": "needs_confirmation", "severity": "info", "resource": item["url"], "serverId": s.ID, "observedStatus": observed, "expectedStatus": expected, "summary": "The website returns a redirect.", "nextActions": []string{"get_monitoring_config", "plan_monitoring_update"}})
+				}
+			}
+		}
+		result["confirmations"] = checks
+		if name == "get_monitoring_config" {
+			drafts, e := model.Query[models.MonitorDraft]().WhereEq("server_id", s.ID).OrderByDesc("id").Limit(10).Get(ctx)
+			if e != nil {
+				return nil, unavailable
+			}
+			result["drafts"] = drafts
+			result["nextAction"] = "Drafts are local versions. Check observed expectations before planning a replacement."
+		}
+		return result, nil
+	case "get_handover_report", "get_handover_blockers":
+		report, e := readiness.Build(ctx, s)
+		if e != nil {
+			return nil, unavailable
+		}
+		if name == "get_handover_blockers" {
+			for i := range report.Groups {
+				g := &report.Groups[i]
+				g.Checks = slices.DeleteFunc(g.Checks, func(c readiness.Check) bool { return c.Passed })
+			}
+		}
+		return object{"report": report}, nil
+	case "list_operations":
+		rows, e := model.Query[models.Operation]().WhereEq("server_id", s.ID).OrderByDesc("id").Limit(60).Get(ctx)
+		if e != nil {
+			return nil, unavailable
+		}
+		ops := []object{}
+		for _, o := range rows {
+			ops = append(ops, object{"operationId": o.ID, "kind": o.Kind, "status": o.Status, "createdAt": o.CreatedAt, "finishedAt": o.FinishedAt})
+		}
+		return object{"operations": ops}, nil
+	case "get_schedule_policy":
+		policy, e := models.LatestReview(ctx, p, "schedule")
+		return object{"policy": policy}, e
+	case "preview_deployment":
+		rev, e := actions.Inspect(ctx, p, "revision")
+		rev = strings.TrimSpace(rev)
+		if e != nil || !revisionPattern.MatchString(rev) {
+			return nil, unavailable
+		}
+		return object{"revision": rev, "branch": p.Branch, "projectId": p.ID}, nil
+	}
+	summary, e := additionalPreview(ctx, name, s, p, &a)
+	if e != nil {
+		return nil, e
+	}
+	if summary == "" || len(summary) > 16000 {
+		return nil, errors.New("Review unavailable or too large. Split the request into smaller changes.")
+	}
+	q := proposal{Args: a, Tool: name, Scope: models.PlanDigest(s, p, []any{name, a}), Summary: fmt.Sprintf("%s · %s · %s\n%s", s.Name, s.Host, p.Domain, summary), Expires: time.Now().Add(10 * time.Minute)}
+	ticket := rand.Text()
+	storeProposal(ticket, q)
+	return object{"status": "requires_approval", "ticket": ticket, "expires": q.Expires, "summary": q.Summary, "nextAction": "Call execute_approved_operation once. Review on the Mac."}, nil
+}
+
+func parseToolArguments(name string, data json.RawMessage) (toolArgs, error) {
+	var args toolArgs
+	if len(data) == 0 {
+		data = json.RawMessage("{}")
+	}
+	if json.Unmarshal(data, &args) != nil {
+		return args, errors.New("Check the input types in tools/list.")
+	}
+	if fields, strict := extensions[name]; strict || name == "execute_approved_operation" {
+		if !strict {
+			fields = toolsList[name]
+		}
+		var inputs map[string]json.RawMessage
+		if json.Unmarshal(data, &inputs) != nil || inputs == nil {
+			return args, errors.New("Supply an arguments object.")
+		}
+		for _, field := range strings.Fields(fields) {
+			key := strings.TrimSuffix(field, "?")
+			value, ok := inputs[key]
+			if (!ok && key == field) || string(value) == "null" {
+				return args, fmt.Errorf("Supply %s as described in tools/list.", key)
+			}
+			delete(inputs, key)
+		}
+		if len(inputs) > 0 {
+			return args, errors.New("Unexpected arguments. Send only fields listed for this tool.")
+		}
+	}
+	return args, nil
+}

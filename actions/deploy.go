@@ -81,6 +81,10 @@ func QueueDeployment(ctx context.Context, p models.Project, token string, settin
 		if !db.IsNotFound(err) {
 			return err
 		}
+		custom, e := model.Query[models.Operation]().WhereEq("server_id", p.ServerID).WhereEq("kind", "Custom SSH").WhereIn("status", []string{"running", "unknown"}).Exists(ctx)
+		if e != nil || custom {
+			return ErrBusy
+		}
 		busy, err := Busy(ctx, p.ID)
 		if err != nil {
 			return err

@@ -623,10 +623,28 @@ def monitoring():
     if any(len(r) != 2 or not all(type(v) is int for v in r) or not 0 < r[0] < 1e11 or r[1] < 0 for r in incidents):
         raise ValueError()
     stale = not 0 <= time.time()-stamp <= 900
+    checks = summary.get("checks", {})
+    reviews = set(summary.get("reviews", []))
+    failures = []
+    ambiguous = []
+    # Older agents report only the hostname. Never guess which path to edit.
+    for message in summary["failures"]:
+        match = re.fullmatch(r"([^ ]+) HTTP (301|302|303|307|308), expected ([23][0-9]{2})", str(message))
+        if match:
+            candidates = [u for u in summary.get("routeStats", {}) if urlsplit(u).hostname == match[1]]
+            if len(candidates) == 1:
+                reviews.add(candidates[0])
+                checks[candidates[0]] = [int(match[2]), int(match[3])]
+            else:
+                ambiguous.append((match[1], match[2], match[3]))
+            count = max(0, count - 1)
+            continue
+        failures.append(message)
     since = summary.get("since", 0)
-    hours = int((stamp-since)//3600) if not stale and not count and 0 < since <= stamp else 0
+    hours = int((stamp-since)//3600) if not stale and not count and not reviews and not ambiguous and 0 < since <= stamp else 0
     yield dict(name="Monitor", checked=str(stamp), disk=str(disk), memory=str(memory),
-               state="Stale" if stale else "Degraded" if count else "Healthy",
+               state="Stale" if stale else "Degraded" if count else "Needs confirmation" if reviews or ambiguous else "Healthy",
+               alerts=str(count),
                history=json.dumps(history), incidents=json.dumps(incidents), healthyHours=str(hours), healthySince=str(since),
                routeHosts=" ".join(sorted(urlsplit(url).hostname for url in summary.get("routeStats", {}))),
                renewalHosts=" ".join(summary.get("renewalHosts", [])), timerCovered="yes" if summary.get("timerCovered") else "no",
@@ -644,10 +662,18 @@ def monitoring():
         total, good, latency = stats
         if not 0 <= good <= total or not total:
             raise ValueError()
+        actual, expected = checks.get(url, ("", ""))
         yield dict(name=target.hostname+target.path, host=target.hostname, samples=str(total),
+                   url=url, observedStatus=str(actual), expectedStatus=str(expected),
+                   review="redirect" if url in reviews else "",
                    uptime=str(round(100*good/total, 2)), latency=str(latency) if latency is not None else "")
-    for index, message in enumerate(summary["failures"][:50]):
-        yield dict(name="Incident "+str(index+1), detail=str(message)[:240])
+    for index, (host, status, expected) in enumerate(ambiguous):
+        yield dict(name="Redirect "+str(index+1), review="redirect_paths", observedStatus=status,
+                   expectedStatus=expected, detail=f"{host} redirects visitors (HTTP {status}). Review the configured paths before changing HTTP {expected}.")
+    for index, message in enumerate(failures[:50]):
+        critical = re.search(r" HTTP 5[0-9]{2},| TLS critical|unavailable or TLS verification failed|^Inactive unit:", str(message))
+        yield dict(name="Incident "+str(index+1), detail=str(message)[:240],
+                   severity="critical" if critical else "warning")
 
 
 def backups():
@@ -851,9 +877,12 @@ def diagnostics():
         last = next((v.split("=",1)[1] for v in service if v.startswith("ExecMainExitTimestamp=")), "")
         enabled = "ActiveState=active" in status and "UnitFileState=enabled" in status
         healthy = enabled and last and "Result=success" in service
-        yield dict(name="Harbor " + job, state="Healthy" if healthy else "Degraded",
-                   detail=("Last job exit " + last if last else "No job recorded this boot") if enabled else "Timer not enabled and active",
-                   remedy="Verify the independent service or configure the reviewed timer." if not healthy else "")
+        disabled = not enabled and "UnitFileState=enabled" not in status and "ActiveState=active" not in status
+        state = ("Disabled" if disabled else "Waiting for first check" if enabled and not last
+                 else "Healthy" if healthy else "Degraded")
+        yield dict(name="Harbor " + job, state=state,
+                   detail="Monitoring is off" if disabled else "Last job exit " + last if last else "No check recorded this boot",
+                   remedy="Verify the monitoring service and timer." if state == "Degraded" else "")
     for engine in ("mysql", "postgresql"):
         state = database_state(engine)
         if state == "Unused":

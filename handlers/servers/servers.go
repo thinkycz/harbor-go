@@ -8,7 +8,6 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 	"net/url"
-	"time"
 
 	"app/actions"
 	"app/handlers/dashboard"
@@ -30,12 +29,8 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Invalid("host", err.Error())
 	}
-	server := models.Server{
-		Name: form.Name, Environment: form.Environment,
-		Host: form.Host, Username: form.Username, Port: form.Port, KeyPath: form.KeyPath,
-		OS: identity.OS, RemoteUser: identity.User, CheckedAt: date.Now(r),
-	}
-	if err := model.Create(r, &server); err != nil {
+	var server models.Server
+	if err := actions.SaveConnection(r, &server, form.Connection(), identity, form.Name, form.Environment); err != nil {
 		if db.IsUniqueViolation(err) {
 			return web.Invalid("name", "That server name is already in use.")
 		}
@@ -66,23 +61,16 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Invalid("host", err.Error())
 	}
-	busy, err := model.Query[models.Operation]().WhereEq("server_id", s.ID).WhereIn("status", []string{"queued", "running", "unknown"}).Get(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-	if len(busy) != 0 {
-		return web.Invalid("host", "Resolve ongoing or unknown operations first.")
-	}
-	previous := s
-	s.Name, s.Environment, s.Username, s.KeyPath = form.Name, form.Environment, form.Username, form.KeyPath
-	s.OS, s.RemoteUser, s.CheckedAt = identity.OS, identity.User, date.Now(r)
-	if err := model.Save(r, &s); err != nil {
+	if err := actions.SaveConnection(r, &s, form.Connection(), identity, form.Name, form.Environment); err != nil {
+		if err == actions.ErrBusy {
+			return web.Invalid("host", "Resolve ongoing or unknown operations first.")
+		}
 		if db.IsUniqueViolation(err) {
 			return web.Invalid("name", "That server name is already in use.")
 		}
 		return web.Fail(err)
 	}
-	services.From(r).Administrator.LockServer(previous)
+
 	if _, err := actions.QueueScan(r, s); err != nil {
 		return web.Fail(err)
 	}
@@ -122,5 +110,13 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	return inertia.Render("Server", inertia.Props{"readiness": actions.ServerReadiness(inventory, history, time.Now()), "dependencies": dependencies, "attention": actions.Attention(inventory, time.Now()), "websites": hosts, "audits": audits, "server": s, "inventory": inventory, "operations": ops})
+	markers, err := model.Query[models.Operation]().WhereEq("server_id", s.ID).WhereIn("kind", []string{"Deploy", "Rollback"}).OrderByDesc("id").Limit(100).Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	for i := range markers {
+		markers[i].Steps.V = nil
+		markers[i].Summary = ""
+	}
+	return inertia.Render("Server", inertia.Props{"releaseMarkers": markers, "readiness": actions.ServerReadiness(inventory, history, date.Now(r)), "dependencies": dependencies, "attention": actions.Attention(inventory, date.Now(r)), "websites": hosts, "audits": audits, "server": s, "inventory": inventory, "operations": ops})
 }

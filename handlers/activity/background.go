@@ -13,7 +13,6 @@ import (
 
 // Private results can contain a recovery path or management output. Never journal them.
 var results sync.Map
-var running sync.Map
 
 type response struct {
 	Pending bool `json:"pending"`
@@ -29,13 +28,14 @@ func Run(r *web.Request, server int64, title string, work func(context.Context) 
 		}
 		return web.JSON(value).WithHeader("Cache-Control", "no-store")
 	}
-	if _, busy := running.LoadOrStore(server, true); busy {
+	release, ok := services.ReserveServer(server)
+	if !ok {
 		return web.Abort(409)
 	}
 	token := rand.Text()
 	results.Store(token, response{Pending: true})
 	r.Background(func(parent context.Context) error {
-		defer running.Delete(server)
+		defer release()
 		ctx, cancel := context.WithTimeout(parent, 90*time.Minute)
 		defer cancel()
 		ctx = services.Begin(ctx, server, 0, "Harbor", title)

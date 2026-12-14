@@ -51,6 +51,9 @@ func TestDisposableAgentSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HARBOR_DESKTOP", "1")
+	checkDisposableCommand(t, ctx, s, true, true)
+	checkDisposableCommand(t, ctx, s, false, false)
+	checkDisposableCommand(t, ctx, s, true, false)
 	for _, stage := range []string{"refresh", "base", "go-1.27.5"} {
 		tool := "plan_server_provision"
 		if stage == "go-1.27.5" {

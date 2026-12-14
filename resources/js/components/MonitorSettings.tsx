@@ -32,7 +32,7 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                                 routes: Object.fromEntries(
                                     (inventory.find((o) => o.kind === 'publicHTTP')?.items ?? [])
                                         .filter((i) => i.scheme === 'https')
-                                        .map((i) => ['https://' + i.name + '/', Number(i.status) || 200]),
+                                        .map((i) => ['https://' + i.name + '/', 200]),
                                 ),
                                 workers: inventory.find((o) => o.kind === 'supervisor')?.items.map((i) => i.name) ?? [],
                                 services: ['nginx.service', 'cron.service'],
@@ -99,111 +99,159 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
     }
     const change = (key: string, value: unknown) => edit(JSON.stringify({ ...draft, [key]: value }, null, 2));
     return (
-        <details className="surface p-5">
-            <summary className="font-semibold">Configure local monitoring</summary>
-            <div className="mt-4 space-y-3">
-                <p>
-                    Review every URL and expected first HTTP response. Enter percentages from 1 to 100. Use exact worker
-                    names and absolute scheduler marker paths. Keep credentials out of this configuration.
-                </p>
-                {drafts.length > 0 && (
-                    <select
-                        aria-label="Configuration history"
-                        value={selected?.id || ''}
-                        onChange={(e) =>
-                            edit(drafts.find((d) => String(d.id) === e.target.value)?.configuration || config)
+        <>
+            {inventory
+                .find((o) => o.kind === 'monitoring' && !o.issue)
+                ?.items.filter((i) => i.review === 'redirect')
+                .map((item) => {
+                    const current = draft?.routes[item.url];
+                    const observed = Number(item.observedStatus);
+                    const staged = current === observed;
+                    const canConfirm =
+                        current === Number(item.expectedStatus) && [301, 302, 303, 307, 308].includes(observed);
+                    function showEditor() {
+                        const editor = document.querySelector<HTMLDetailsElement>('#monitor-editor');
+                        if (editor) {
+                            editor.open = true;
+                            editor.scrollIntoView({ block: 'nearest' });
                         }
-                    >
-                        <option value="" disabled>
-                            Unsaved changes
-                        </option>
-                        {drafts.map((d) => (
-                            <option key={d.id} value={d.id}>
-                                Version {d.id} · {time(d.createdAt)}
+                    }
+                    return (
+                        <section key={item.url} className="surface space-y-3 p-5">
+                            <h3 className="font-semibold break-all">{item.url} · Review redirect</h3>
+                            <p>
+                                This website redirects visitors (HTTP {observed}). The last check expected HTTP{' '}
+                                {item.expectedStatus}.
+                            </p>
+                            {staged ? (
+                                <p>
+                                    Expected response set in this draft. Save and review the configuration, then run a
+                                    fresh check to verify it.
+                                </p>
+                            ) : canConfirm ? (
+                                <button
+                                    onClick={() => {
+                                        change('routes', { ...draft?.routes, [item.url]: observed });
+                                        showEditor();
+                                    }}
+                                >
+                                    Confirm redirect
+                                </button>
+                            ) : (
+                                <p>
+                                    Review the saved configuration for this URL before changing the expected response.
+                                </p>
+                            )}
+                            <button onClick={showEditor}>Edit check</button>
+                        </section>
+                    );
+                })}
+            <details id="monitor-editor" className="surface p-5">
+                <summary className="font-semibold">Configure local monitoring</summary>
+                <div className="mt-4 space-y-3">
+                    <p>
+                        Review every URL and expected first HTTP response. Enter percentages from 1 to 100. Use exact
+                        worker names and absolute scheduler marker paths. Keep credentials out of this configuration.
+                    </p>
+                    {drafts.length > 0 && (
+                        <select
+                            aria-label="Configuration history"
+                            value={selected?.id || ''}
+                            onChange={(e) =>
+                                edit(drafts.find((d) => String(d.id) === e.target.value)?.configuration || config)
+                            }
+                        >
+                            <option value="" disabled>
+                                Unsaved changes
                             </option>
-                        ))}
-                    </select>
-                )}
-                {draft && (
-                    <>
-                        <div className="grid gap-3 sm:grid-cols-3">
-                            {(
-                                [
-                                    ['diskWarning', 'Disk warning %'],
-                                    ['diskCritical', 'Disk critical %'],
-                                    ['memoryWarning', 'Memory warning %'],
-                                ] as const
-                            ).map(([field, label]) => (
-                                <label key={field}>
-                                    {label}
-                                    <input
-                                        type="number"
-                                        min={1}
-                                        max={100}
-                                        value={draft?.[field]}
-                                        onChange={(e) => change(field, Number(e.target.value))}
-                                    />
-                                </label>
+                            {drafts.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                    Version {d.id} · {time(d.createdAt)}
+                                </option>
                             ))}
-                        </div>
-                        <fieldset className="space-y-2">
-                            <legend>Expected HTTP responses</legend>
-                            {Object.entries(draft.routes).map(([url, status]) => (
-                                <label key={url} className="flex items-center justify-between gap-2 break-all">
-                                    {url}
-                                    <input
-                                        className="max-w-24"
-                                        type="number"
-                                        min={200}
-                                        max={399}
-                                        value={status}
-                                        onChange={(e) =>
-                                            change('routes', { ...draft?.routes, [url]: Number(e.target.value) })
-                                        }
-                                    />
-                                </label>
-                            ))}
-                        </fieldset>
-                        <div className="grid gap-3 md:grid-cols-3">
-                            {(['services', 'workers', 'renewals'] as const).map((k) => (
-                                <label key={k} className="capitalize">
-                                    {k}
-                                    <textarea
-                                        rows={5}
-                                        value={draft?.[k].join('\n')}
-                                        onChange={(e) => change(k, e.target.value.split('\n'))}
-                                    />
-                                </label>
-                            ))}
-                        </div>
-                        <p className="text-xs">
-                            Enter one name per line. Include the Certbot timer and every certificate hostname, including
-                            www aliases.
-                        </p>
-                    </>
-                )}
-                <details>
-                    <summary>Advanced configuration · routes and scheduler markers</summary>
-                    <textarea
-                        className="font-mono text-xs"
-                        rows={14}
-                        aria-label="Local monitor configuration"
-                        value={config}
-                        onChange={(e) => edit(e.target.value)}
-                    />
-                </details>
-                <button className="primary" disabled={!config || saving || !!selected} onClick={save}>
-                    Save local version
-                </button>
-                {error && <p role="alert">{error}</p>}
-                {selected && (
-                    <>
-                        <button onClick={async () => setError(await administer(server.id, '', 0, selected.id))}>
-                            Apply to server
-                        </button>
-                    </>
-                )}
-            </div>
-        </details>
+                        </select>
+                    )}
+                    {draft && (
+                        <>
+                            <div className="grid gap-3 sm:grid-cols-3">
+                                {(
+                                    [
+                                        ['diskWarning', 'Disk warning %'],
+                                        ['diskCritical', 'Disk critical %'],
+                                        ['memoryWarning', 'Memory warning %'],
+                                    ] as const
+                                ).map(([field, label]) => (
+                                    <label key={field}>
+                                        {label}
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            max={100}
+                                            value={draft?.[field]}
+                                            onChange={(e) => change(field, Number(e.target.value))}
+                                        />
+                                    </label>
+                                ))}
+                            </div>
+                            <fieldset className="space-y-2">
+                                <legend>Expected HTTP responses</legend>
+                                {Object.entries(draft.routes).map(([url, status]) => (
+                                    <label key={url} className="flex items-center justify-between gap-2 break-all">
+                                        {url}
+                                        <input
+                                            className="max-w-24"
+                                            type="number"
+                                            min={200}
+                                            max={399}
+                                            value={status}
+                                            onChange={(e) =>
+                                                change('routes', { ...draft?.routes, [url]: Number(e.target.value) })
+                                            }
+                                        />
+                                    </label>
+                                ))}
+                            </fieldset>
+                            <div className="grid gap-3 md:grid-cols-3">
+                                {(['services', 'workers', 'renewals'] as const).map((k) => (
+                                    <label key={k} className="capitalize">
+                                        {k}
+                                        <textarea
+                                            rows={5}
+                                            value={draft?.[k].join('\n')}
+                                            onChange={(e) => change(k, e.target.value.split('\n'))}
+                                        />
+                                    </label>
+                                ))}
+                            </div>
+                            <p className="text-xs">
+                                Enter one name per line. Include the Certbot timer and every certificate hostname,
+                                including www aliases.
+                            </p>
+                        </>
+                    )}
+                    <details>
+                        <summary>Advanced configuration · routes and scheduler markers</summary>
+                        <textarea
+                            className="font-mono text-xs"
+                            rows={14}
+                            aria-label="Local monitor configuration"
+                            value={config}
+                            onChange={(e) => edit(e.target.value)}
+                        />
+                    </details>
+                    <button className="primary" disabled={!config || saving || !!selected} onClick={save}>
+                        Save local version
+                    </button>
+                    {error && <p role="alert">{error}</p>}
+                    {selected && (
+                        <>
+                            <button onClick={async () => setError(await administer(server.id, '', 0, selected.id))}>
+                                Apply to server
+                            </button>
+                        </>
+                    )}
+                </div>
+            </details>
+        </>
     );
 }

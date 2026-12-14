@@ -65,3 +65,33 @@ func TestIncidentSurvivesFailedScanAndReopens(t *testing.T) {
 		t.Fatal(obs.IssueHistory)
 	}
 }
+
+func TestRedirectReviewHistoryRequiresFreshVerification(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	obs := models.Observation{Kind: "monitoring"}
+	monitor := models.Resource{"name": "Monitor", "state": "Needs confirmation"}
+	check := models.Resource{"url": "https://demo.test/account", "review": "redirect", "observedStatus": "302", "expectedStatus": "200"}
+	sample := report{Items: []models.Resource{monitor, check}}
+	for i := range 2 {
+		if len(trackIssues(&obs, sample, now.Add(time.Duration(i)*time.Minute))) != 0 {
+			t.Fatal("unexpected notification")
+		}
+	}
+	if h := obs.IssueHistory.V; len(h) != 1 || h[0]["lastObserved"] != now.Add(time.Minute).Format(time.RFC3339) {
+		t.Fatal(h)
+	}
+	check["review"] = ""
+	check["expectedStatus"] = "302"
+	monitor["state"] = "Stale"
+	trackIssues(&obs, sample, now.Add(2*time.Minute))
+	if len(obs.IssueHistory.V) != 1 {
+		t.Fatal(obs.IssueHistory)
+	}
+	monitor["state"] = "Healthy"
+	if len(trackIssues(&obs, sample, now.Add(3*time.Minute))) != 0 {
+		t.Fatal("configuration verification sent recovery")
+	}
+	if h := obs.IssueHistory.V; len(h) != 2 || h[1]["state"] != "Check verified" || h[1]["expectedStatus"] != "302" {
+		t.Fatal(h)
+	}
+}

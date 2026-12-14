@@ -16,8 +16,10 @@ type Event struct {
 	Status string    `json:"status"`
 }
 type Task struct {
+	Background  bool `json:"background,omitempty"`
 	record      int64
 	pending     chan struct{}
+	interrupt   context.CancelFunc
 	Cancellable bool       `json:"cancellable,omitempty"`
 	Next        string     `json:"nextAction,omitempty"`
 	ID          string     `json:"id"`
@@ -31,6 +33,15 @@ type Task struct {
 }
 type taskKey struct{}
 
+var serverWork sync.Map
+
+func ReserveServer(id int64) (release func(), ok bool) {
+	if _, busy := serverWork.LoadOrStore(id, true); busy {
+		return nil, false
+	}
+	return func() { serverWork.Delete(id) }, true
+}
+
 var feed struct {
 	sync.Mutex
 	tasks []*Task
@@ -39,6 +50,12 @@ var feed struct {
 
 // Keep only human-readable milestones. Never pass command output, arguments or prompt bodies.
 func Begin(ctx context.Context, server, op int64, actor, title string) context.Context {
+	return begin(ctx, server, op, actor, title, false)
+}
+func BeginScan(ctx context.Context, server, op int64, title string) context.Context {
+	return begin(ctx, server, op, "Harbor", title, true)
+}
+func begin(ctx context.Context, server, op int64, actor, title string, background bool) context.Context {
 	if prior, _ := ctx.Value(taskKey{}).(*Task); prior != nil && prior.Server == server && op == 0 {
 		Stage(ctx, title)
 		return ctx
@@ -53,7 +70,7 @@ func Begin(ctx context.Context, server, op int64, actor, title string) context.C
 		}
 	}
 	now := time.Now()
-	t := &Task{ID: rand.Text(), Server: server, Operation: op, Actor: actor, Title: title, Started: now, Events: []Event{{now, "Queued", "queued"}}}
+	t := &Task{Background: background, ID: rand.Text(), Server: server, Operation: op, Actor: actor, Title: title, Started: now, Events: []Event{{now, "Queued", "queued"}}}
 	feed.tasks = append(feed.tasks, t)
 	saveTask(t)
 	for len(feed.tasks) > 60 {
@@ -108,10 +125,10 @@ func milestone(ctx context.Context, status, label, next string) {
 	case "blocked", "success", "failed", "warning", "unknown", "cancelled":
 		t.Finished = &now
 		t.Next = next
-		if status == "failed" || status == "unknown" || status == "warning" {
+		if status == "failed" || status == "unknown" {
 			t.Next = t.recovery()
 		}
-		if t.Operation == 0 && (status == "failed" || status == "success") && now.Sub(t.Started) > 5*time.Second {
+		if t.Operation == 0 && status == "failed" && now.Sub(t.Started) > 5*time.Second {
 			Notify(t.Title + " · " + status)
 		}
 	}
@@ -144,6 +161,12 @@ func Transfer(ctx context.Context, n int64) {
 
 func (t Task) recovery() string {
 	title := strings.ToLower(t.Title)
+	if t.Background {
+		return "Check server access and refresh inventory."
+	}
+	if strings.Contains(title, "ssh command") {
+		return "Check the recorded exit status and remote state. Do not repeat an uncertain command."
+	}
 	switch {
 	case strings.Contains(title, "backup") || strings.Contains(title, "back up") || strings.Contains(title, "restore"):
 		return "Check the snapshot and recovery key, then test the restore on this Mac."
@@ -183,10 +206,26 @@ func AwaitStart(ctx context.Context, wait time.Duration) bool {
 	}
 	return start
 }
+
+// Interrupting the local SSH client cannot establish a remote rollback.
+func InterruptibleCommand(ctx context.Context, cancel context.CancelFunc) func() {
+	t := ctx.Value(taskKey{}).(*Task)
+	feed.Lock()
+	t.interrupt = cancel
+	t.Cancellable = true
+	saveTask(t)
+	feed.Unlock()
+	return func() { feed.Lock(); defer feed.Unlock(); t.interrupt = nil; t.Cancellable = false }
+}
 func CancelQueued(id string) bool {
 	feed.Lock()
 	defer feed.Unlock()
 	for _, t := range feed.tasks {
+		if t.ID == id && t.Cancellable && t.Finished == nil && t.interrupt != nil {
+			t.Cancellable = false
+			t.interrupt()
+			return true
+		}
 		if t.ID == id && t.Cancellable && t.Finished == nil && t.pending != nil {
 			t.Cancellable = false
 			close(t.pending)

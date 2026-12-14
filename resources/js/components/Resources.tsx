@@ -1,7 +1,7 @@
 import { unlock, useSudoState } from './SudoSession';
 import Certificates from './Certificates';
 import { Link, router } from '@inertiajs/react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, CheckCircle2, CircleAlert, CircleX, Clock3, Info, LoaderCircle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 
@@ -24,7 +24,7 @@ export interface Observation {
     checkedAt: string | null;
     issue: string;
     items: Item[];
-    issueHistory?: { name: string; state: string; at: string }[];
+    issueHistory?: { name: string; state: string; at: string; lastObserved?: string; expectedStatus?: string }[];
     missing: { nativeId: string; lastSeen: string; resolution?: string }[];
 }
 export interface Operation {
@@ -57,25 +57,39 @@ export function time(value: string | null) {
     return value ? new Date(value).toLocaleString() : 'Never';
 }
 export function Badge({ state }: { state: string }) {
-    const tone = ['success', 'active', 'Online', 'Healthy', 'Configured', 'Enabled', 'RUNNING', 'Installed'].includes(
-        state,
-    )
-        ? 'bg-emerald-50 text-emerald-800'
-        : ['Offline', 'Inaccessible', 'failed', 'Failed', 'FATAL'].includes(state)
-          ? 'bg-red-50 text-red-800'
-          : ['inactive', 'disabled', 'Installed · unloaded', 'Unused'].includes(state)
-            ? 'bg-slate-100 text-slate-600'
-            : ['queued', 'running'].includes(state)
-              ? 'bg-blue-50 text-blue-800'
-              : 'bg-amber-50 text-amber-900';
+    const [tone, Icon] = statusStyle(state);
     return (
         <span
             className={'inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium capitalize ' + tone}
         >
-            <span className="size-1.5 rounded-full bg-current" />
+            <Icon size={13} aria-hidden="true" />
             {state}
         </span>
     );
+}
+function statusStyle(state: string): [string, typeof Info] {
+    if (
+        [
+            'success',
+            'active',
+            'Online',
+            'Healthy',
+            'Configured',
+            'Enabled',
+            'RUNNING',
+            'Installed',
+            'Verified',
+        ].includes(state)
+    )
+        return ['bg-emerald-50 text-emerald-800', CheckCircle2];
+    if (['Offline', 'Inaccessible', 'failed', 'Failed', 'FATAL', 'Critical', 'Expired', 'critical'].includes(state))
+        return ['bg-red-50 text-red-800', CircleX];
+    if (['warning', 'Warning', 'Degraded'].includes(state)) return ['bg-amber-50 text-amber-900', CircleAlert];
+    if (['running', 'Running', 'Checking…', 'verifying'].includes(state))
+        return ['bg-blue-50 text-blue-800', LoaderCircle];
+    if (['queued', 'Waiting', 'Pending', 'Stale', 'Waiting for evidence'].includes(state))
+        return ['bg-slate-100 text-slate-600', Clock3];
+    return ['bg-slate-100 text-slate-600', Info];
 }
 export function Panel({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
     return (
@@ -122,7 +136,7 @@ export function useRefresh(ms: number, enabled = true, health?: number) {
         if (!enabled) return;
         let loading = false;
         const timer = setInterval(() => {
-            if (document.hidden || loading) return;
+            if ((document.hidden && health) || loading) return;
             loading = true;
             const onFinish = () => {
                 loading = false;
@@ -238,11 +252,14 @@ export function InventoryTable({ obs, controls }: { obs: Observation; controls?:
                             <div className="min-w-0 flex-1 basis-52">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <strong className="break-all font-semibold text-slate-900">{name}</strong>
-                                    {certificates && row.days && Number(row.days) <= 30 && (
-                                        <span className="font-medium text-amber-800">
-                                            {Number(row.days) < 0 ? 'Expired' : 'Expires within 30 days'}
-                                        </span>
-                                    )}
+                                    {certificates &&
+                                        row.days &&
+                                        Number(row.days) <= 30 &&
+                                        (Number(row.days) < 0 ? (
+                                            <Badge state="Expired" />
+                                        ) : (
+                                            <span className="font-medium text-amber-800">Expires within 30 days</span>
+                                        ))}
                                     {row.state && <Badge state={row.state} />}
                                 </div>
                                 <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-slate-600">

@@ -78,6 +78,18 @@ export default function Connection({ close, server }: { close: () => void; serve
         >
             <fieldset className="grid gap-4 p-6" disabled={form.processing}>
                 {!server && (
+                    <div className="space-y-1">
+                        <strong>{verified ? '2 · Review and save' : '1 · Verify SSH access'}</strong>
+                        <p className="text-sm text-slate-500">
+                            {verified
+                                ? fresh
+                                    ? 'Next, review the server setup before installing software.'
+                                    : 'Next, Harbor scans the server so you can import or create websites.'
+                                : 'Verify the host fingerprint in OpenSSH first. Testing reads server details without installing software.'}
+                        </p>
+                    </div>
+                )}
+                {!server && (
                     <>
                         <label>
                             Setup

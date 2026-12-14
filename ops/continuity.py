@@ -184,6 +184,8 @@ def monitor(config, state):
     failures = []
     local = config.get("mode") == "local"
     routes = {}
+    checks = {}
+    reviews = []
     if not config["routes"] and not config.get("services"):
         raise ValueError("Specify monitored routes")
     for url, expected in config["routes"].items():
@@ -192,8 +194,12 @@ def monitor(config, state):
         try:
             status, days = request(url)
             routes[url] = [int(status == expected), round((time.monotonic()-started)*1000)]
+            checks[url] = [status, expected]
             if status != expected:
-                failures.append(f"{name} HTTP {status}, expected {expected}")
+                if (local or config.get("hostChecks")) and status in (301, 302, 303, 307, 308):
+                    reviews.append(url)
+                else:
+                    failures.append(f"{name} HTTP {status}, expected {expected}")
             if days <= 30:
                 severity = "critical" if days <= 7 else "urgent" if days <= 14 else "warning"
                 failures.append(f"{name} TLS {severity}, expires in {days} days")
@@ -217,7 +223,7 @@ def monitor(config, state):
             except Exception:
                 failures.append("External heartbeat failed")
         now = int(time.time())
-        since = healthy_since(config, state, report, now, bool(failures))
+        since = healthy_since(config, state, report, now, bool(failures or reviews))
         sample = [now, disk, memory, len(failures), cpu_percent(), float(Path("/proc/loadavg").read_text().split()[0])]
         changed = failures != report.get("failures", [])
         stats = store_samples(state, now, sample, routes, changed, failures)
@@ -225,7 +231,7 @@ def monitor(config, state):
         incidents = report.get("incidents", [])
         if changed:
             incidents.append([now, len(failures)])
-        publish("monitor.json", dict(history=history, since=since, incidents=incidents[-30:], failures=failures[:50],
+        publish("monitor.json", dict(checks=checks, reviews=reviews, history=history, since=since, incidents=incidents[-30:], failures=failures[:50],
                 mode="local" if local else "external", observing=bool(config.get("observationEnabled", False)) if local else True,
                 heartbeat=bool(heartbeat), workers=len(config.get("workers", [])), services=len(config.get("services", [])),
                 renewalHosts=config.get("renewals", []), timerCovered="certbot.timer" in config.get("services", []),
@@ -241,7 +247,7 @@ def monitor(config, state):
     previous = record.read_text() if record.exists() else ""
     current = "\n".join(failures)
     if previous != current or current and time.time() - record.stat().st_mtime > 86400:
-        notify(config, current or "Harbor checks recovered")
+        notify(config, current or ("Review configured redirects in Harbor" if reviews else "Harbor checks recovered"))
         record.write_text(current)
     if failures:
         raise RuntimeError("Unresolved monitoring incident")

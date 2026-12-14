@@ -3,6 +3,7 @@ package actions
 import (
 	"app/models"
 	"go.laravel.com/db"
+	"strings"
 	"testing"
 	"time"
 )
@@ -46,5 +47,71 @@ func TestHistoricalRoutesReopenWhenReplacementFails(t *testing.T) {
 	data["publicHTTP"].Items[0]["state"] = "Degraded"
 	if historicalResource("publicHTTP", "old.example.org", policy, data) != "" || historicalResource("projects", "/var/www/harbor-acme/app.example.org", nil, data) != "" {
 		t.Fatal("stale replacement")
+	}
+}
+
+func TestRedirectReviewUsesExactRouteAndPreservesFailures(t *testing.T) {
+	now := time.Now()
+	rows := []models.Resource{{"name": "site.test", "scheme": "https", "status": "302", "state": "Healthy"}, {"name": "tls.test", "scheme": "https", "status": "302", "state": "Degraded"}}
+	checks := []models.Resource{{"name": "Monitor", "state": "Needs confirmation"}, {"url": "https://site.test/account", "expectedStatus": "200"}}
+	applyExpectations(rows, checks)
+	if rows[0]["state"] != "Healthy" {
+		t.Fatal(rows)
+	}
+	checks = append(checks, models.Resource{"url": "https://site.test/", "expectedStatus": "200", "observedStatus": "302", "review": "redirect"})
+	applyExpectations(rows, checks)
+	if rows[0]["state"] != "Needs confirmation" || rows[1]["state"] != "Degraded" {
+		t.Fatal(rows)
+	}
+	obs := models.Observation{Kind: "publicHTTP", CheckedAt: &now, Items: db.NewJSON(rows[:1])}
+	issues := Attention([]models.Observation{obs, {Kind: "monitoring", CheckedAt: &now, Items: db.NewJSON(checks)}}, now)
+	if len(issues) != 1 || issues[0].Severity != "needs_confirmation" {
+		t.Fatal(issues)
+	}
+	if notices := trackIssues(&obs, report{Items: rows[:1]}, now); len(notices) > 0 {
+		t.Fatal(notices)
+	}
+	rows[0]["state"] = "Degraded"
+	if len(trackIssues(&obs, report{Items: rows[:1]}, now)) != 1 || len(trackIssues(&obs, report{Items: rows[:1]}, now)) != 0 {
+		t.Fatal("incorrect notification count")
+	}
+	rows[0]["state"] = "Healthy"
+	if len(trackIssues(&obs, report{Items: rows[:1]}, now)) != 1 {
+		t.Fatal("missing recovery")
+	}
+}
+
+func TestLegacyRedirectIsNeutralAndNeverGuessesURL(t *testing.T) {
+	defs, _, _ := strings.Cut(scanScript, `collect("health", health)`)
+	python(t, defs+`
+summary = dict(history=[[time.time(),40,20,1]],incidents=[],failures=["demo.test HTTP 302, expected 200"],
+               heartbeat=False,workers=0,schedulers=0,routes=1,routeStats={"https://demo.test/":[2,1,3]})
+def evidence(name, default):
+    return summary
+report, route = list(monitoring())
+assert report["state"] == "Needs confirmation" and report["alerts"] == "0"
+assert route["review"] == "redirect" and route["observedStatus"] == "302" and route["expectedStatus"] == "200"
+summary["routeStats"]["https://demo.test/other"] = [2,1,3]
+rows = list(monitoring())
+assert rows[0]["state"]=="Needs confirmation"
+assert rows[-1]["review"] == "redirect_paths" and not rows[-1].get("url")
+assert all(r.get("review")!="redirect" for r in rows)
+summary["history"][0][3]=2
+summary["failures"].append("demo.test HTTP 500, expected 200")
+rows=list(monitoring())
+assert rows[0]["state"]=="Degraded" and rows[0]["alerts"]=="1"
+assert rows[-1]["severity"]=="critical"
+`)
+}
+
+func TestExpiredCertificateIsCriticalWithoutRenewalHook(t *testing.T) {
+	now := time.Now()
+	items := []models.Resource{{"domains": "demo.test", "days": "-1"}}
+	obs := models.Observation{Kind: "certificates", CheckedAt: &now, Items: db.NewJSON(items)}
+	if issues := Attention([]models.Observation{obs}, now); len(issues) != 1 || issues[0].Severity != "critical" {
+		t.Fatal(issues)
+	}
+	if len(trackIssues(&obs, report{Items: items}, now)) != 1 || len(trackIssues(&obs, report{Items: items}, now)) != 0 {
+		t.Fatal("expected one notice")
 	}
 }

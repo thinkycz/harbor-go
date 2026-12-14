@@ -27,7 +27,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 				list = append(list, object{"projectId": id, "snapshot": snapshotID(f), "bytes": f.Size, "created": f.Created, "verified": f.Verified, "keyAvailable": f.Key, "operationId": f.Operation})
 			}
 		}
-		return object{"backups": list}, nil
+		return object{"backups": list, "retention": services.BackupRetention(s.ID), "nextTrigger": "before_deployment"}, nil
 	}
 	if name == "match_project" {
 		d, e := actions.Detect(a.Path, 0, "")
@@ -92,7 +92,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 		if name == "plan_adoption" && (a.Domain == "" || !strings.Contains(" "+v["domains"]+" ", " "+a.Domain+" ")) {
 			continue
 		}
-		list = append(list, object{"name": v["name"], "domains": v["domains"], "type": v["type"], "branch": v["branch"], "revision": v["revision"], "releaseLayout": v["releases"]})
+		list = append(list, object{"root": v["root"], "current": v["current"], "name": v["name"], "domains": v["domains"], "type": v["type"], "branch": v["branch"], "revision": v["revision"], "releaseLayout": v["releases"]})
 	}
 	response[kind] = list
 	if name == "plan_adoption" {
@@ -100,7 +100,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 			return nil, unavailable
 		}
 		response["status"] = "review_required"
-		response["nextAction"] = "Open Websites in Harbor. Review the detected mapping, ownership, repository, linked services and deployment triggers before saving locally."
+		response["nextAction"] = "Review the detected mapping, ownership, repository and triggers. Use plan_batch_adoption with an array of reviewed mappings."
 	}
 	return response, nil
 }

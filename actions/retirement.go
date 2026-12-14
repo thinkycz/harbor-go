@@ -73,7 +73,16 @@ func reconcileRetired(obs *models.Observation, policy map[string]string, data ma
 }
 
 // Retain transitions rather than duplicating the same alert on every poll.
-func trackIssues(obs *models.Observation, result report, now time.Time) {
+func trackIssues(obs *models.Observation, result report, now time.Time) []string {
+	var notices []string
+	if obs.Kind == "monitoring" && result.Issue == "" {
+		row := monitorRow(result.Items)
+		if row == nil || row["state"] == "Stale" {
+			return nil
+		}
+	}
+	stamp := now.UTC().Format(time.RFC3339)
+	verified := map[string]string{}
 	current := map[string]string{}
 	if result.Issue != "" {
 		state := "Unknown"
@@ -100,19 +109,38 @@ func trackIssues(obs *models.Observation, result report, now time.Time) {
 					current[row["name"]] = "Needs attention"
 				}
 			case "publicHTTP":
-				if row["state"] != "Healthy" {
+				if row["state"] == "Needs confirmation" {
+					current[row["name"]] = "Needs confirmation"
+				} else if row["state"] != "Healthy" {
 					current[row["name"]] = "Critical"
 				}
 			case "certificates":
+				if days, err := strconv.Atoi(row["days"]); err == nil && days < 0 {
+					current[row["domains"]] = "Critical"
+				}
 				if row["renewal"] == "Certbot deploy hook" && (row["renewalFailure"] != "" || row["timer"] != "Enabled" || row["review"] != "") {
 					current[row["domains"]] = "Critical"
 				}
 			case "monitoring":
-				if row["name"] == "Monitor" && row["state"] != "Healthy" {
+				if url := row["url"]; url != "" {
+					if row["review"] == "redirect" {
+						current[url] = "Needs confirmation"
+					} else if row["observedStatus"] != "" && row["observedStatus"] == row["expectedStatus"] {
+						verified[url] = row["expectedStatus"]
+					}
+				}
+				if row["severity"] == "critical" && row["detail"] != "" {
+					current[row["detail"]] = "Critical"
+				}
+				if row["name"] == "Monitor" && row["state"] == "Degraded" {
 					current["Monitor"] = "Needs attention"
 				}
+			case "systemd":
+				if row["state"] == "failed" {
+					current[row["name"]] = "Critical"
+				}
 			case "supervisor":
-				if row["state"] != "RUNNING" {
+				if row["state"] != "RUNNING" && row["state"] != "DISABLED" && !(row["state"] == "STOPPED" && row["autostart"] == "false") {
 					current[row["name"]] = "Needs attention"
 				}
 			}
@@ -120,21 +148,37 @@ func trackIssues(obs *models.Observation, result report, now time.Time) {
 	}
 	history := obs.IssueHistory.V
 	latest := map[string]string{}
+	last := map[string]models.Resource{}
 	for _, event := range history {
 		latest[event["name"]] = event["state"]
+		last[event["name"]] = event
 	}
 	if result.Issue == "" {
 		for name, state := range latest {
-			if _, ok := current[name]; !ok && state != "Resolved" {
+			if _, ok := current[name]; !ok && state != "Resolved" && state != "Check verified" {
+				if obs.Kind == "monitoring" && state == "Needs confirmation" {
+					if verified[name] != "" {
+						current[name] = "Check verified"
+					}
+					continue
+				}
 				current[name] = "Resolved"
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(current)) {
 		if latest[name] == current[name] {
+			last[name]["lastObserved"] = stamp
 			continue
 		}
-		history = append(history, models.Resource{"name": name, "state": current[name], "at": now.UTC().Format(time.RFC3339)})
+		if current[name] == "Critical" || latest[name] == "Critical" && current[name] == "Resolved" {
+			notices = append(notices, name+" · "+current[name])
+		}
+		event := models.Resource{"name": name, "state": current[name], "at": stamp, "lastObserved": stamp}
+		if current[name] == "Check verified" {
+			event["expectedStatus"] = verified[name]
+		}
+		history = append(history, event)
 	}
 	if len(history) > 256 {
 		// Keep the most recent event for each open resource across the boundary.
@@ -149,6 +193,7 @@ func trackIssues(obs *models.Observation, result report, now time.Time) {
 		history = slices.DeleteFunc(history, func(v models.Resource) bool { return v == nil })
 	}
 	obs.IssueHistory = db.NewJSON(history)
+	return notices
 }
 
 // Match a retired hostname only with explicit server policy and fresh HTTPS and checkout evidence.

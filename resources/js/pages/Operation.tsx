@@ -1,4 +1,4 @@
-import { Link } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import Shell from '../layouts/Shell';
 import { Badge, Panel, Scan, time, useRefresh, type Operation } from '../components/Resources';
 
@@ -17,13 +17,14 @@ export default function Detail({
     ownerJob?: boolean;
     deployment?: { requestId: string; candidate: string; previous: string; revision: string };
 }) {
+    const steps = o.steps ?? [];
     useRefresh(
         1500,
         ['running', 'queued'].includes(o.status) || (o.status === 'unknown' && ['Deploy', 'Rollback'].includes(o.kind)),
     );
     return (
         <Shell
-            hasAccessAction={o.kind === 'Server scan' && o.steps.some((s) => s.status === 'requires sudo')}
+            hasAccessAction={o.kind === 'Server scan' && steps.some((s) => s.status === 'requires sudo')}
             title={o.kind + ' #' + o.id}
             action={<Badge state={o.status} />}
         >
@@ -36,7 +37,7 @@ export default function Detail({
                     <span>{((Date.parse(o.finishedAt) - Date.parse(o.startedAt)) / 1000).toFixed(1)} s</span>
                 )}
             </div>
-            {o.kind === 'Server scan' && o.steps.some((step) => step.status === 'requires sudo') && (
+            {o.kind === 'Server scan' && steps.some((step) => step.status === 'requires sudo') && (
                 <div className="surface flex flex-wrap items-center justify-between gap-3 p-4">
                     <p className="text-sm">Database and schedule checks need an administrator session.</p>
                     <Scan privileged server={o.serverId} />
@@ -107,30 +108,52 @@ export default function Detail({
                     </Link>
                 </div>
             )}
+            {o.kind === 'Custom SSH' && o.status === 'unknown' && (
+                <Panel title="Check remote state">
+                    <div className="space-y-3 p-5">
+                        <p>
+                            The SSH connection ended without a confirmed outcome. Verify the server independently before
+                            allowing further commands or deployments.
+                        </p>
+                        <button onClick={() => router.post('/operations/' + o.id + '/review')}>
+                            Review on this Mac
+                        </button>
+                    </div>
+                </Panel>
+            )}
             <Panel title="Progress">
                 {!advice && (
                     <p role="status" className="p-5">
                         {o.summary || 'Waiting for results…'}
                     </p>
                 )}
-                {o.steps
+                {steps
                     .filter((step) => step.status !== 'requires sudo')
                     .map((step, i) => (
                         <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 px-5 py-3" key={i}>
                             <Badge state={step.status} />
                             <strong>{checkNames[step.name] ?? step.name}</strong>
-                            <span className="min-w-0 break-all">{step.detail}</span>
+                            {step.detail && (
+                                <details className="min-w-0 flex-1 break-words" open={step.status === 'failed'}>
+                                    <summary className="cursor-pointer">
+                                        {step.status === 'failed' ? 'Failure details' : 'Details'}
+                                    </summary>
+                                    <pre className="whitespace-pre-wrap break-all py-2 text-sm">{step.detail}</pre>
+                                </details>
+                            )}
                         </div>
                     ))}
             </Panel>
-            <details className="surface p-4">
-                <summary>Technical output</summary>
-                <pre className="overflow-auto rounded-lg console-surface p-5 text-xs leading-6">
-                    {o.steps.map((s) => time(s.at) + '  ' + s.name + '  ' + s.detail).join('\n') ||
-                        o.summary ||
-                        'Waiting for output…'}
-                </pre>
-            </details>
+            {steps.length > 0 && (
+                <details className="surface p-4">
+                    <summary>Technical output</summary>
+                    <pre className="overflow-auto rounded-lg console-surface p-5 text-xs leading-6">
+                        {steps.map((s) => time(s.at) + '  ' + s.name + '  ' + s.detail).join('\n') ||
+                            o.summary ||
+                            'Waiting for output…'}
+                    </pre>
+                </details>
+            )}
         </Shell>
     );
 }

@@ -144,3 +144,31 @@ class ContinuityTests(unittest.TestCase):
         if str(path)=="/proc/loadavg":
             return "0.40 0.1 0.1"
         return path.read_bytes().decode()
+
+    @patch("continuity.request", return_value=(302, 60))
+    @patch("continuity.host_checks", return_value=(40, 25))
+    @patch("continuity.cpu_percent", return_value=9)
+    def test_redirect_review_is_per_url_and_preserves_tls_and_http_errors(self, cpu, host, request):
+        import json
+        root = "https://demo.test/"
+        path = root + "account"
+        cfg = dict(mode="local", routes={root: 200, path: 302}, observationEnabled=True)
+        with patch.object(continuity, "STATUS", self.state/"reports"), patch.object(
+                continuity.Path, "read_text", autospec=True, side_effect=self.read_fixture):
+            def check(stamp):
+                with patch("continuity.time.time", return_value=stamp):
+                    continuity.monitor(cfg, self.state)
+                    return json.loads((self.state/"reports/monitor.json").read_bytes())
+            first = check(1000)
+            self.assertEqual(first["reviews"], [root])
+            self.assertEqual(first["checks"][root], [302, 200])
+            self.assertEqual(first["failures"], [])
+            self.assertEqual(first["since"], 0)
+            self.assertEqual(check(1300)["incidents"], [])
+            cfg["routes"][root] = 302
+            approved = check(1600)
+            self.assertEqual(approved["reviews"], [])
+            self.assertEqual(approved["routeStats"][root][:2], [3, 1])
+            self.assertEqual(approved["since"], 1600)
+            request.return_value = (500, 4)
+            self.assertEqual(len(check(1900)["failures"]), 4)

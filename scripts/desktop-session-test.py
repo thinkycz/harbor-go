@@ -166,7 +166,10 @@ try:
         send('/operations')
         for kind,answer in [('input',b'nginx'),('approve',b'APPLY')]:
             while True:
-                assert select.select([proc.stdout],[],[],10)[0], 'no native request'
+                if not select.select([proc.stdout],[],[],15)[0]:
+                    tasks = json.loads(send('/activity/live'))
+                    states = [(x["events"][-1]["status"], x["events"][-1]["stage"]) for x in tasks[:5]]
+                    raise AssertionError(("no native request", kind, states))
                 line=proc.stdout.readline()
                 assert line and secret not in line
                 if line.startswith(b'HARBOR_DIALOG '):

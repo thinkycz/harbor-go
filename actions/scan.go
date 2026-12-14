@@ -139,7 +139,7 @@ func NextScan(ctx context.Context) error {
 	if err := model.Save(ctx, &op); err != nil {
 		return err
 	}
-	ctx = services.Begin(ctx, s.ID, op.ID, "Harbor", "Refresh "+s.Name)
+	ctx = services.BeginScan(ctx, s.ID, op.ID, "Refresh "+s.Name)
 	services.Stage(ctx, "Reading server resources and websites over SSH")
 	err = scan(ctx, s, &op)
 	if err != nil {
@@ -155,7 +155,7 @@ func NextScan(ctx context.Context) error {
 		services.Finish(ctx, saveErr)
 		return saveErr
 	}
-	services.Milestone(ctx, op.Status, map[string]string{"failed": "Refresh failed · check SSH access", "warning": "Refresh complete · review checks on Overview", "success": "Server inventory updated"}[op.Status])
+	services.Milestone(ctx, op.Status, map[string]string{"failed": "Refresh failed · check SSH access", "warning": op.Summary, "success": "Server inventory updated"}[op.Status])
 	return err
 }
 
@@ -192,6 +192,7 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 		if sites, ok := data["nginx"]; ok {
 			services.Stage(ctx, "Checking HTTPS and certificate expiry")
 			data["publicHTTP"] = publicChecks(ctx, sites)
+			applyExpectations(data["publicHTTP"].Items, data["monitoring"].Items)
 		}
 	}
 	// Closing the desktop must not turn a cancelled refresh into a failed SSH inventory.
@@ -199,7 +200,8 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 		return err
 	}
 	policy := retiredResources(s)
-	return db.Transaction(ctx, func(ctx context.Context) error {
+	var notices []string
+	err = db.Transaction(ctx, func(ctx context.Context) error {
 		now := date.Now(ctx)
 		warnings := 0
 		locked := 0
@@ -247,7 +249,7 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 			if result.Issue == "" {
 				if kind == "publicHTTP" || kind == "diagnostics" || kind == "monitoring" {
 					for _, v := range result.Items {
-						if v["state"] == "Stale" || v["state"] == "Degraded" || v["state"] == "Inaccessible" && (kind == "publicHTTP" || v["name"] == "Management helper") {
+						if v["state"] == "Degraded" || v["state"] == "Inaccessible" && (kind == "publicHTTP" || v["name"] == "Management helper") {
 							degraded++
 							step.Status = "warning"
 							step.Detail += " · " + v["name"] + " needs attention"
@@ -273,7 +275,7 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 				step.Status = "failed"
 				step.Detail = result.Issue
 			}
-			trackIssues(&obs, result, now)
+			notices = append(notices, trackIssues(&obs, result, now)...)
 			if op != nil {
 				op.Steps.V = append(op.Steps.V, step)
 			}
@@ -310,6 +312,39 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 		}
 		return nil
 	})
+	if err == nil && len(notices) > 0 {
+		if prefs, e := models.Defaults(ctx); e == nil && prefs.IncidentNotifications {
+			for _, message := range notices {
+				services.Notify(s.Name + " · " + message)
+			}
+		}
+	}
+	return err
+}
+
+// Only compare the exact URL probed by the Mac. A route on another path may have a different expectation.
+func applyExpectations(public, monitor []models.Resource) {
+	for _, check := range monitor {
+		if check["expectedStatus"] == "" {
+			continue
+		}
+		for _, route := range public {
+			if check["url"] != route["scheme"]+"://"+route["name"]+"/" || route["state"] != "Healthy" {
+				continue
+			}
+			route["expectedStatus"] = check["expectedStatus"]
+			if route["status"] == check["expectedStatus"] {
+				continue
+			}
+			switch route["status"] {
+			case "301", "302", "303", "307", "308":
+				route["state"] = "Needs confirmation"
+			default:
+				route["state"] = "Degraded"
+			}
+			delete(route, "lastSuccess")
+		}
+	}
 }
 
 // Audit reads the same collectors as a scan without replacing the saved inventory.

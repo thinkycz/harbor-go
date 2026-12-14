@@ -11,6 +11,21 @@ const server = await createServer({
 });
 try {
     const { InventoryTable } = await server.ssrLoadModule('/resources/js/components/Resources.tsx');
+    const { liveTasks } = await server.ssrLoadModule('/resources/js/components/LiveActivity.tsx');
+    const { Badge } = await server.ssrLoadModule('/resources/js/components/Resources.tsx');
+    const task = { events: [{ status: 'running' }] };
+    const background = { ...task, background: true };
+    const finished = ['warning', 'success', 'failed', 'unknown', 'cancelled', 'blocked'].map((status) => ({
+        events: [{ status }],
+        finished: '2026-12-14T12:00:00Z',
+    }));
+    assert.deepEqual(liveTasks([background, ...finished]), []);
+    assert.equal(liveTasks([task, task, background]).length, 2);
+    assert.deepEqual(liveTasks([task, ...finished]), [task]);
+    for (const state of ['Needs confirmation', 'Disabled', 'Not installed', 'Stale', 'Waiting', 'Unlock', 'Unknown']) {
+        assert.doesNotMatch(renderToStaticMarkup(createElement(Badge, { state })), /amber|red-/);
+    }
+    assert.match(renderToStaticMarkup(createElement(Badge, { state: 'Critical' })), /red-/);
     const site = (domains, state) => ({ domains, name: domains, state });
     const items = [
         site('_', 'Enabled'),

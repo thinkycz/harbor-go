@@ -1,5 +1,5 @@
 import { HelperStatus } from './SudoSession';
-import { Panel, time, type Observation } from './Resources';
+import { Badge, Panel, time, type Observation } from './Resources';
 
 export default function Diagnostics({ inventory }: { inventory: Observation[] }) {
     const diagnostics = inventory.find((i) => i.kind === 'diagnostics');
@@ -32,17 +32,7 @@ export default function Diagnostics({ inventory }: { inventory: Observation[] })
                                     <HelperStatus background={diagnostics.issue ? undefined : x.state} />
                                 ) : (
                                     <>
-                                        <span
-                                            className={
-                                                x.state === 'Healthy'
-                                                    ? 'text-teal-700'
-                                                    : x.state === 'Unused'
-                                                      ? 'text-slate-500'
-                                                      : 'text-amber-800'
-                                            }
-                                        >
-                                            {x.state}
-                                        </span>
+                                        <Badge state={x.state === 'Unused' ? 'Not installed' : x.state} />
                                         <p className="text-sm">{x.detail}</p>
                                     </>
                                 )}
@@ -70,8 +60,8 @@ export default function Diagnostics({ inventory }: { inventory: Observation[] })
                                     <td>
                                         {x.scheme}://{x.name}
                                     </td>
-                                    <td className={x.state === 'Healthy' ? 'text-teal-700' : 'text-amber-800'}>
-                                        {x.status || x.state}
+                                    <td>
+                                        <Badge state={x.status?.startsWith('5') ? 'Critical' : x.state} /> {x.status}
                                     </td>
                                     <td>{x.ms} ms</td>
                                     <td>{x.expires || '—'}</td>

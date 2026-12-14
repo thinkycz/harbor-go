@@ -9,6 +9,7 @@ import (
 	"app/handlers/adminplans"
 	"app/handlers/adminsessions"
 	"app/handlers/backups"
+	"app/handlers/commandreviews"
 	"app/handlers/connectiontests"
 	"app/handlers/dashboard"
 	"app/handlers/deletions"
@@ -77,6 +78,7 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Post("/servers/{server}/scans", scans.Store)
 	route.Post("/servers/{server}/health", health.Store)
 	route.Get("/operations", operations.Index)
+	route.Post("/operations/{operation}/review", commandreviews.Store)
 	route.Get("/operations/{operation}", operations.Show)
 	route.Get("/projects", func(*web.Request) *web.Response { return web.Redirect("/servers") })
 	route.Get("/servers/{server}/projects", projects.Index)

@@ -5,6 +5,7 @@ import { Search, Monitor, Moon, Sun, Star } from 'lucide-react';
 type Item = { label: string; path: string };
 const themes = ['system', 'light', 'dark'];
 const common = [
+    { label: 'Dashboard', path: '/' },
     { label: 'All servers', path: '/servers' },
     { label: 'Activity', path: '/operations' },
     { label: 'Settings', path: '/settings' },

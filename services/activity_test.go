@@ -153,3 +153,47 @@ func TestCancelOnlyBeforeExecution(t *testing.T) {
 	}
 	Finish(ctx, nil)
 }
+
+func TestBackgroundScansAndConcurrentActivity(t *testing.T) {
+	scan := BeginScan(t.Context(), 987654, 201, "Server inventory")
+	one := Begin(t.Context(), 987654, 202, "Harbor", "Deploy A")
+	two := Begin(t.Context(), 987654, 203, "Harbor", "Deploy B")
+	Stage(one, "Building")
+	Stage(two, "Installing")
+	rows := Tasks(987654, 0, true)
+	if len(rows) != 3 || !rows[2].Background || rows[0].Background || rows[1].Background {
+		t.Fatal(rows)
+	}
+	Milestone(scan, "warning", "Check access")
+	Finish(one, nil)
+	if active := Tasks(987654, 0, true); len(active) != 1 || active[0].Operation != 203 {
+		t.Fatal(active)
+	}
+	Finish(two, errors.New("failed"))
+	if len(Tasks(987654, 0, true)) != 0 || Tasks(987654, 201, false)[0].Next != "" {
+		t.Fatal("finished tasks or retry advice leaked")
+	}
+}
+
+func TestInterruptibleCommandAndReservation(t *testing.T) {
+	release, ok := ReserveServer(6767)
+	if !ok {
+		t.Fatal("reservation")
+	}
+	defer release()
+	if _, ok = ReserveServer(6767); ok {
+		t.Fatal("duplicate reservation")
+	}
+	ctx := Begin(t.Context(), 6767, 6767, "Codex", "Custom SSH")
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := InterruptibleCommand(ctx, cancel)
+	if !CancelQueued(ActivityID(ctx)) || run.Err() == nil || CancelQueued(ActivityID(ctx)) {
+		t.Fatal("cancellation failed")
+	}
+	stop()
+	Milestone(ctx, "unknown", "Inspect remote state")
+	if len(Tasks(6767, 6767, true)) != 0 {
+		t.Fatal("ended task still active")
+	}
+}

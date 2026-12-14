@@ -2,6 +2,7 @@ package projectadoptions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -270,4 +271,36 @@ func parallelRelease(p models.Project, f adoption, live models.Resource, invento
 		live["sites"] == p.Domain && live["branch"] == p.Branch && actions.SameRepository(live["repo"], p.Repo) &&
 		live["environment"] == p.Root+"/.env" && live["storage"] == p.Root+"/storage" &&
 		site["state"] == "Enabled" && site["root"] == f.Root+"/current/public" && site["php"] == f.PHP && f.PHP == p.Settings.V["php"]
+}
+
+// ReviewedMappings uses the same validation, inventory checks and transaction as desktop adoption.
+func ReviewedMappings(ctx context.Context, server int64, p models.Project, raw string, apply bool) error {
+	var items []adoption
+	if json.Unmarshal([]byte(raw), &items) != nil || len(items) == 0 || len(items) > 100 || p.ID != 0 && len(items) != 1 {
+		return errors.New("invalid mappings")
+	}
+	for i := range items {
+		if items[i].ServerID != server {
+			return errors.New("mismatched server")
+		}
+		if p.ID == 0 {
+			items[i].Trigger = "active"
+		}
+		failed, err := validation.Validate(ctx, &items[i])
+		if err != nil || len(failed) > 0 {
+			return errors.New("invalid mapping")
+		}
+	}
+	if !apply {
+		return nil
+	}
+	return db.Transaction(ctx, func(tx context.Context) error {
+		for _, item := range items {
+			target := p
+			if err := saveMapping(tx, item, &target); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

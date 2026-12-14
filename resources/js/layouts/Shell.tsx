@@ -76,6 +76,7 @@ export default function Shell({
               ['Domains', Network, 'websites'],
               ['Certificates', ShieldCheck, 'certificates'],
               ['Monitoring', Activity, 'monitoring'],
+              ['Forge handover', ListChecks, 'handover'],
               ['Backups', HardDrive, 'backups'],
 
               ['Security', KeyRound, 'security'],
@@ -99,7 +100,14 @@ export default function Shell({
     function destination(id: string) {
         return id === 'projects' || id === 'backups' ? root + '/' + id : id === 'overview' ? base : base + '?tab=' + id;
     }
-    const global = path.startsWith('/operations') ? 'Activity' : path === '/settings' ? 'Settings' : 'Servers';
+    const global =
+        path === '/' || path === '/dashboard'
+            ? 'Dashboard'
+            : path.startsWith('/operations')
+              ? 'Activity'
+              : path === '/settings'
+                ? 'Settings'
+                : 'Servers';
     return (
         <div className="min-h-screen">
             <PageHead title={[title, project?.name, server?.name].filter(Boolean).join(' · ')} />
@@ -120,6 +128,7 @@ export default function Shell({
                     <nav aria-label="Workspace" className="global-nav">
                         {(
                             [
+                                ['Dashboard', LayoutGrid, '/'],
                                 ['Servers', Server, '/servers'],
                                 ['Activity', Activity, '/operations'],
                                 ['Settings', Settings, '/settings'],

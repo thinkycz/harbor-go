@@ -148,13 +148,14 @@ func publicChecks(ctx context.Context, sites report) report {
 	return report{Items: items}
 }
 
-func VerifyRoute(ctx context.Context, p models.Project) models.Resource {
+func VerifyRoute(ctx context.Context, p models.Project, monitoring []models.Resource) models.Resource {
 	tls := "Yes"
 	if services.Laboratory() && p.Settings.V["scheme"] == "http" {
 		tls = "No"
 	}
 	r := publicChecks(ctx, report{Items: []models.Resource{{"domains": p.Domain, "state": "Enabled", "tls": tls}}})
 	if len(r.Items) == 1 {
+		applyExpectations(r.Items, monitoring)
 		return r.Items[0]
 	}
 	return models.Resource{"state": "Unknown"}

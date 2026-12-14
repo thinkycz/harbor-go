@@ -16,19 +16,21 @@ import {
 } from 'lucide-react';
 import Shell from '../layouts/Shell';
 import { Badge, Panel, time, useRefresh, type Observation, type Machine, type Operation } from './Resources';
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useHarbor } from '../i18n';
 import Connection from './Connection';
 import HarborScene from './HarborScene';
 
 export interface InventoryProps {
+    overview?: ReactNode;
+    checking: Record<number, boolean>;
     servers: Machine[] | null;
     inventory: Observation[];
     operations: Operation[];
     counts: Record<string, number>;
 }
 
-export default function Inventory({ servers, inventory, operations, counts }: InventoryProps) {
+export default function Inventory({ servers, inventory, operations, counts, overview, checking }: InventoryProps) {
     const { t } = useHarbor();
     const dialog = useRef<HTMLDialogElement>(null);
     const [query, search] = useState('');
@@ -39,12 +41,12 @@ export default function Inventory({ servers, inventory, operations, counts }: In
     );
     useRefresh(
         3000,
-        operations.some((o) => ['running', 'queued'].includes(o.status)) || inventory.length < list.length,
+        operations.some((o) => ['running', 'queued'].includes(o.status)) || Object.keys(checking).length > 0,
     );
     const activity = operations.filter((o) => o.kind !== 'Server scan').slice(0, 5);
     return (
         <Shell
-            title={t('servers')}
+            title={overview ? 'Dashboard' : t('servers')}
             action={
                 <button className="primary" onClick={open}>
                     <Plus />
@@ -61,8 +63,8 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                             </div>
                             <h2 className="text-xl font-semibold tracking-tight">Connect your first server</h2>
                             <p className="mt-2 mb-5 max-w-sm text-sm leading-6 text-slate-600">
-                                Add an existing Ubuntu server using your SSH configuration. Harbor checks the connection
-                                without changing the server.
+                                Connect an existing Ubuntu or Debian server, or prepare a fresh VPS using SSH. Harbor
+                                checks the connection without changing the server.
                             </p>
                             <button className="primary" onClick={open}>
                                 Set up connection <ArrowRight />
@@ -90,20 +92,22 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                 </section>
             ) : (
                 <>
-                    <section className="harbor-banner relative overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-r from-[#eef5ff] to-[#e0efff] px-6 py-7 sm:px-8 sm:py-9">
-                        <HarborScene />
-                        <div className="relative sm:w-[50%]">
-                            <p className="mb-2 text-xs font-semibold tracking-widest text-blue-700 uppercase">
-                                Server overview
-                            </p>
-                            <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
-                                {list.length === 1 ? '1 connected server' : list.length + ' connected servers'}
-                            </h2>
-                            <p className="mt-1.5 text-slate-600">
-                                Select a server to manage its websites and services.
-                            </p>
-                        </div>
-                    </section>
+                    {overview ?? (
+                        <section className="harbor-banner relative overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-r from-[#eef5ff] to-[#e0efff] px-6 py-7 sm:px-8 sm:py-9">
+                            <HarborScene />
+                            <div className="relative sm:w-[50%]">
+                                <p className="mb-2 text-xs font-semibold tracking-widest text-blue-700 uppercase">
+                                    Server overview
+                                </p>
+                                <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">
+                                    {list.length === 1 ? '1 connected server' : list.length + ' connected servers'}
+                                </h2>
+                                <p className="mt-1.5 text-slate-600">
+                                    Select a server to manage its websites and services.
+                                </p>
+                            </div>
+                        </section>
+                    )}
                     {list.length > 1 && (
                         <label className="relative max-w-md">
                             <Search className="absolute top-2.5 left-3 size-4 text-slate-400" />
@@ -123,7 +127,7 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                             return (
                                 <Link
                                     key={s.id}
-                                    href={'/servers/' + s.id + '/projects'}
+                                    href={'/servers/' + s.id + (overview ? '' : '/projects')}
                                     className="surface group block hover:border-blue-300 hover:shadow-md"
                                 >
                                     <div className="flex flex-wrap items-center gap-4 p-5 sm:px-6">
@@ -135,7 +139,17 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                                                 <h2 className="break-all text-lg font-semibold group-hover:text-blue-700">
                                                     {s.name}
                                                 </h2>
-                                                <Badge state={obs?.issue ? 'Offline' : h ? 'Online' : 'Queued'} />
+                                                <Badge
+                                                    state={
+                                                        checking[s.id]
+                                                            ? 'Checking…'
+                                                            : obs?.issue
+                                                              ? 'Check unavailable'
+                                                              : h
+                                                                ? 'Online'
+                                                                : 'Unchecked'
+                                                    }
+                                                />
                                             </div>
                                             <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-slate-500">
                                                 <span>
@@ -152,7 +166,7 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                                         <ChevronRight className="size-5 text-slate-400 group-hover:text-blue-600" />
                                     </div>
                                     {obs?.issue && (
-                                        <p className="px-6 pb-3 text-amber-800">{obs.issue} · Last known readings</p>
+                                        <p className="px-6 pb-3 text-slate-600">{obs.issue} · Last known readings</p>
                                     )}
                                     <div className="grid grid-cols-3 items-center gap-4 border-t border-slate-100 px-5 py-4 sm:gap-8 sm:px-6 md:grid-cols-[1fr_1fr_1fr_auto]">
                                         {(
@@ -184,7 +198,7 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                                         <div className="col-span-3 flex items-center justify-between gap-4 text-xs text-slate-500 md:col-span-1 md:block">
                                             Checked {time(obs?.checkedAt ?? null)}{' '}
                                             <span className="block font-medium text-teal-700 md:mt-1 md:text-right">
-                                                View projects →
+                                                {overview ? 'Overview' : 'View projects'} →
                                             </span>
                                         </div>
                                     </div>
@@ -193,7 +207,7 @@ export default function Inventory({ servers, inventory, operations, counts }: In
                         })}
                         {!filtered.length && <p>No servers match this search.</p>}
                     </div>
-                    {!!activity.length && (
+                    {!overview && !!activity.length && (
                         <Panel
                             title="Recent activity"
                             action={

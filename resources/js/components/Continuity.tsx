@@ -100,7 +100,17 @@ export function Access({ server, inventory, audit }: { server: number; inventory
     );
 }
 
-function UsageChart({ name, history, field }: { name: string; history: number[][]; field: number }) {
+function UsageChart({
+    name,
+    history,
+    field,
+    releases,
+}: {
+    name: string;
+    history: number[][];
+    field: number;
+    releases: Operation[];
+}) {
     const rows = history.filter((row) => row.length > field);
     const values = rows.map((row) => row[field]);
     const scale = name === 'Load' ? Math.max(1, ...values) : 100;
@@ -136,6 +146,23 @@ function UsageChart({ name, history, field }: { name: string; history: number[][
                     {[25, 50, 75].map((y) => (
                         <path key={y} d={'M0 ' + y + ' H300'} stroke="#e2e8f0" />
                     ))}
+                    {releases.map((op) => {
+                        const x = (300 * (Date.parse(op.createdAt) / 1000 - rows[0][0])) / span;
+                        return x >= 0 && x <= 300 ? (
+                            <line
+                                key={op.id}
+                                x1={x}
+                                x2={x}
+                                y1="0"
+                                y2="100"
+                                stroke="currentColor"
+                                className="text-blue-500"
+                                strokeDasharray="3 3"
+                            >
+                                <title>{op.kind + ' · ' + op.target + ' · ' + time(op.createdAt)}</title>
+                            </line>
+                        ) : null;
+                    })}
                     <path d={path} stroke="currentColor" className="text-teal-700" strokeWidth="1.5" fill="none" />
                 </svg>
                 <p className="text-xs text-slate-500">{values.length} samples · Five-minute timer</p>
@@ -144,7 +171,15 @@ function UsageChart({ name, history, field }: { name: string; history: number[][
     );
 }
 
-export function Monitoring({ server, inventory }: { server: Machine; inventory: Observation[] }) {
+export function Monitoring({
+    server,
+    inventory,
+    releases,
+}: {
+    server: Machine;
+    inventory: Observation[];
+    releases: Operation[];
+}) {
     const row = inventory.find((r) => r.kind === 'monitoring');
     const report = row?.items.find((i) => i.name === 'Monitor');
     const [hours, range] = useState(24);
@@ -152,13 +187,29 @@ export function Monitoring({ server, inventory }: { server: Machine; inventory: 
     const history = samples.filter((row) => row[0] >= (samples.at(-1)?.[0] || 0) - hours * 3600);
     const incidents: number[][] = JSON.parse(report?.incidents || '[]');
     const local = report?.mode === 'local';
+    const timer = inventory
+        .find((r) => r.kind === 'diagnostics' && !r.issue)
+        ?.items.find((i) => i.name === 'Harbor monitor');
+    const disabled = timer?.state === 'Disabled';
     const routes = row?.items.filter((i) => i.host) ?? [];
     const stale = row?.issue || !report || Date.now() - Number(report.checked) * 1000 > 900000;
     return (
         <>
             <Panel
                 title="Server monitoring"
-                action={<Badge state={report ? (stale ? 'Stale' : report.state) : 'Unverified'} />}
+                action={
+                    <Badge
+                        state={
+                            disabled
+                                ? 'Disabled'
+                                : report
+                                  ? stale
+                                      ? 'Stale'
+                                      : report.state
+                                  : 'Waiting for first check'
+                        }
+                    />
+                }
             >
                 <div className="space-y-4 p-5">
                     {row?.issue && <p role="alert">{row.issue}</p>}
@@ -174,26 +225,45 @@ export function Monitoring({ server, inventory }: { server: Machine; inventory: 
                                     ['Workers', report.workers],
                                     ['Schedulers', report.schedulers],
                                     ['Services', report.services || '0'],
-                                    ['Open alerts', String(history.at(-1)?.[3] ?? 0)],
+                                    ['Open alerts', report.alerts ?? String(history.at(-1)?.[3] ?? 0)],
                                 ]}
                             />
                             <div>
                                 <p>
-                                    {stale ? 'Waiting for a fresh monitoring sample' : 'Server monitoring is reporting'}
+                                    {stale
+                                        ? 'Waiting for a fresh monitoring sample'
+                                        : report.state === 'Healthy'
+                                          ? 'All configured checks passed'
+                                          : 'Latest monitoring sample'}
                                 </p>
                             </div>
                             {row?.items
                                 .filter((i) => i.detail)
                                 .map((item) => (
-                                    <p key={item.name} className="text-amber-800">
+                                    <p
+                                        key={item.name}
+                                        className={
+                                            stale
+                                                ? 'text-slate-500'
+                                                : item.severity === 'critical'
+                                                  ? 'text-red-800'
+                                                  : item.severity === 'warning'
+                                                    ? 'text-amber-800'
+                                                    : 'text-slate-600'
+                                        }
+                                    >
                                         {item.detail}
                                     </p>
                                 ))}
                         </>
                     ) : (
-                        <p>No server report received. Apply a local monitor configuration, then scan the server.</p>
+                        <p>
+                            {disabled
+                                ? 'Scheduled monitoring is off. Configure checks below to enable it.'
+                                : 'Waiting for the first check. Configure monitoring below or refresh the server.'}
+                        </p>
                     )}
-                    <RunCheck server={server.id} task="monitor" />
+                    {!disabled && <RunCheck server={server.id} task="monitor" />}
                 </div>
             </Panel>
             <p className="text-sm text-slate-600">
@@ -206,6 +276,16 @@ export function Monitoring({ server, inventory }: { server: Machine; inventory: 
                         {routes.map((r) => (
                             <div key={r.name} className="flex flex-wrap justify-between gap-2 py-3">
                                 <strong>{r.name}</strong>
+                                {r.observedStatus && (
+                                    <span>
+                                        HTTP {r.observedStatus} ·{' '}
+                                        {r.review
+                                            ? 'Review redirect'
+                                            : r.observedStatus === r.expectedStatus && r.observedStatus.startsWith('3')
+                                              ? 'Expected redirect'
+                                              : 'Expected ' + r.expectedStatus}
+                                    </span>
+                                )}
                                 <span>
                                     {r.uptime}% · {r.samples} checks ·{' '}
                                     {r.latency ? r.latency + ' ms average' : 'No response'}
@@ -219,6 +299,7 @@ export function Monitoring({ server, inventory }: { server: Machine; inventory: 
             {samples.length > 0 && (
                 <div className="flex items-center gap-2">
                     <span className="mr-auto text-slate-500">
+                        {releases.length > 0 && 'Dashed lines mark deployments and rollbacks · '}
                         {history.length} available samples ·{' '}
                         {history.length ? new Date(history[0][0] * 1000).toLocaleString() : ''} onward
                     </span>
@@ -237,10 +318,14 @@ export function Monitoring({ server, inventory }: { server: Machine; inventory: 
             )}
             {history.length > 0 && (
                 <div className="grid gap-4 md:grid-cols-2">
-                    <UsageChart name="Disk" history={history} field={1} />
-                    <UsageChart name="Memory" history={history} field={2} />
-                    {history.some((s) => s.length > 4) && <UsageChart name="CPU" history={history} field={4} />}
-                    {history.some((s) => s.length > 5) && <UsageChart name="Load" history={history} field={5} />}
+                    <UsageChart releases={releases} name="Disk" history={history} field={1} />
+                    <UsageChart releases={releases} name="Memory" history={history} field={2} />
+                    {history.some((s) => s.length > 4) && (
+                        <UsageChart releases={releases} name="CPU" history={history} field={4} />
+                    )}
+                    {history.some((s) => s.length > 5) && (
+                        <UsageChart releases={releases} name="Load" history={history} field={5} />
+                    )}
                 </div>
             )}
             {incidents.length > 0 && (

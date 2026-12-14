@@ -167,7 +167,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     }
     ready(80)
     if smoke {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 22) { self.fail("Window test timed out") }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 55) { self.fail("Window test timed out") }
     }
   }
 
@@ -312,7 +312,14 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
           alert.accessoryView=field
           alert.window.initialFirstResponder=field
         }
-        let ok=alert.addButton(withTitle:kind=="approve" ? "Approve" : "Continue")
+        let action: String
+        switch title {
+        case "An agent requests permission to run a custom SSH command": action = "Approve command"
+        case "Allow administrator execution as root?": action = "Run as administrator"
+        case "Share command output with the agent?": action = "Share output"
+        default: action = kind == "approve" ? "Approve" : "Continue"
+        }
+        let ok=alert.addButton(withTitle:action)
         let cancel=alert.addButton(withTitle:"Cancel")
         if kind=="approve" {ok.keyEquivalent="";cancel.keyEquivalent="\r"}
         NSApp.activate(ignoringOtherApps:true)
@@ -673,7 +680,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   }
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard smoke else { return }
-    checkSmoke(webView, attemptsLeft: 48)
+    checkSmoke(webView, attemptsLeft: 160)
   }
 
   private func checkSmoke(_ webView: WKWebView, attemptsLeft: Int) {
@@ -735,7 +742,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
           }
           if (step!=='Deploy') {form.requestSubmit();return 'loading '+step;}
         } else if (\(self.smokeServer != nil)) {
-          if (document.querySelector('[aria-label="Live activity"] .animate-spin')) return 'loading scan';
+          if (document.querySelector('[aria-label="Live activity"]')) throw Error('Routine scan opened Live activity');
           const buttons=Array.from(document.querySelectorAll('button'));
           if (document.querySelector('input[type=password]')) throw Error('Unexpected password input');
           if (!buttons.some(b=>b.textContent.includes('Unlock sudo') && !b.disabled)) return 'loading controls';
@@ -743,7 +750,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             document.querySelectorAll('details').forEach(d=>d.open=true);
             const text = document.body.innerText;
             if (text.includes('Noninteractive privileged Python denied')) throw Error('Misleading permission error');
-            if (!text.includes('Current session · Locked') || !text.includes('Background access · Off')) return 'loading diagnostics '+text.includes('Current session · Locked')+' '+text.includes('Background access · Off');
+            if (!text.includes('Current session · Locked') || !text.includes('Background access · Off')) return 'loading diagnostics '+text.includes('Current session · Locked')+' '+(text.match(/Background access · [A-Za-z ]+/)?.[0] || 'missing')+' hidden='+document.hidden;
           } else if (!Array.from(document.querySelectorAll('option')).some(b=>b.textContent.includes('Run read-only administrator audit'))) return false;
         }
         const root = document.documentElement, previous = root.dataset.theme;

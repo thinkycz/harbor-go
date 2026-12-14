@@ -47,6 +47,14 @@ var allowed = map[string]string{
 	"mysql": "create grant revoke delete", "postgresql": "create grant revoke delete",
 }
 
+func ResourceActions() map[string][]string {
+	byKind := make(map[string][]string, len(allowed))
+	for kind, choices := range allowed {
+		byKind[kind] = strings.Fields(choices)
+	}
+	return byKind
+}
+
 func Manage(ctx context.Context, s models.Server, f Change) (Result, error) {
 	invalid := func(msg string) (Result, error) { return Result{Message: msg}, nil }
 	if !slices.Contains(strings.Fields(allowed[f.Kind]), f.Action) || len(f.Value) > 360000 {

@@ -5,16 +5,22 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
+	"go.laravel.com/date"
 )
 
 func Show(r *web.Request) *web.Response { return Directory(r, "Dashboard") }
 func Directory(r *web.Request, page string) *web.Response {
-	servers, err := model.Query[models.Server]().OrderByDesc("checked_at").Get(r)
+	servers, err := model.Query[models.Server]().OrderByDesc("checked_at").OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
-	inventory, err := model.Query[models.Observation]().WhereEq("kind", "health").Get(r)
+	query := model.Query[models.Observation]().OrderBy("id")
+	if page != "Dashboard" {
+		query = query.WhereEq("kind", "health")
+	}
+	inventory, err := query.Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -30,5 +36,39 @@ func Directory(r *web.Request, page string) *web.Response {
 	for _, project := range projects {
 		counts[project.ServerID]++
 	}
-	return inertia.Render(page, inertia.Props{"counts": counts, "servers": servers, "inventory": inventory, "operations": ops})
+	health := []models.Observation{}
+	grouped := map[int64][]models.Observation{}
+	for _, o := range inventory {
+		if o.Kind == "health" {
+			health = append(health, o)
+		}
+		grouped[o.ServerID] = append(grouped[o.ServerID], o)
+	}
+	running, e := model.Query[models.Operation]().WhereEq("kind", "Server scan").WhereIn("status", []string{"queued", "running"}).Get(r)
+	if e != nil {
+		return web.Fail(e)
+	}
+	checking := map[int64]bool{}
+	for _, op := range running {
+		checking[op.ServerID] = true
+	}
+	props := inertia.Props{"checking": checking, "counts": counts, "servers": servers, "inventory": health, "operations": ops}
+	if page == "Dashboard" {
+		issues := map[int64][]actions.Issue{}
+		for _, s := range servers {
+			issues[s.ID] = actions.Attention(grouped[s.ID], date.Now(r))
+		}
+		props["issues"] = issues
+		releases, e := model.Query[models.Deployment]().OrderByDesc("id").Limit(6).Get(r)
+		if e != nil {
+			return web.Fail(e)
+		}
+		names := map[int64]string{}
+		for _, p := range projects {
+			names[p.ID] = p.Domain
+		}
+		props["releases"] = releases
+		props["domains"] = names
+	}
+	return inertia.Render(page, props)
 }

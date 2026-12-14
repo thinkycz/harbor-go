@@ -275,6 +275,20 @@ func (a *AdminTask) saveDatabase(ctx context.Context, s models.Server, p models.
 
 func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID int64) (result string, failure error) {
 	admin := services.From(ctx).Administrator
+	if admin.Status(s) == "busy" {
+		services.Milestone(ctx, "waiting", "Waiting for the current administrator check to finish")
+		deadline := time.NewTimer(30 * time.Second)
+		defer deadline.Stop()
+		for admin.Status(s) == "busy" {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-deadline.C:
+				return "", errors.New("administrator session still in use")
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
 	if admin.Status(s) != "unlocked" {
 		return "", services.ErrLocked
 	}
@@ -285,7 +299,20 @@ func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID in
 		if err != nil {
 			return "", err
 		}
-		if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, "Replace the server-local monitoring settings with saved version "+strconv.FormatInt(draftID, 10)+"?", "approve"); err != nil {
+		var cfg services.MonitorConfig
+		if err = json.Unmarshal([]byte(draft.Configuration), &cfg); err != nil {
+			return "", err
+		}
+		if cfg.ObservationEnabled {
+			report, e := readiness.Build(ctx, s)
+			if e != nil {
+				return "", e
+			}
+			if e = readiness.BeforeObservation(report); e != nil {
+				return "", e
+			}
+		}
+		if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, "Replace server-local monitoring with version "+strconv.FormatInt(draftID, 10)+"? Review all settings.\n"+draft.Configuration, "approve"); err != nil {
 			return "", err
 		}
 		return "", recordJob(ctx, s, "Apply monitoring", nil, admin.ApplyMonitor(ctx, s, []byte(draft.Configuration)))

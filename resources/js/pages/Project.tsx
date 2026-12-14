@@ -105,6 +105,8 @@ export default function Detail({
     };
     const related = resources.filter((o) => groups[tab]?.includes(o.kind));
     const latest = deployments[0];
+    const released = deployments.find((d) => d.status === 'success');
+    const previous = deployments.filter((d) => d.status === 'success')[1];
     return (
         <Shell
             title={tab === 'overview' ? p.domain : titles[tab]}
@@ -155,7 +157,37 @@ export default function Detail({
                         </Link>
                     </div>
                 )}
-            {tab === 'deployments' && <DeployNow project={p} deployments={deployments} rollback />}
+            {tab === 'deployments' && (
+                <Panel title="Release history" action={<DeployNow project={p} deployments={deployments} rollback />}>
+                    <div className="space-y-2 p-5">
+                        <p>
+                            Observed revision · <code>{live?.revision?.slice(0, 12) || 'Unchecked'}</code> · {p.branch}
+                        </p>
+                        {released && (
+                            <p>
+                                Last successful release · {released.revision.slice(0, 12) || 'Unrecorded'} ·{' '}
+                                {time(released.createdAt)}
+                            </p>
+                        )}
+                        {previous && (
+                            <p>
+                                Earlier successful release · {previous.revision.slice(0, 12)} ·{' '}
+                                {time(previous.createdAt)}
+                            </p>
+                        )}
+                        <p className="text-sm text-slate-500">
+                            {released?.previous
+                                ? 'A previous release is recorded. Harbor checks rollback eligibility before applying it.'
+                                : 'No rollback target recorded.'}
+                        </p>
+                        {latest && (
+                            <Link className="quick" href={'/operations/' + latest.operationId}>
+                                View latest stages and logs →
+                            </Link>
+                        )}
+                    </div>
+                </Panel>
+            )}
             {tab === 'overview' && (
                 <>
                     <div className="grid gap-3 md:grid-cols-3">
@@ -277,7 +309,7 @@ export default function Detail({
                         </p>
                         <HelperStatus background={helper} />
                         {checks.map(([name, ok]) => (
-                            <p key={name} className={ok ? 'text-teal-700' : 'text-amber-800'}>
+                            <p key={name} className={ok ? 'text-teal-700' : 'text-slate-600'}>
                                 {ok ? 'Verified' : 'Review'} · {name}
                             </p>
                         ))}
@@ -352,9 +384,7 @@ export default function Detail({
                 </>
             )}
             {tab === 'settings' && !p.settings.provision && (!observed || !live || observed.issue) && (
-                <p className="rounded-lg bg-amber-50 p-4 text-amber-900">
-                    Scan this server again to edit the project mapping.
-                </p>
+                <p className="surface p-4">Scan this server again to edit the project mapping.</p>
             )}
             {tab === 'settings' && (
                 <div className="surface flex gap-4 p-4">

@@ -2,10 +2,11 @@ import { unlock } from './SudoSession';
 import { postLocal } from './Manage';
 import { Link } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
-import { Activity, CheckCircle2, ChevronDown, ChevronUp, CircleAlert, LoaderCircle, X } from 'lucide-react';
+import { Activity, ChevronDown, ChevronUp, LockKeyhole, LoaderCircle } from 'lucide-react';
 
 type EventRow = { at: string; stage: string; status: string };
 export type Task = {
+    background?: boolean;
     cancellable?: boolean;
     nextAction?: string;
     id: string;
@@ -17,15 +18,21 @@ export type Task = {
     finished?: string;
     events: EventRow[];
 };
+export function liveTasks(received: Task[]) {
+    return received.filter(
+        (t) =>
+            !t.finished && !t.background && t.events.length && (t.cancellable || t.events.at(-1)?.status !== 'queued'),
+    );
+}
 let cached: Task[] = [];
-const hidden = new Set<string>();
+
 let collapsed = false;
 export function duration(ms: number) {
     const seconds = Math.max(0, Math.floor(ms / 1000));
     return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 export default function LiveActivity({ server }: { server?: { id: number; name: string } }) {
-    const [tasks, setTasks] = useState(cached);
+    const [tasks, setTasks] = useState<Task[]>([]);
     const [now, tick] = useState(Date.now);
     const [open, expand] = useState(!collapsed);
     const [offline, disconnect] = useState(false);
@@ -36,10 +43,11 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
             try {
                 const response = await fetch('/activity/live', { signal: controller.signal, cache: 'no-store' });
                 if (!response.ok) throw Error();
-                const rows: Task[] = await response.json();
-                if (!Array.isArray(rows)) throw Error();
+                const received: Task[] = await response.json();
+                if (!Array.isArray(received)) throw Error();
                 if (controller.signal.aborted) return;
-                if (rows.some((t) => !cached.some((c) => c.id === t.id) && !t.finished)) {
+                const rows = liveTasks(received);
+                if (rows.some((t) => !cached.some((c) => c.id === t.id))) {
                     collapsed = false;
                     expand(true);
                 }
@@ -61,22 +69,7 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
             window.clearTimeout(timer);
         };
     }, []);
-    const visible = tasks
-        .filter(
-            (t) =>
-                !hidden.has(t.id) &&
-                (!t.finished ||
-                    (t.events.at(-1)?.status === 'blocked' &&
-                        !tasks.some(
-                            (other) =>
-                                other.serverId === t.serverId &&
-                                other.title === t.title &&
-                                Date.parse(other.started) > Date.parse(t.started),
-                        )) ||
-                    ['unknown', 'failed'].includes(t.events.at(-1)?.status ?? '') ||
-                    now - Date.parse(t.finished) < 8000),
-        )
-        .sort((a, b) => Number(!!a.finished) - Number(!!b.finished));
+    const visible = tasks;
     if (!visible.length) return null;
     const current = visible[0];
     return (
@@ -108,13 +101,7 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                     {visible.map((t) => {
                         const last = t.events[t.events.length - 1];
                         const needsAccess = last.status === 'unlock';
-                        const Icon = needsAccess
-                            ? CircleAlert
-                            : !t.finished
-                              ? LoaderCircle
-                              : last.status === 'success'
-                                ? CheckCircle2
-                                : CircleAlert;
+                        const Icon = needsAccess ? LockKeyhole : LoaderCircle;
                         return (
                             <section className="space-y-2 p-4" key={t.id}>
                                 <div className="flex items-center gap-2 text-xs text-slate-500">
@@ -126,38 +113,16 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                                         </Link>
                                     )}
                                     <span className="ml-auto tabular-nums">
-                                        {duration((t.finished ? Date.parse(t.finished) : now) - Date.parse(t.started))}
+                                        {duration(now - Date.parse(t.started))}
                                     </span>
-                                    {t.finished && (
-                                        <button
-                                            aria-label={'Dismiss ' + t.title}
-                                            onClick={() => {
-                                                hidden.add(t.id);
-                                                tick(Date.now() + 1);
-                                            }}
-                                        >
-                                            <X size={15} />
-                                        </button>
-                                    )}
                                 </div>
                                 <h3 className="break-words font-semibold">{t.title}</h3>
-                                <div
-                                    role="status"
-                                    className={
-                                        'flex items-start gap-2 ' +
-                                        (needsAccess ||
-                                        last.status === 'waiting' ||
-                                        (t.finished && last.status !== 'success')
-                                            ? 'text-amber-700'
-                                            : 'text-teal-700')
-                                    }
-                                >
+                                <div role="status" className="flex items-start gap-2 text-blue-700">
                                     <Icon
                                         className={
-                                            'mt-0.5 shrink-0 ' +
-                                            (!needsAccess && !t.finished && last.status !== 'waiting'
-                                                ? 'animate-spin'
-                                                : '')
+                                            needsAccess || last.status === 'waiting'
+                                                ? 'shrink-0'
+                                                : 'shrink-0 animate-spin'
                                         }
                                         size={16}
                                     />
@@ -176,29 +141,6 @@ export default function LiveActivity({ server }: { server?: { id: number; name: 
                                     )}
                                 </div>
                                 {needsAccess && <AccessButton server={t.serverId} />}
-                                {t.nextAction && (
-                                    <Link
-                                        className="text-teal-700"
-                                        href={t.operationId ? '/operations/' + t.operationId : '/operations'}
-                                    >
-                                        {t.nextAction} →
-                                    </Link>
-                                )}
-                                <details className="break-words">
-                                    <summary className="cursor-pointer text-xs text-slate-500">
-                                        Step history · {t.events.length}
-                                    </summary>
-                                    <ol className="mt-2 space-y-1 text-xs">
-                                        {t.events.map((e, i) => (
-                                            <li className="flex gap-2" key={i}>
-                                                <time className="text-slate-500 tabular-nums">
-                                                    {duration(Date.parse(e.at) - Date.parse(t.started))}
-                                                </time>
-                                                {e.stage}
-                                            </li>
-                                        ))}
-                                    </ol>
-                                </details>
                             </section>
                         );
                     })}

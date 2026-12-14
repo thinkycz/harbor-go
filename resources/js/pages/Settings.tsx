@@ -7,7 +7,7 @@ import { Panel } from '../components/Resources';
 
 export default function Settings() {
     const form = useForm({ ...useDefaults() });
-    function field(key: keyof typeof form.data, label: string, placeholder = '') {
+    function field(key: Exclude<keyof typeof form.data, 'incidentNotifications'>, label: string, placeholder = '') {
         return (
             <label>
                 {label}
@@ -29,6 +29,16 @@ export default function Settings() {
                     form.post('/settings');
                 }}
             >
+                <Panel title="Notifications">
+                    <label className="flex items-center gap-3 p-5">
+                        <input
+                            type="checkbox"
+                            checked={form.data.incidentNotifications}
+                            onChange={(e) => form.setData('incidentNotifications', e.target.checked)}
+                        />
+                        Notify me on this Mac when a scan finds a new critical incident or confirms recovery.
+                    </label>
+                </Panel>
                 <Panel title="New SSH connections">
                     <div className="grid gap-4 p-5 sm:grid-cols-2">
                         {field('username', 'User', 'SSH config or local user')}

@@ -4,6 +4,28 @@
 
 Complete each milestone in order. Check off a task when its behavior and tests pass. Under each milestone record the date, revision, checks, redacted evidence and any remaining blockers. Keep live checks separate from local tests. A checklist entry does not authorize a production change.
 
+## Phase one UX priority · Quiet startup and live activity
+
+Address this before adding dashboard alerts. Users should be able to tell what is running, what finished and what needs their attention without dismissing routine updates.
+
+- [x] Keep automatic startup scans in the background. Show a neutral “Checking server…” beside the affected server while it runs, then show the last checked time. Background checks must never open or expand Live activity. Identify automatic work at its source, independent of display text.
+- [x] Show only meaningful, currently running operations in Live activity. Use the same filtered list for the count, collapsed summary and expanded panel. Show the current step, elapsed time and relevant controls. Keep step history in Activity. Preserve access to cancellation and any required approval or unlock.
+- [x] Remove each finished task on the first update that reports completion, regardless of outcome. Remove the eight-second grace period and persistent finished rows. Close the panel when empty. Reopening Harbor or navigating between pages must not bring back finished tasks.
+- [ ] Keep outcomes in Activity. Surface unresolved issues on the dashboard and affected server or website, with a specific explanation and action. For example, “3 checks need administrator access” can link to “Unlock and check again”. Reserve warnings for verified problems. Avoid generic retry instructions after a completed refresh. Make blocked tasks that need input reachable outside Live activity.
+- [ ] Verify in the lab with successful, partially restricted and failed startup scans, a manual refresh, concurrent deployments finishing separately, cancellation, blocked access and navigation. Confirm startup stays quiet, counts match running work, no dismissal is needed, and genuine failures and recovery actions remain easy to find. Check light and dark appearances.
+
+## Roadmap verification · 14 December 2026
+
+Working tree based on `eddcf95`. The desktop lab verified a silent startup panel, available unlock controls, separate session and background access, the website wizard, search and both themes. Go lifecycle tests and rendered component checks cover concurrent tasks, completion and cancellation. The full startup matrix above still needs interactive testing.
+
+- [x] Separate redirect confirmation from operational failures in saved inventory, dashboard and MCP results. Keep exact URL expectations and recheck after approval. Legacy hostname-only results with multiple possible URLs require manual selection.
+- [x] Register 67 MCP tools, document the [capability map](agent-capabilities.md) and check web write handlers in CI. The disposable Ubuntu MCP test covers regular and administrator command execution, separate denial, reviewed output and provisioning. The app suite also exercises deployment and rollback.
+- [x] Run `bash scripts/verify.sh`, `bash scripts/acceptance.sh codex` and `bash scripts/acceptance.sh app`. The disposable app suite passed static, PHP, Go, export and Next.js deployment drills, migration recovery and restore checks. The final local verification also covers changes made during the lab runs.
+- [ ] Verify every workflow variant through the packaged bridge and desktop, including complete redirect review and recovery after a disconnected custom command. Route coverage alone cannot prove behavioral parity.
+- [ ] Finish the visual and keyboard review across all pages. Verify the signed and notarized release on a clean Mac with a Developer ID identity.
+
+The development app uses a separate laboratory profile. No production installation, server configuration change or Forge retirement is part of this verification.
+
 ## Engineering baseline
 
 - Start from the existing Go module and Inertia app. Locate matching docs with `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh`. At planning time the framework is v0.2.0. Read the relevant guides and project skills before each slice.

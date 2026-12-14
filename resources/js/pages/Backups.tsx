@@ -144,8 +144,8 @@ export default function Backups({
                             {files.filter((f) => f.verified && f.key).length} of {files.length} snapshots verified
                         </strong>
                         <p>
-                            Test existing backups and create a fresh, restore-tested backup for each eligible site on
-                            this Mac.
+                            The next automatic backup runs before deployment. Review all sites to test existing backups
+                            and create a fresh recovery point for each eligible website on this Mac.
                         </p>
                     </div>
                     <button disabled={busy} onClick={() => void verify()}>
@@ -181,6 +181,11 @@ export default function Backups({
                                     )}
                                     {f && rows[0] !== f && ' · Newest snapshot needs review'}
                                 </summary>
+                                <p className="mt-3 text-sm text-slate-500">
+                                    Latest snapshot · {rows.length ? time(rows[0].created) : 'None saved'} · Restore
+                                    tested · {f ? time(f.verified) : 'Not verified'} ·{' '}
+                                    {retention ? 'Keep ' + retention : 'Keep all'}
+                                </p>
                                 {f ? (
                                     <>
                                         <p>

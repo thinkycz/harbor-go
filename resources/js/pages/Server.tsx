@@ -1,5 +1,6 @@
 import { Software } from '../components/Software';
 import { useState } from 'react';
+import Handover from '../components/Handover';
 import ServerSetup from '../components/ServerSetup';
 import AdminTasks, { administer } from '../components/AdminTasks';
 
@@ -28,6 +29,7 @@ const sections: Record<string, [string, string[]]> = {
     software: ['Software', []],
 
     monitoring: ['Monitoring', []],
+    handover: ['Forge handover', []],
     services: ['Services', ['supervisor', 'systemd']],
     security: ['Security', ['security']],
     maintenance: ['Maintenance', ['maintenance', 'runtimes']],
@@ -46,6 +48,7 @@ export default function Server({
     server,
     inventory,
     operations,
+    releaseMarkers = [],
     websites = {},
     audits = [],
 }: {
@@ -55,6 +58,7 @@ export default function Server({
     server: Machine;
     inventory: Observation[];
     operations: Operation[];
+    releaseMarkers?: Operation[];
     websites?: Record<string, number>;
     audits?: Operation[];
 }) {
@@ -73,7 +77,16 @@ export default function Server({
         <Shell
             hasAccessAction={restricted}
             title={title}
-            subtitle={server.name + ' · ' + server.remoteUser + '@' + server.host}
+            subtitle={
+                server.name +
+                ' · ' +
+                server.remoteUser +
+                '@' +
+                server.host +
+                (operations.some((o) => o.kind === 'Server scan' && ['running', 'queued'].includes(o.status))
+                    ? ' · Checking…'
+                    : '')
+            }
             action={!restricted && section !== 'settings' && <Scan server={server.id} />}
         >
             {readiness && (section === 'overview' || section === 'software') && (
@@ -132,8 +145,10 @@ export default function Server({
                         </div>
                     </Panel>
                 </>
+            ) : section === 'handover' ? (
+                <Handover key={server.id} server={server.id} />
             ) : section === 'monitoring' ? (
-                <Monitoring server={server} inventory={inventory} />
+                <Monitoring releases={releaseMarkers} server={server} inventory={inventory} />
             ) : kinds.length ? (
                 <>
                     {section === 'certificates' && (
@@ -228,7 +243,15 @@ export default function Server({
                                     <span className="min-w-0 flex-1 break-all">
                                         {event.section} · {event.name}
                                     </span>
-                                    <span>{time(event.at)}</span>
+                                    <span>
+                                        {event.expectedStatus && 'HTTP ' + event.expectedStatus + ' · '}
+                                        {event.lastObserved && event.lastObserved !== event.at
+                                            ? 'First seen ' +
+                                              time(event.at) +
+                                              ' · Last seen ' +
+                                              time(event.lastObserved)
+                                            : time(event.at)}
+                                    </span>
                                 </div>
                             ))}
                     </details>
@@ -254,7 +277,7 @@ function Attention({ attention, server, routes }: { attention: Issue[]; server: 
         .map((i) => [i.check, i.detail, i.tab, i.nextAction]);
     return (
         <Panel
-            title={issues.length ? 'Needs attention' : 'Website health'}
+            title={issues.length ? 'Checks to review' : 'Website health'}
             action={
                 <Link className="quick" href={'/servers/' + server + '/projects'}>
                     {stale ? 'Check routes' : (routes?.items.length ?? 0) - down.length + ' healthy routes'} →
