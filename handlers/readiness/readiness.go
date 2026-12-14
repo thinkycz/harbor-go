@@ -1,0 +1,430 @@
+package readiness
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"app/models"
+	"go.laravel.com/date"
+	"go.laravel.com/model"
+	"go.laravel.com/web"
+)
+
+type Check struct {
+	EvidenceScope string `json:"evidenceScope,omitempty"`
+	Key           string `json:"key"`
+	Label         string `json:"label"`
+	Passed        bool   `json:"passed"`
+	Manual        bool   `json:"manual"`
+	Detail        string `json:"detail"`
+}
+type Group struct {
+	ID     int64   `json:"id"`
+	Name   string  `json:"name"`
+	Scope  string  `json:"scope"`
+	Checks []Check `json:"checks"`
+}
+type Report struct {
+	Decision string  `json:"decision"`
+	Blockers int     `json:"blockers"`
+	Groups   []Group `json:"groups"`
+}
+
+func (g *Group) add(key, label string, ok bool, detail string) {
+	g.Checks = append(g.Checks, Check{Key: key, Label: label, Passed: ok, Detail: detail})
+}
+func (g *Group) witness(key, label string, records []models.HandoverCheck, now time.Time) {
+	c := Check{Key: key, Label: label, Manual: true, Detail: "Evidence required"}
+	for _, e := range records {
+		if e.ProjectID != g.ID || e.Criterion != key {
+			continue
+		}
+		if e.Reference != "" {
+			c.Detail = e.Reference + " · " + e.CreatedAt.Format("2006-01-02")
+			c.Passed = e.Scope == g.Scope && !e.CreatedAt.After(now) && now.Sub(e.CreatedAt) < 90*24*time.Hour
+			if !c.Passed {
+				c.Detail = "Review again · " + c.Detail
+			}
+		}
+		break
+	}
+	g.Checks = append(g.Checks, c)
+}
+func scope(v ...any) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintln(v...)))) }
+func Build(ctx context.Context, s models.Server) (Report, error) {
+	var out Report
+	now := date.Now(ctx)
+	projects, err := model.Query[models.Project]().WhereEq("server_id", s.ID).OrderBy("name").Get(ctx)
+	if err != nil {
+		return out, err
+	}
+	rows, err := model.Query[models.Observation]().WhereEq("server_id", s.ID).Get(ctx)
+	if err != nil {
+		return out, err
+	}
+	records, err := model.Query[models.HandoverCheck]().WhereEq("server_id", s.ID).OrderByDesc("id").Get(ctx)
+	if err != nil {
+		return out, err
+	}
+	inv := map[string][]models.Resource{}
+	for _, o := range rows {
+		if o.CheckedAt != nil && o.Issue == "" && !o.CheckedAt.After(now) && now.Sub(*o.CheckedAt) <= 15*time.Minute {
+			inv[o.Kind] = o.Items.V
+		}
+	}
+	reviews, err := model.Query[models.ProjectReview]().WhereEq("server_id", s.ID).OrderByDesc("id").Get(ctx)
+	if err != nil {
+		return out, err
+	}
+	latest := map[int64]map[string]models.ProjectReview{}
+	for _, v := range reviews {
+		if latest[v.ProjectID] == nil {
+			latest[v.ProjectID] = map[string]models.ProjectReview{}
+		}
+		if latest[v.ProjectID][v.Area].ID == 0 {
+			latest[v.ProjectID][v.Area] = v
+		}
+	}
+	server := Group{Name: s.Name, Scope: scope(s.ID, s.Host, s.Port, s.RemoteUser, s.KeyPath)}
+	complete := true
+	for _, k := range []string{"projects", "nginx", "certificates", "publicHTTP", "monitoring", "diagnostics", "systemCron", "systemd", "supervisor"} {
+		if len(inv[k]) == 0 {
+			complete = false
+		}
+	}
+	server.add("inventory", "Fresh inventory", complete, "Scan within 15 minutes. Resolve missing or failed collectors.")
+	coveredSites, retained := applicationCoverage(projects, inv["projects"])
+	server.add("coverage", "All detected applications adopted", coveredSites, fmt.Sprintf("%d adopted · %d detected · %d retained checkouts", len(projects), len(inv["projects"]), retained))
+	jobs := 0
+	for _, v := range inv["systemCron"] {
+		if v["task"] == "Certificate renewal" {
+			jobs++
+		}
+	}
+	server.add("schedules", "Legacy renewal jobs retired", jobs == 0 && len(inv["systemCron"]) > 0, fmt.Sprintf("%d legacy schedules", jobs))
+	for _, pair := range [][2]string{{"console", "Provider recovery session tested"}, {"ssh", "SSH ownership and interactive administration verified"}, {"dependencies", "Cron, database grants and Forge dependencies reconciled"}, {"queues", "Worker processing and scheduled work verified"}, {"terms", "Account terms, billing and disconnection effects reviewed"}} {
+		server.witness(pair[0], pair[1], records, now)
+	}
+	monitor := models.Resource{}
+	for _, v := range inv["monitoring"] {
+		if v["name"] == "Monitor" {
+			monitor = v
+		}
+	}
+
+	stamp, _ := strconv.ParseInt(monitor["checked"], 10, 64)
+	elapsed := now.Sub(time.Unix(stamp, 0))
+	supervised := len(inv["supervisor"]) > 0
+	for _, worker := range inv["supervisor"] {
+		supervised = supervised && worker["state"] == "RUNNING" && slices.Contains(strings.Fields(monitor["workerNames"]), worker["name"])
+	}
+	schedules := 0
+	for _, item := range inv["systemCron"] {
+		if item["task"] == "Laravel scheduler" {
+			schedules++
+			root := strings.TrimSuffix(item["directory"], "/")
+			supervised = supervised && slices.Contains(strings.Fields(monitor["schedulerNames"]), root[strings.LastIndex(root, "/")+1:])
+		}
+	}
+	for _, unit := range []string{"nginx.service", "mysql.service", "redis-server.service", "cron.service", "supervisor.service", "certbot.timer"} {
+		supervised = supervised && slices.Contains(strings.Fields(monitor["serviceNames"]), unit)
+	}
+	for _, project := range projects {
+		if project.Kind == "Laravel PHP" {
+			unit := "php" + project.Settings.V["php"] + "-fpm.service"
+			supervised = supervised && slices.Contains(strings.Fields(monitor["serviceNames"]), unit)
+		}
+	}
+	fresh := monitor["mode"] == "local" && monitor["timerCovered"] == "yes" && elapsed >= 0 && elapsed <= 15*time.Minute
+	server.add("monitoring", "Live monitoring, workers and scheduled services", supervised && schedules > 0 && fresh && operational(monitor, inv["monitoring"]), "Open Monitoring and resolve incidents. Confirm local samples are less than 15 minutes old.")
+	for _, name := range strings.Fields(monitor["renewalHosts"]) {
+		matched := false
+		for _, cert := range inv["certificates"] {
+			if slices.Contains(strings.Fields(cert["domains"]), name) {
+				for _, p := range projects {
+					if slices.Contains(strings.Fields(cert["domains"]), p.Domain) {
+						matched = true
+					}
+				}
+			}
+		}
+		if !matched {
+			server.add("alias-"+name, "Review certificate coverage for "+name, false, "Link the hostname to a managed website or correct the monitor configuration.")
+		}
+	}
+	out.Groups = append(out.Groups, server)
+	seen := map[string]bool{}
+	for _, p := range projects {
+		live := models.Resource{}
+		for _, v := range inv["projects"] {
+			if v["root"] == p.Root {
+				live = v
+			}
+		}
+		ds, err := model.Query[models.Deployment]().WhereEq("project_id", p.ID).OrderByDesc("id").Limit(1).Get(ctx)
+		if err != nil {
+			return out, err
+		}
+		var d models.Deployment
+		if len(ds) > 0 {
+			d = ds[0]
+		}
+		g := Group{Name: p.Name, ID: p.ID, Scope: scope(server.Scope, p.ID, p.Domain, p.Repo, p.Branch, p.Root, live["revision"], live["current"], p.Settings.V["trigger"], p.Settings.V["workflow"])}
+		if key := p.Settings.V["deployKey"]; key != "" {
+			g.Scope = scope(g.Scope, key)
+		}
+		if p.Settings.V["interactive"] == "postgres" && d.ID == 0 && live["revision"] != "" && live["owner"] == p.Owner && !seen[p.Root] {
+			g.Scope = scope(g.Scope, live["revision"])
+			g.witness("release", "Compare the live release "+live["revision"]+" with the published commit", records, now)
+		} else {
+			g.add("release", "Live Harbor revision", !seen[p.Root] && d.Status == "success" && d.Revision != "" && (d.Revision == live["revision"] || p.Settings.V["interactive"] == "postgres" && len(live["revision"]) == 12 && strings.HasPrefix(d.Revision, live["revision"])) && d.Candidate != "" && d.Candidate == live["current"] && p.Owner == live["owner"] && !strings.HasPrefix(p.Settings.V["workflow"], "blocked-"), live["revision"])
+		}
+		seen[p.Root] = true
+		if p.Settings.V["trigger"] == "" && p.Settings.V["interactive"] == "postgres" {
+			g.witness("independent", "Confirm this site has no external deployment trigger", records, now)
+		} else {
+			g.add("trigger", "No competing deployments", slices.Contains([]string{"paused", "none"}, p.Settings.V["trigger"]), "Disable external deployment triggers and update website settings.")
+		}
+		route := false
+		for _, v := range inv["publicHTTP"] {
+			if v["name"] == p.Domain && v["state"] == "Healthy" && v["scheme"] == "https" {
+				route = true
+			}
+		}
+		g.add("route", "Public HTTPS route", route && slices.Contains(strings.Fields(live["domains"]), p.Domain) && !strings.HasSuffix(p.Domain, ".on-forge.com"), p.Domain)
+		cert := models.Resource{}
+		for _, v := range inv["certificates"] {
+			if slices.Contains(strings.Fields(v["domains"]), p.Domain) {
+				cert = v
+				break
+			}
+		}
+		active := cert["timer"] == "Enabled" && cert["renewalFailure"] == "" && cert["review"] == "" && cert["renewal"] == "Certbot deploy hook" && slices.Contains(strings.Split(cert["localTLS"], " · "), p.Domain+" Verified")
+		for _, name := range strings.Fields(cert["domains"]) {
+			active = active && slices.Contains(strings.Split(cert["localTLS"], " · "), name+" Verified")
+		}
+		g.add("tls", "Independent certificate and active timer", active, cert["localTLS"]+" "+cert["renewalFailure"])
+		g.add("rehearsal", "Independent renewal tested", active && rehearsed(cert, now), "Run a staging renewal in Certificates and verify all names.")
+		g.add("monitor", "Monitor covers route and all certificate names", active && covered(monitor, p.Domain, cert["domains"]), cert["domains"])
+		if p.Kind == "Laravel PHP" {
+			dbReview := latest[p.ID]["database"]
+			policy := latest[p.ID]["schedule"]
+			expected := models.ReviewScope(s, p)
+			valid := dbReview.State == "verified" && dbReview.Scope == expected && dbReview.Generation != "" && dbReview.Generation == live["databaseGeneration"] && live["current"] == p.Settings.V["current"] && !dbReview.CreatedAt.After(now) && now.Sub(dbReview.CreatedAt) < 90*24*time.Hour
+			detail := "Open Databases to prepare separate runtime and migration logins"
+			if dbReview.ID != 0 {
+				detail = fmt.Sprintf("%s · %s (data) · %s (schema changes) · %s", dbReview.DatabaseName, dbReview.Runtime, dbReview.Migration, dbReview.State)
+				if !valid {
+					detail += " · Verify both releases and refresh inventory"
+				}
+				g.Scope = scope(g.Scope, dbReview.ID, live["databaseGeneration"])
+			}
+			g.add("database", "Scoped runtime and migration accounts", valid, detail)
+			active := false
+			for _, job := range inv["systemCron"] {
+				dir := strings.TrimSuffix(job["directory"], "/")
+				if job["task"] == "Laravel scheduler" && (dir == p.Root || dir == p.Root+"/current") {
+					active = true
+				}
+			}
+			if policy.ID != 0 {
+				label := map[string]string{"active": "Expected active", "inactive": "Intentionally inactive", "review": "Review required"}[policy.State]
+				match := policy.Scope == expected && len(inv["systemCron"]) > 0 && ((policy.State == "active" && active) || (policy.State == "inactive" && !active))
+				if !match {
+					label += " · Compare the declared policy with current cron entries"
+				}
+				g.add("schedulePolicy", "Scheduler policy", match, label)
+			}
+		}
+		for _, pair := range [][2]string{{"git", "Independent repository access verified"}, {"recovery", "Rollback and shared files verified"}, {"resources", "Application data, workers and schedules verified"}} {
+			g.witness(pair[0], pair[1], records, now)
+		}
+		out.Groups = append(out.Groups, g)
+	}
+	for _, g := range out.Groups {
+		for _, c := range g.Checks {
+			if !c.Passed {
+				out.Blockers++
+			}
+		}
+	}
+	out.Decision = "NO-GO"
+	if out.Blockers == 0 {
+		out.Decision = "GO"
+	}
+	return out, nil
+}
+func covered(m models.Resource, domain, names string) bool {
+	if m["timerCovered"] != "yes" || !slices.Contains(strings.Fields(m["routeHosts"]), domain) {
+		return false
+	}
+	for _, n := range strings.Fields(names) {
+		if !slices.Contains(strings.Fields(m["renewalHosts"]), n) || !slices.Contains(strings.Fields(m["routeHosts"]), n) {
+			return false
+		}
+	}
+	return names != ""
+}
+func Show(r *web.Request) *web.Response {
+	s, err := model.FromRoute[models.Server](r, "server")
+	if err != nil {
+		return web.Fail(err)
+	}
+	report, err := Build(r, s)
+	if err != nil {
+		return web.Fail(err)
+	}
+	return web.JSON(report).WithHeader("Cache-Control", "no-store")
+}
+func Store(r *web.Request) *web.Response {
+	s, err := model.FromRoute[models.Server](r, "server")
+	if err != nil {
+		return web.Fail(err)
+	}
+	f, err := r.Bind[struct {
+		ProjectID      int64  `json:"projectId"`
+		Key            string `json:"key"`
+		Scope          string `json:"scope"`
+		Reference      string `json:"reference"`
+		Evidence       string `json:"evidence"`
+		ConfirmOffline bool   `json:"confirmOffline"`
+		Revoke         bool   `json:"revoke"`
+	}]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	if f.Revoke {
+		f.Reference = ""
+	} else if f.Key != "offline" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{2,79}$`).MatchString(f.Reference) {
+		return web.Invalid("reference", "Enter a private record label without credentials.")
+	}
+	report, err := Build(r, s)
+	if err != nil {
+		return web.Fail(err)
+	}
+	for _, g := range report.Groups {
+		if g.ID != f.ProjectID {
+			continue
+		}
+		for _, c := range g.Checks {
+			expected := g.Scope
+			if c.EvidenceScope != "" {
+				expected = c.EvidenceScope
+			}
+			if c.Manual && c.Key == f.Key && expected == f.Scope {
+				if c.Key == "offline" && !f.Revoke {
+					f.Reference = reviewedSamples(f.Evidence, g.Scope, expected, date.Now(r))
+					if f.Reference == "" || !f.ConfirmOffline {
+						return web.Invalid("reference", "Review the scoped observation report and confirm Harbor stayed offline.")
+					}
+				}
+				e := models.HandoverCheck{ServerID: s.ID, ProjectID: g.ID, Scope: expected, Criterion: c.Key, Reference: f.Reference}
+				if err := model.Create(r, &e); err != nil {
+					return web.Fail(err)
+				}
+				return web.JSON(e).WithHeader("Cache-Control", "no-store")
+			}
+		}
+	}
+	return web.Invalid("key", "Refresh the checklist. Only manual checks can be recorded.")
+}
+
+// Observation and renewal run in parallel. The offline check can only be signed after the interval.
+func BeforeObservation(report Report) error {
+	for _, g := range report.Groups {
+		for _, c := range g.Checks {
+			if !c.Passed && !slices.Contains([]string{"rotation", "observation", "offline", "terms"}, c.Key) {
+				return fmt.Errorf("complete %s · %s before starting observation", g.Name, c.Label)
+			}
+		}
+	}
+	if len(report.Groups) < 2 {
+		return fmt.Errorf("missing project coverage")
+	}
+	return nil
+}
+
+func applicationCoverage(projects []models.Project, rows []models.Resource) (bool, int) {
+	remaining := map[string]models.Resource{}
+	for _, row := range rows {
+		remaining[row["root"]] = row
+	}
+	if len(remaining) != len(rows) || len(projects) == 0 {
+		return false, 0
+	}
+	retained := 0
+	for _, p := range projects {
+		live, ok := remaining[p.Root]
+		if !ok {
+			return false, retained
+		}
+		delete(remaining, p.Root)
+		root := p.Settings.V["legacyRoot"]
+		if root == "" {
+			continue
+		}
+		old, ok := remaining[root]
+		if !ok || old["sites"] != "" || old["domains"] != "" || old["owner"] != p.Owner || old["current"] != root ||
+			old["revision"] == "" || old["revision"] != p.Settings.V["legacyRevision"] || live["sites"] != p.Domain ||
+			live["environment"] != root+"/.env" || live["storage"] != root+"/storage" {
+			return false, retained
+		}
+		delete(remaining, root)
+		retained++
+	}
+	return len(remaining) == 0, retained
+}
+
+func servedRotation(name string, certificates []models.Resource, now time.Time) bool {
+	valid := false
+	for _, c := range certificates {
+		if !slices.Contains(strings.Fields(c["domains"]), name) {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, c["lastRenewal"])
+		fingerprint := regexp.MustCompile("^[a-f0-9]{64}$")
+		if valid || err != nil || at.After(now) || !fingerprint.MatchString(c["fingerprint"]) || !fingerprint.MatchString(c["previousFingerprint"]) || c["fingerprint"] == c["previousFingerprint"] || c["renewal"] != "Certbot deploy hook" || c["timer"] != "Enabled" || c["renewalFailure"] != "" || c["review"] != "" || !slices.Contains(strings.Split(c["localTLS"], " · "), name+" Verified") {
+			return false
+		}
+		valid = true
+	}
+	return valid
+}
+
+func rehearsed(cert models.Resource, now time.Time) bool {
+	at, err := time.Parse(time.RFC3339Nano, cert["simulation"])
+	if err != nil || at.After(now) || now.Sub(at) > 90*24*time.Hour || cert["timer"] != "Enabled" || cert["renewal"] != "Certbot deploy hook" || cert["review"] != "" || cert["renewalFailure"] != "" || cert["fingerprint"] == "" {
+		return false
+	}
+	for _, name := range strings.Fields(cert["domains"]) {
+		if !slices.Contains(strings.Split(cert["localTLS"], " · "), name+" Verified") {
+			return false
+		}
+	}
+	return cert["domains"] != ""
+}
+
+func operational(m models.Resource, rows []models.Resource) bool {
+	if m["state"] == "Healthy" {
+		return true
+	}
+	if m["state"] != "Degraded" {
+		return false
+	}
+	warnings := 0
+	for _, row := range rows {
+		if strings.HasPrefix(row["name"], "Incident ") {
+			if !regexp.MustCompile(`^Disk warning \([0-9]{1,2}%\)$`).MatchString(row["detail"]) {
+				return false
+			}
+			warnings++
+		}
+	}
+	return warnings == 1
+}

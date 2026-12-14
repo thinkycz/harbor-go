@@ -1,0 +1,16 @@
+[Unit]
+Description=Harbor public availability and certificate checks
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/harbor/continuity.py monitor
+StateDirectory=harbor-continuity
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/harbor-status
+ProtectHome=read-only
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=4min

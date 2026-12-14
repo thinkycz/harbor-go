@@ -1,0 +1,309 @@
+import { useState } from 'react';
+import ServerSetup from '../components/ServerSetup';
+import AdminTasks, { administer } from '../components/AdminTasks';
+
+import RenewalReview from '../components/RenewalReview';
+import { Access, Monitoring } from '../components/Continuity';
+import Diagnostics from '../components/Diagnostics';
+
+import Connection from '../components/Connection';
+import Manage from '../components/Manage';
+import { Link, router } from '@inertiajs/react';
+import Shell, { useSection } from '../layouts/Shell';
+import {
+    Panel,
+    Metrics,
+    Scan,
+    History,
+    time,
+    useRefresh,
+    type Machine,
+    type Observation,
+    type Operation,
+} from '../components/Resources';
+
+const sections: Record<string, [string, string[]]> = {
+    overview: ['Overview', []],
+
+    monitoring: ['Monitoring', []],
+    services: ['Services', ['supervisor', 'systemd']],
+    security: ['Security', ['security']],
+    maintenance: ['Maintenance', ['maintenance', 'runtimes']],
+    databases: ['Databases', ['mysql', 'postgresql']],
+    scheduler: ['Scheduler', ['cron', 'projectCron', 'systemCron', 'rootCron']],
+    websites: ['Websites', ['nginx']],
+    certificates: ['Certificates', ['certificates']],
+    settings: ['Server settings', []],
+};
+
+type Issue = { check: string; detail: string; tab: string; nextAction: string };
+export default function Server({
+    attention = [],
+    server,
+    inventory,
+    operations,
+    websites = {},
+    audits = [],
+}: {
+    attention?: Issue[];
+    server: Machine;
+    inventory: Observation[];
+    operations: Operation[];
+    websites?: Record<string, number>;
+    audits?: Operation[];
+}) {
+    const current = useSection('overview');
+    const section = Object.hasOwn(sections, current) ? current : 'overview';
+    const [title, kinds] = sections[section] ?? sections.overview;
+    const health = inventory.find((i) => i.kind === 'health');
+    const restricted =
+        ['overview', 'databases', 'scheduler', 'security'].includes(section) &&
+        attention.some((i) => i.check === 'administrator');
+    const h = health?.items[0];
+    const active = operations.some((o) => ['queued', 'running'].includes(o.status));
+    useRefresh(30000, !active && section === 'overview', server.id);
+    useRefresh(1500, active && section !== 'settings');
+    return (
+        <Shell
+            hasAccessAction={restricted}
+            title={title}
+            subtitle={server.name + ' · ' + server.remoteUser + '@' + server.host}
+            action={!restricted && section !== 'settings' && <Scan server={server.id} />}
+        >
+            {(section === 'overview' || section === 'maintenance') && (
+                <ServerSetup server={server} inventory={inventory} />
+            )}
+            {restricted && (
+                <section className="surface flex flex-wrap items-center justify-between gap-3 p-4">
+                    <div>
+                        <strong>Some checks need administrator access</strong>
+                        <p className="text-sm">
+                            Refresh protected database and schedule information. Previous results may be out of date.
+                        </p>
+                    </div>
+                    <Scan privileged server={server.id} />
+                </section>
+            )}
+            {section === 'settings' ? (
+                <>
+                    <Panel title="SSH connection">
+                        <Connection server={server} close={() => router.visit('/servers/' + server.id)} />
+                    </Panel>
+                    <Access audit={audits[0]} server={server.id} inventory={inventory} />
+                    <Panel title="Recovery">
+                        <div className="p-5">
+                            <a className="quick" href={'/servers/' + server.id + '/handover'} download>
+                                Download inventory and recovery guide
+                            </a>
+                        </div>
+                    </Panel>
+                </>
+            ) : section === 'monitoring' ? (
+                <Monitoring server={server} inventory={inventory} />
+            ) : kinds.length ? (
+                <>
+                    {section === 'certificates' && (
+                        <>
+                            <TestRenewals inventory={inventory} server={server.id} websites={websites} />
+                            {inventory.some(
+                                (row) =>
+                                    row.kind === 'systemCron' &&
+                                    row.items.some((item) => item.task === 'Certificate renewal'),
+                            ) && (
+                                <details className="surface">
+                                    <summary className="p-4">Review scheduled certificate jobs</summary>
+                                    <RenewalReview inventory={inventory} audit={audits[0]} />
+                                </details>
+                            )}
+                        </>
+                    )}
+                    {section === 'security' && (
+                        <p>
+                            Read-only review of the SSH account’s authorized_keys file and local UFW status. Verify
+                            console recovery and key ownership before revoking access.
+                        </p>
+                    )}
+                    {section === 'services' && (
+                        <p>
+                            Open a{' '}
+                            <Link className="quick" href={'/servers/' + server.id + '/projects'}>
+                                project
+                            </Link>{' '}
+                            to manage its linked workers.
+                        </p>
+                    )}
+                    <AdminTasks server={server} section={section} />
+                    <Manage
+                        key={section}
+                        server={server}
+                        section={section}
+                        inventory={inventory.filter((i) => kinds.includes(i.kind))}
+                    />
+                    {!inventory.some((i) => kinds.includes(i.kind)) && <p>Run a server scan to load this section.</p>}
+                </>
+            ) : (
+                <>
+                    {health?.issue && (
+                        <p className="rounded bg-amber-50 p-3 text-amber-900">{health.issue} · Last known readings</p>
+                    )}
+                    {h && (
+                        <>
+                            <Metrics
+                                items={[
+                                    ['CPU', h.cpu + '%'],
+                                    ['Memory', h.ram + '%'],
+                                    ['Disk', h.disk + '%'],
+                                    ['Load average', h.load],
+                                ]}
+                            />
+                            <p className="text-slate-500">
+                                {h.os || server.os} · {h.arch} · Uptime {Math.floor(Number(h.uptime) / 3600)} hours ·
+                                Checked {time(health?.checkedAt ?? null)}
+                            </p>
+                        </>
+                    )}
+                    <Attention
+                        routes={inventory.find((i) => i.kind === 'publicHTTP')}
+                        attention={attention}
+                        server={server.id}
+                    />
+                    <Panel
+                        title="Recent activity"
+                        action={
+                            <Link className="quick" href={'/servers/' + server.id + '/projects'}>
+                                View websites →
+                            </Link>
+                        }
+                    >
+                        <History
+                            operations={operations.filter((o, i) => o.kind !== 'Server scan' || i === 0).slice(0, 4)}
+                        />
+                    </Panel>
+                    <details className="surface">
+                        <summary className="p-4 font-medium">Issue history</summary>
+                        {inventory
+                            .flatMap((row) =>
+                                (row.issueHistory ?? []).map((event) => ({ ...event, section: row.kind })),
+                            )
+                            .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+                            .slice(0, 40)
+                            .map((event, i) => (
+                                <div key={i} className="flex flex-wrap gap-3 border-t border-slate-100 p-4 text-sm">
+                                    <strong>{event.state}</strong>
+                                    <span className="min-w-0 flex-1 break-all">
+                                        {event.section} · {event.name}
+                                    </span>
+                                    <span>{time(event.at)}</span>
+                                </div>
+                            ))}
+                    </details>
+                    <details className="surface">
+                        <summary className="p-4 font-medium">Access and technical diagnostics</summary>
+                        <Diagnostics inventory={inventory} />
+                    </details>
+                </>
+            )}
+        </Shell>
+    );
+}
+
+function Attention({ attention, server, routes }: { attention: Issue[]; server: number; routes?: Observation }) {
+    const stale =
+        !routes?.checkedAt ||
+        !!routes.issue ||
+        !routes.items.length ||
+        Date.now() - Date.parse(routes.checkedAt) > 900000;
+    const down = routes?.items.filter((r) => r.state !== 'Healthy') ?? [];
+    const issues = attention
+        .filter((i) => i.check !== 'administrator')
+        .map((i) => [i.check, i.detail, i.tab, i.nextAction]);
+    return (
+        <Panel
+            title={issues.length ? 'Needs attention' : 'Website health'}
+            action={
+                <Link className="quick" href={'/servers/' + server + '/projects'}>
+                    {stale ? 'Check routes' : (routes?.items.length ?? 0) - down.length + ' healthy routes'} →
+                </Link>
+            }
+        >
+            {issues.map(([label, info, tab, action], index) => (
+                <div
+                    key={label + index}
+                    className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 p-4"
+                >
+                    <div>
+                        <strong>{label}</strong>
+                        <p className="text-sm text-slate-500">{info}</p>
+                    </div>
+                    {tab === 'overview' ? (
+                        <Scan server={server} />
+                    ) : (
+                        <Link className="quick" href={'/servers/' + server + '?tab=' + tab}>
+                            {action} →
+                        </Link>
+                    )}
+                </div>
+            ))}
+            {!issues.length && !stale && !down.length && (
+                <p className="p-4 text-teal-700">All checked public routes are responding.</p>
+            )}
+        </Panel>
+    );
+}
+
+function TestRenewals({
+    inventory,
+    websites,
+    server,
+}: {
+    inventory: Observation[];
+    websites: Record<string, number>;
+    server: number;
+}) {
+    const certs = inventory.find((x) => x.kind === 'certificates');
+    const [message, setMessage] = useState('');
+    const [busy, setBusy] = useState(false);
+    const hosts = Object.keys(websites).filter((domain) =>
+        certs?.items.some((c) => c.domains?.split(' ').includes(domain) && c.renewal === 'Certbot deploy hook'),
+    );
+    const [host, select] = useState('');
+    if (!hosts.length || certs?.issue) return null;
+    return (
+        <Panel title="Test automatic renewal">
+            <div className="space-y-3 p-4">
+                <p>
+                    Use a staging certificate to test validation. Your live certificate stays in place. Harbor checks
+                    the timer and served names during the next scan.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                    <select
+                        className="flex-1"
+                        aria-label="Certificate to test"
+                        value={host}
+                        disabled={busy}
+                        onChange={(e) => {
+                            select(e.target.value);
+                            setMessage('');
+                        }}
+                    >
+                        <option value="">Select a website…</option>
+                        {hosts.map((name) => (
+                            <option key={name}>{name}</option>
+                        ))}
+                    </select>
+                    <button
+                        disabled={busy || !websites[host]}
+                        onClick={async () => {
+                            setBusy(true);
+                            setMessage(await administer(server, 'renewal', websites[host]));
+                            setBusy(false);
+                        }}
+                    >
+                        {busy ? 'Testing…' : 'Test renewal'}
+                    </button>
+                </div>
+                <p role="status">{message}</p>
+            </div>
+        </Panel>
+    );
+}

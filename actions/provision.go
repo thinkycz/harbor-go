@@ -1,0 +1,239 @@
+package actions
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"fmt"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
+	"app/services"
+)
+
+//go:embed remote/provision.py
+var provisionScript string
+
+type Preparation struct {
+	Completed   []string `json:"completed,omitempty"`
+	OK          bool     `json:"ok"`
+	Message     string   `json:"message"`
+	PublicKey   string   `json:"publicKey,omitempty"`
+	ID          int64    `json:"id"`
+	OperationID int64    `json:"operationId"`
+}
+
+func validPlan(p models.Plan) bool {
+	if p.Name == "" || len(p.Name) > 100 || !regexp.MustCompile(`^[a-z][a-z0-9_]{1,25}$`).MatchString(p.Owner) {
+		return false
+	}
+	if len(p.Domain) > 253 || !regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`).MatchString(p.Domain) || !regexp.MustCompile(`^git@[a-zA-Z0-9.-]+:[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`).MatchString(p.Repo) || !regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$`).MatchString(p.Branch) {
+		return false
+	}
+	if path.Clean(p.Root) != p.Root || !strings.HasPrefix(p.Root, "/var/www/"+p.Owner+"/") || !regexp.MustCompile(`^/[a-zA-Z0-9_/-]+$`).MatchString(p.Root) {
+		return false
+	}
+	if p.Workers < 0 || p.Workers > 16 || p.Instances < 1 || p.Instances > 8 || p.Database && p.Kind != "Laravel PHP" || p.Static && p.Kind != "Next.js" {
+		return false
+	}
+	if p.SQLite && p.Kind != "Laravel Go" || p.Output != "" && (p.Kind != "Static site" || !regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`).MatchString(p.Output)) {
+		return false
+	}
+	switch p.Kind {
+	case "Laravel PHP":
+		return regexp.MustCompile(`^8\.[0-9]$`).MatchString(p.PHP)
+	case "Laravel Go":
+		return true
+	case "Next.js", "Static site":
+		return p.Workers == 0 && !p.Scheduler
+	}
+	return false
+}
+
+func Provision(ctx context.Context, s models.Server, spec models.Plan, id int64, phase string) (Preparation, error) {
+	return ProvisionPinned(ctx, s, spec, id, phase, "")
+}
+func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id int64, phase, revision string) (Preparation, error) {
+	var attempt models.Provision
+	var op models.Operation
+	var err error
+	if id != 0 {
+		attempt, err = model.Query[models.Provision]().WhereEq("server_id", s.ID).Find(ctx, id)
+		if err != nil {
+			return Preparation{}, err
+		}
+		if attempt.Status == "complete" {
+			return Preparation{Message: "Already provisioned."}, nil
+		}
+		if revision != "" && spec != attempt.Spec.V {
+			return Preparation{Message: "Plan changed"}, nil
+		}
+		spec = attempt.Spec.V
+		op, err = model.Find[models.Operation](ctx, attempt.OperationID)
+		if err != nil {
+			return Preparation{}, err
+		}
+	} else {
+		if !validPlan(spec) || s.ID != spec.ServerID || phase == "finish" {
+			return Preparation{Message: "Verify the user, domain, Git SSH URL, project path and runtime options."}, nil
+		}
+		token := make([]byte, 16)
+		if _, err := rand.Read(token); err != nil {
+			return Preparation{}, err
+		}
+		attempt = models.Provision{ServerID: s.ID, Token: hex.EncodeToString(token), Root: spec.Root, Spec: db.NewJSON(spec), Status: "prepare"}
+	}
+	if phase != "check" && phase != "prepare" && phase != "finish" {
+		return Preparation{Message: "Invalid provisioning phase."}, nil
+	}
+	if phase == "finish" && attempt.Status != "finish" || phase == "prepare" && attempt.Status != "prepare" {
+		return Preparation{Message: "Refresh Projects and resume the current step."}, nil
+	}
+	if phase == "prepare" && id == 0 {
+		now := date.Now(ctx)
+		target := spec.Name
+		if revision != "" {
+			target += " · Codex"
+		}
+		op = models.Operation{ServerID: s.ID, Target: target, Kind: "Create project", StartedAt: &now, Status: "running"}
+		err = db.Transaction(ctx, func(ctx context.Context) error {
+			if err := model.Create(ctx, &op); err != nil {
+				return err
+			}
+			attempt.OperationID = op.ID
+			return model.Create(ctx, &attempt)
+		})
+		if db.IsUniqueViolation(err) {
+			return Preparation{Message: "This path already has a plan. Resume it from Projects."}, nil
+		}
+		if err != nil {
+			return Preparation{}, err
+		}
+	}
+	if phase != "check" {
+		services.LinkOperation(ctx, op.ID)
+	}
+	services.Stage(ctx, map[string]string{"check": "Verify website requirements", "prepare": "Prepare website directories and repository access", "finish": "Verify the revision and configure website services"}[phase])
+	var res Preparation
+	err = privileged(ctx, s, mysqlHelper+"\n"+provisionScript, map[string]any{"revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}, &res)
+	if err != nil {
+		res = Preparation{Message: "No verified response. Check sudo access and retry the same plan."}
+	}
+	if phase == "check" {
+		return res, nil
+	}
+	res.ID = attempt.ID
+	res.OperationID = op.ID
+	op.Summary = res.Message
+	op.Status = "failed"
+	if err != nil {
+		op.Status = "unknown"
+	}
+	if res.OK {
+		op.Status = "waiting"
+		if phase == "prepare" {
+			attempt.PublicKey = res.PublicKey
+			attempt.Status = "finish"
+		}
+	}
+	for _, completed := range res.Completed {
+		op.Steps.V = append(op.Steps.V, models.Step{Name: completed, Status: "success", At: date.Now(ctx)})
+	}
+	op.Steps.V = append(op.Steps.V, models.Step{Name: phase, Status: op.Status, At: date.Now(ctx), Detail: res.Message})
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if phase == "finish" && res.OK {
+			p, settings := newProject(spec)
+			settings["expectedRevision"] = revision
+			p.Settings.V["provision"] = attempt.Token
+			if err := model.Create(ctx, &p); err != nil {
+				return err
+			}
+			deployment, err := QueueDeployment(ctx, p, attempt.Token, settings, "")
+			if err != nil {
+				return err
+			}
+			res.OperationID = deployment
+			attempt.Status = "complete"
+			op.Status = "success"
+			now := date.Now(ctx)
+			op.FinishedAt = &now
+			op.Summary = fmt.Sprintf("First deployment queued · #%d", deployment)
+		}
+		if err := model.Save(ctx, &op); err != nil {
+			return err
+		}
+		return model.Save(ctx, &attempt)
+	})
+	return res, err
+}
+
+func newProject(p models.Plan) (models.Project, models.Resource) {
+	links := map[string]string{"nginx:" + p.Domain: "exclusive"}
+	if p.Database {
+		links["mysql:"+p.Owner] = "exclusive"
+	}
+	if p.TLS {
+		links["certificates:"+p.Domain] = "exclusive"
+	}
+	for i := 0; i < p.Workers; i++ {
+		links[fmt.Sprintf("systemd:harbor-%s-worker-%d.service", p.Owner, i)] = "exclusive"
+	}
+	settings := models.Resource{"health": "/", "scheme": "http", "instances": strconv.Itoa(p.Instances), "php": p.PHP}
+	if p.Scheduler {
+		settings["scheduler"] = "yes"
+		command := "./app"
+		if p.Kind == "Laravel PHP" {
+			command = "php" + p.PHP + " artisan"
+		}
+		hash := sha256.Sum256([]byte("* * * * * cd " + p.Root + "/current && " + command + " schedule:run"))
+		links["projectCron:"+p.Owner+":"+hex.EncodeToString(hash[:8])] = "exclusive"
+	}
+	if p.Static {
+		settings["static"] = "yes"
+	}
+	if p.TLS {
+		settings["scheme"] = "https"
+	}
+	frontend := "if [ -f package.json ]; then npm ci; npm run build; fi"
+	switch p.Kind {
+	case "Laravel PHP":
+		php := "php" + p.PHP
+		settings["build"] = php + " \"$(command -v composer)\" install --no-dev --no-interaction --prefer-dist --optimize-autoloader\n" + frontend + "\n" + php + " artisan optimize\n" + php + " artisan storage:link"
+		settings["migrate"] = php + " artisan migrate --force"
+	case "Laravel Go":
+		settings["health"] = "/up"
+		settings["build"] = frontend + "\ngo build -o app ."
+		settings["migrate"] = ""
+		if p.SQLite {
+			settings["sqlite"] = "yes"
+			settings["migrate"] = "./app migrate --force"
+		}
+	case "Next.js":
+		settings["build"] = "npm ci\nnpm run build"
+	default:
+		settings["build"] = frontend
+	}
+	initial := models.Resource{}
+	for k, v := range settings {
+		initial[k] = v
+	}
+	return models.Project{ServerID: p.ServerID, Name: p.Name, Root: p.Root, Owner: p.Owner, Kind: p.Kind, Domain: p.Domain, Repo: p.Repo, Branch: p.Branch, Links: db.NewJSON(links), Settings: db.NewJSON(initial)}, settings
+}
+
+func ValidSite(spec models.Plan) bool {
+	if spec.Kind == "Laravel Go + PostgreSQL" {
+		spec.Kind = "Laravel Go"
+		_, err := PostgresProject(spec)
+		return err == nil
+	}
+	return validPlan(spec)
+}

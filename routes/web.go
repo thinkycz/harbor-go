@@ -1,59 +1,94 @@
 package routes
 
 import (
-	"net/http"
-
-	"go.laravel.com/auth"
 	"go.laravel.com/config"
-	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/activity"
+	"app/handlers/adminplans"
+	"app/handlers/adminsessions"
+	"app/handlers/backups"
+	"app/handlers/connectiontests"
 	"app/handlers/dashboard"
-	"app/handlers/passwordlinks"
-	"app/handlers/passwordresets"
-	"app/handlers/registrations"
-	"app/handlers/sessions"
+	"app/handlers/deletions"
+	"app/handlers/deploymentpreviews"
+	"app/handlers/deployments"
+	"app/handlers/deploymentscripts"
+	"app/handlers/handovers"
+	"app/handlers/health"
+	"app/handlers/monitoring"
+	"app/handlers/navigation"
+	"app/handlers/operations"
+	"app/handlers/projectadoptions"
+	"app/handlers/projectchecks"
+	"app/handlers/projects"
+	"app/handlers/provisions"
+	"app/handlers/readiness"
+	"app/handlers/resourcechanges"
+	"app/handlers/restores"
+	"app/handlers/rollbacks"
+	"app/handlers/scans"
+	"app/handlers/schedulepolicies"
+	"app/handlers/scriptversions"
+	"app/handlers/servers"
 	"app/handlers/settings"
-	"app/handlers/verification"
+	"app/handlers/setup"
 )
 
 func Web(route *routing.Router, _ *config.Config) {
-	route.Get("/", dashboard.Home)
-
-	route.Middleware(auth.RedirectIfAuthenticated{}).Group(func(route *routing.Router) {
-		route.Get("/login", sessions.Create).Name("login")
-		route.Post("/login", sessions.Store).
-			Middleware(middleware.ThrottlePerMinute(30).WithBucket("login"))
-		route.Get("/register", registrations.Create)
-		route.Post("/register", registrations.Store).
-			Middleware(middleware.ThrottlePerMinute(6).WithBucket("registration"))
-		route.Get("/forgot-password", passwordlinks.Create).Name("password.request")
-		route.Post("/forgot-password", passwordlinks.Store).
-			Middleware(middleware.ThrottlePerMinute(6).WithBucket("password-link"))
-		route.Get("/reset-password/{token}", passwordresets.Create).Name("password.reset")
-		route.Get("/reset-password", func(*web.Request) *web.Response {
-			return web.RedirectRoute("password.request")
-		})
-		route.Post("/reset-password", passwordresets.Store).
-			Middleware(middleware.ThrottlePerMinute(6).WithBucket("password-reset"))
-	})
-
-	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
-		route.Post("/logout", sessions.Destroy)
-		route.Get("/dashboard", dashboard.Show).Name("dashboard")
-		route.Get("/settings", settings.Edit).Name("settings.edit")
-		route.Post("/settings/profile", settings.Update)
-		route.Post("/settings/password", settings.UpdatePassword).
-			Middleware(middleware.ThrottlePerMinute(6).WithBucket("password-change"))
-		route.Get("/verify-email", verification.Create).Name("verification.notice")
-		route.Post("/verify-email", verification.Store).
-			Middleware(middleware.ThrottlePerMinute(6).WithBucket("verification-send"))
-		route.Get("/email/verify/{id}/{hash}", verification.Show).Name("verification.verify").
-			Middleware(middleware.ThrottlePerMinute(6).WithBucket("verification-link"))
-	})
-
-	route.Fallback(func(*web.Request) *web.Response {
-		return web.Abort(http.StatusNotFound)
-	})
+	route.Post("/servers/{server}/backup-checks", backups.Check)
+	route.Post("/servers/{server}/setup", setup.Store)
+	route.Post("/activity/cancel", activity.Cancel)
+	route.Post("/activity/results", activity.Result)
+	route.Get("/activity/live", activity.Index)
+	route.Get("/", dashboard.Show)
+	route.Post("/servers/{server}/detect", provisions.Detect)
+	route.Post("/servers/{server}/postgres-sites", provisions.Postgres)
+	route.Get("/navigation", navigation.Index)
+	route.Get("/servers/{server}/sudo-session", adminsessions.Show)
+	route.Post("/servers/{server}/admin-executions", adminplans.Execute)
+	route.Post("/servers/{server}/admin-plans", adminplans.Store)
+	route.Get("/projects/{project}/script-versions", scriptversions.Index)
+	route.Post("/projects/{project}/script-versions", scriptversions.Store)
+	route.Post("/projects/{project}/deployment-previews", deploymentpreviews.Store)
+	route.Post("/settings/codex", settings.Connect)
+	route.Get("/settings", settings.Show)
+	route.Post("/settings", settings.Store)
+	route.Get("/dashboard", dashboard.Show)
+	route.Get("/servers", servers.Index)
+	route.Post("/servers", servers.Store)
+	route.Put("/servers/{server}", servers.Update)
+	route.Post("/server-connection-tests", connectiontests.Store)
+	route.Get("/servers/{server}/monitoring", monitoring.Show)
+	route.Get("/servers/{server}/readiness", readiness.Show)
+	route.Post("/servers/{server}/readiness", readiness.Store)
+	route.Post("/servers/{server}/monitoring", monitoring.Store)
+	route.Get("/servers/{server}/backups", backups.Show)
+	route.Post("/servers/{server}/backup-retention", backups.Update)
+	route.Post("/servers/{server}/restores", restores.Store)
+	route.Post("/servers/{server}/backups/{project}", backups.Store)
+	route.Get("/servers/{server}/handover", handovers.Show)
+	route.Get("/servers/{server}", servers.Show)
+	route.Post("/servers/{server}/scans", scans.Store)
+	route.Post("/servers/{server}/health", health.Store)
+	route.Get("/operations", operations.Index)
+	route.Get("/operations/{operation}", operations.Show)
+	route.Get("/projects", func(*web.Request) *web.Response { return web.Redirect("/servers") })
+	route.Get("/servers/{server}/projects", projects.Index)
+	route.Get("/projects/{project}", projects.Show)
+	route.Post("/projects/{project}/schedule-policy", schedulepolicies.Store)
+	route.Get("/projects/{project}/checks", projectchecks.Show)
+	route.Post("/projects/{project}/deletions", deletions.Store)
+	route.Delete("/projects/{project}", projects.Destroy)
+	route.Post("/project-adoptions/batch", projectadoptions.StoreBatch)
+	route.Post("/project-adoptions", projectadoptions.Store)
+	route.Put("/project-adoptions/{project}", projectadoptions.Update)
+	route.Get("/projects/{project}/deployments/{deployment}/script", deploymentscripts.Show)
+	route.Post("/projects/{project}/deploy-now", deployments.Quick)
+	route.Post("/projects/{project}/deployments", deployments.Store)
+	route.Post("/projects/{project}/rollbacks", rollbacks.Store)
+	route.Post("/servers/{server}/resource-changes", resourcechanges.Store)
+	route.Post("/servers/{server}/provisions", provisions.Store)
+	route.Fallback(func(*web.Request) *web.Response { return web.Abort(404) })
 }

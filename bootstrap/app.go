@@ -1,22 +1,24 @@
 package bootstrap
 
 import (
+	"os"
+	"strings"
 	"time"
 
 	laravel "go.laravel.com"
-	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/commands"
 	"app/database/migrations"
 	"app/database/schema"
-	"app/database/seeders"
 	"app/jobs"
 	"app/listeners"
+	"app/middleware"
 	"app/models"
 	"app/resources"
 	"app/routes"
@@ -25,14 +27,17 @@ import (
 
 func Options() laravel.Options {
 	return laravel.Options{
+		Ticks: []laravel.Tick{
+			{Name: "deployments", Every: 2 * time.Second, Immediately: true, Run: actions.Deployments, When: func(host laravel.Host) bool { return host.IsServer() }},
+			{Name: "scans", Every: time.Second, Immediately: true, Run: actions.NextScan, When: func(host laravel.Host) bool { return host.IsServer() }},
+		},
 		Routes: laravel.Routes{
-			Web:      routes.Web,
-			API:      routes.API,
-			Channels: routes.Channels,
-			Health:   "/up",
+			Web:    routes.Web,
+			API:    routes.API,
+			Health: "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-			m.Web.Append(auth.Session[models.User]{})
+			m.Global.Prepend(middleware.Local{Origin: cfg.App.URL})
 
 			m.Web.Append(inertia.Middleware{
 				Share:          share,
@@ -40,14 +45,12 @@ func Options() laravel.Options {
 				EncryptHistory: true,
 			})
 		},
-		Users:  []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 		Views:  resources.Views,
-		Errors: web.Errors{DontFlash: []string{"token"}},
+		Errors: web.Errors{DontFlash: []string{"token", "keyPath", "value", "build", "migrate", "post"}},
 
-		Drivers:    []db.Driver{postgres.Driver},
+		Drivers:    []db.Driver{sqlite.Driver},
 		Migrations: migrations.All,
 		Schema:     schema.Dumps,
-		Seeders:    seeders.All,
 
 		Commands:  commands.All,
 		Schedule:  commands.Schedule,
@@ -58,26 +61,19 @@ func Options() laravel.Options {
 	}
 }
 
-type userSummary struct {
-	ID              int64      `json:"id"`
-	Email           string     `json:"email"`
-	Locale          string     `json:"locale"`
-	EmailVerifiedAt *time.Time `json:"email_verified_at"`
-}
-
 func share(r *web.Request) (inertia.Props, error) {
-	var summary *userSummary
-	locale := models.DefaultLocale
-	if user := models.CurrentUser(r); user != nil {
-		locale = user.Locale
-		summary = &userSummary{ID: user.ID, Email: user.Email, Locale: locale, EmailVerifiedAt: user.EmailVerifiedAt}
+	defaults, err := models.Defaults(r)
+	if err != nil {
+		return nil, err
 	}
-	return inertia.Props{
-		"app": map[string]any{
-			"name":    config.From(r).App.Name,
-			"locale":  locale,
-			"locales": models.SupportedLocales(),
-		},
-		"auth": map[string]any{"user": summary},
-	}, nil
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	cli := quote(exe)
+	if services.Laboratory() {
+		cli = "HARBOR_MODE=lab HARBOR_DATA_DIR=" + quote(os.Getenv("HARBOR_DATA_DIR")) + " " + cli
+	}
+	return inertia.Props{"cli": cli, "laboratory": services.Laboratory(), "defaults": defaults, "app": map[string]string{"name": "Harbor", "locale": "en"}}, nil
 }

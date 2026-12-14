@@ -7,3 +7,6 @@
 .env
 /storage/framework/air
 /storage/framework/air-queue
+
+/harbor
+/dist/

@@ -1,25 +1,82 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Harbor
 
-# Laravel for Go Inertia starter
+Harbor is a single-user macOS app for managing existing Ubuntu servers over SSH.
 
-This starter uses Laravel for Go, Inertia, React, TypeScript, Tailwind, and PostgreSQL. It includes a session-based account dashboard, registration, login, password recovery, email verification, and settings in Czech, English, and Slovak.
+- [Desktop and Codex workflows](docs/harbor-workflows.md) covers daily operations, website setup and current Forge exit checks.
+- [MVP specification](docs/mvp.md) covers product decisions, screens and operating rules.
+- [Implementation plan](docs/implementation-plan.md) tracks milestones, dependencies, tests and acceptance evidence.
+- [Forge migration checklist](docs/forge-migration.md) covers inventory reconciliation, pilot deployment, recovery and retirement.
 
-The account layouts and interface copy are adapted from the [Thinkycz Laravel Inertia Stack](https://github.com/thinkycz/laravel-inertia-stack/tree/a9ac805c62d35b34131bc03be202b28cc8d4fee2).
+Full scans check enabled public domains from the Mac and report response, latency, public certificate expiry and last success. Redirects are recorded without following them. Origin checks use the server’s loopback listener and trust store. A CDN can serve a different certificate. A possible cron match is a clue for review. Certbot actions require a verified Certbot configuration. nginx changes require a visible Linux worker process list so Harbor can verify the reload.
 
-## Local development
+## Use Harbor on macOS
 
-Use the Go version in `go.mod` and a Node version supported by `package.json`. Start PostgreSQL and create a database for the app. Keep your local configuration in `.env`. For a new checkout, use `.env.example` as a starting point, set `DATABASE_URL` to your database, and generate an `APP_KEY` if it is empty.
+Open `/Applications/Harbor.app`. The **LIVE** badge identifies the workspace for real servers. Select a server, then a project. Harbor reuses the existing profile in `~/Library/Application Support/Harbor`, applies local schema updates and queues a read-only scan at launch. SSH uses the saved connection and your Mac’s OpenSSH configuration. Use **Unlock sudo** for reviewed tasks. **Remember in Keychain** is optional. Standalone commands authenticate separately.
+
+Build the Apple Silicon app with `bash scripts/desktop.sh --production --dmg`. This creates an ad hoc signed local build in `dist/Harbor.app` and `dist/Harbor.dmg`. The live edition requires an existing profile. It does not initialize an empty replacement. The app and laboratory share the same interface but keep separate SSH identities, app data and Keychain entries.
+
+Opening the live app interrupts offline observation. After testing, resolve monitor incidents, quit Harbor completely and document a fresh 168-hour interval. The server monitor may continue sampling while the app runs. Healthy samples alone cannot prove Harbor was closed. Genuine scheduled certificate renewal evidence and separate approvals are still required before Forge retirement.
+
+## Run Harbor Dev
+
+The default build remains lab-only. See [laboratory setup and verification](docs/laboratory.md).
+
+Harbor connects to real hosts. The current build supports read-only scans, local adoption, manual releases, recovery, resource operations and project setup. Read the [Ubuntu verification record](docs/verification.md) before relying on a workflow. **Forge handover is still pending.**
+
+Use the Go version in `go.mod`, a Node version supported by `package.json` and the system OpenSSH client. From the repository root run
 
 ```sh
 npm ci
-laravel key:generate
-laravel migrate
-npm run dev
+npm run package
+./dist/harbor-dev serve
 ```
 
-Open the address in `APP_URL`, which defaults to `http://localhost:8000`. The development script runs the Go server, queue worker, and Vite together. If you run the server separately, start `go run . queue:work` to deliver verification and password reset emails. The example configuration uses `MAIL_MAILER=log`, so local mail appears in the worker's logs. Configure a real mail transport and sender before delivering mail to users.
+Open [Harbor on loopback](http://127.0.0.1:8010). Use this exact host. Stop the process with Ctrl+C. The packaged binary includes the frontend and extracts its assets into a temporary directory on launch. After building, you can move the binary outside the checkout. It needs no separate PostgreSQL, Node or queue worker process.
 
-After migrating an empty local database, run `laravel db:seed` to create the verified demo account. Sign in with `test@test.com` and password `password`. The seeder skips databases that already contain users and skips staging and production.
+On macOS, the first development launch creates `~/Library/Application Support/Harbor Dev/` with a persistent app key and SQLite database. Migrations run before listening. The starter's `.env.example` is unused. Do not copy it. Use process overrides for an alternate port or isolated profile, for example
+
+```sh
+HARBOR_PORT=8010 HARBOR_DATA_DIR="$HOME/.harbor-dev" ./dist/harbor-dev serve
+```
+
+An existing override directory must be private (mode 0700). Anyone with access to the local workspace can operate Harbor. Keep it on your own Mac and do not forward its port.
+
+## Connect a server
+
+The following operational notes describe the production edition. In Harbor Dev, use a registered lab alias and the private Lima identity. Never substitute the existing production executable for a development command.
+
+1. Verify the server fingerprint independently and establish trust in OpenSSH first. Harbor refuses unknown or changed host keys.
+2. Select **Add server** and enter a name, SSH alias or host, and environment. Leave the port blank for OpenSSH defaults. Set an explicit username if the remote account matches your Mac username, since Harbor uses `forge` when OpenSSH resolves to the local username.
+3. Use your SSH agent and config, or specify an absolute or `~/` key path. Load passphrase-protected keys in the agent. Harbor runs noninteractively.
+4. Select **Test connection**. Harbor reads Linux identity and OS information and checks whether sudo privileges can be listed noninteractively. Select **Save server** to recheck and persist the connection. Saving queues a read-only inventory. Harbor repeats it on launch. Opening a server refreshes health every 30 seconds while the page is visible.
+
+## Operate a prepared host
+
+Harbor assumes Ubuntu with OpenSSH, Python 3.10 or later at `/usr/bin/python3`, systemd and the Debian nginx layout. For root schedules and database names, select **Unlock sudo** and then **Scan server**. Locked scans mark password-protected checks **Requires sudo** and retain previously verified results. Health polling never uses the unlocked session. The Mac app supports [unlocking sudo once and optionally using Keychain](docs/laboratory.md#unlock-sudo-on-the-mac). Choose **Open in Terminal** to reuse it for reviewed tasks. Without an unlocked desktop session, privileged resource actions rely on `sudo -n`. This requires administrative trust. Review the [embedded remote scripts](actions/remote) before enabling write access. Keep the management account separate from dedicated application accounts where possible. Harbor does not install server dependencies.
+
+Run `./dist/harbor-dev server:audit --server=1` from an interactive terminal with your saved server ID. SSH prompts through remote sudo for a single read-only audit. It checks root schedules, MySQL visibility, nginx and service state. Only recognized audit fields are saved to local Activity. No password or raw terminal transcript is saved. It does not grant the web process administrative access.
+
+For existing release layouts with the same non-root SSH and project account, the reviewed static and PHP asset workflows run as the owner. Exclusive Supervisor processes require separate noninteractive permission for their exact status and restart commands. Harbor checks permissions and worker ownership before activation. Harbor starts a detached process with a one-hour timeout in `~/.local/state/harbor/jobs/<request-id>`. Static releases disallow hooks. PHP builds run as the owner with no new privileges and can access that account’s files. Use only trusted repositories. Harbor checks enabled nginx configuration and service state without reloading it. A host that kills processes on logout may interrupt a job. Resolve an unknown result against the live release before retrying.
+
+1. Start on **Servers** and select a server to see its projects. Use **Overview** in the server sidebar to inspect the latest scan and resolve missing permissions. **Settings** supplies defaults for new SSH connections, PHP and project folders.
+2. Choose **Import** in **Projects** to review and adopt a discovered site locally. Check ownership, repository, branch and exclusive nginx and worker links. Use **Review and edit local mapping** to correct an adopted project after a fresh scan. A project with uncertain links needs review. Missing resources retain their last-seen dates and stay separate from actionable inventory. **Remove from Harbor** only removes the local mapping.
+3. Select a project to open its overview. Use the project menu for deployments, services, domains, configuration, logs and settings. The breadcrumb returns to the server’s projects. Direct project links still work. Before deploying, verify the host has Git, curl, setpriv, systemd-run and the chosen runtime. Go and Node deployments also require ss (iproute2) and cgroup v2. Harbor checks that each loopback listener belongs to its candidate systemd unit. Check Git host trust as the project user. Review the scripts, health URL and migration compatibility. New adoptions block deployment and rollback until you mark external deployment triggers paused or absent. Verify Forge and CI directly. Disable competing triggers only during an approved cutover. Keep credentials out of commands because scripts are stored locally and on the server.
+4. **Deploy** normally stages a transient systemd job under `/var/lib/harbor/jobs/<request-id>`. The controller manages system resources and runs project commands as the project owner. **Activity** shows its result and release paths. If SSH disconnects, reconnect and let Harbor reconcile the existing job. If nginx recovery fails, inspect the active upstream and release link before stopping any retained services. Do not replay an unknown migration. **Roll back** restores application code only.
+5. For **New project**, use a fresh account and path below `/var/www/{user}/`. Review the plan before creating anything. Register the displayed public key for read access and establish the Git host's verified SSH key for the new user before continuing. Resume from Projects if interrupted. Laravel setup creates a shared environment and storage. Confirm application-specific database configuration before relying on it. Node and Go need a managed nginx upstream. An existing site without this layout requires separate preparation.
+6. Review resource changes carefully. Database passwords are displayed once. New PostgreSQL databases remove default PUBLIC database privileges. Existing databases retain inherited access. Review warnings after revoking direct grants. Environment values travel over SSH on explicit access. Save operations create a remote backup under the project’s private `.harbor-backups` directory. Certificate issuance through the resource panel requires an unambiguous, self-contained HTTP site. Server deletion requires a dedicated Harbor-created project with intact receipts and no TLS or unaccounted dependencies. It archives the project, nginx definition and applicable runtime configuration under `/var/lib/harbor/projects/<plan-id>/retired`. It retains the account, keys and databases. Treat these recovery files as sensitive.
+7. Save a private **Download handover checklist** from server settings and follow the [Forge migration checklist](docs/forge-migration.md). This is an operator decision. Harbor does not cancel Forge.
+
+## Handover controls
+
+Select **Edit connection** to retest and replace credentials on the same endpoint. **Scan server** refreshes diagnostics, origin certificate evidence, public routes and server backup metadata. Open **Backups** for encrypted copies on this Mac and manual exports. See [local recovery](docs/harbor-workflows.md#local-backups). See [server jobs](ops/README.md) for deployment prerequisites. The 30-second metrics refresh skips public requests. To adopt a batch, review each project, add it to the reviewed list, then confirm local adoption. Batch adoption marks external deployment triggers active. Verify ownership before claiming exclusive resources.
+
+Resolve the intended commit to preview a deployment. Harbor checks the revision again before cloning. A changed branch stops the attempt. Active triggers, destructive reset workflows and in-place layouts require separate resolution. The reset command check catches common Artisan commands and cannot establish the safety of arbitrary shell scripts. Review all scripts and backups independently.
+
+The [standalone jobs](ops/README.md) describe server monitoring and legacy backup recovery. Keep backup timers disabled. Production retirement requires separate evidence.
+
+## Development
+
+Use `npm run dev` for the Go server and Vite. Use a separate `HARBOR_DATA_DIR` during development. For framework commands use `go run . route:list`, for example. The HTTP tests use isolated SQLite. The SSH integration test uses OpenSSH, ephemeral keys and a loopback test endpoint.
 
 ## Verification
 
@@ -31,37 +88,18 @@ npm run check
 npm run build
 ```
 
-The Go feature tests use Laravel's isolated PostgreSQL test databases and fake mail delivery. The test database role needs permission to create databases. Available health and version checks are `/up` and `/api/version`.
-
-## About Laravel
-
-Laravel for Go is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
-
-- [Simple, fast routing engine](https://laravel.com/go/docs/routing).
-- Expressive [request validation](https://laravel.com/go/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/go/docs/session) and [cache](https://laravel.com/go/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/go/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/go/docs/migrations).
-- [Robust background job processing](https://laravel.com/go/docs/queues).
-- [Concurrent task management](https://laravel.com/go/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/go/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/go/docs/broadcasting).
-- Modern full-stack frontend integration with [Inertia](https://laravel.com/go/docs/inertia).
-
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel for Go has extensive and thorough [documentation](https://laravel.com/go/docs), making it a breeze to get started with the framework. If you're new to Laravel for Go, start with the [installation guide](https://laravel.com/go/docs/installation).
-
-## Code of Conduct
-
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+See [AGENTS.md](AGENTS.md) for conventions. The stack is Laravel for Go, Inertia, React, TypeScript and Tailwind.
 
 ## License
 
-Laravel for Go is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+See [LICENSE.md](LICENSE.md).
+
+### Independent operations
+
+Open server **Settings** for the administrator audit. **Security** displays SSH key fingerprints and local firewall visibility. **Maintenance** displays installed tools, restart markers, timer state and the local package index. Review maintenance changes before confirming. **Monitoring** combines the last scan with independent server samples, if configured. **Backups** is deferred. Server-local monitoring operates without it or an external alert service. Save a version in Monitoring and review its installation in Harbor. See the [server job installation and recovery guide](ops/README.md).
+
+Project **Services**, **Scheduler** and **Databases** list resources linked to that project. **Logs** fetches the latest redacted lines on demand and optionally refreshes every ten seconds. Review downloaded excerpts before sharing them.
+
+Open **Leave Forge** on a server for the retirement decision, per-project evidence and a downloadable private report. Read the [operating guide](ops/README.md) before applying infrastructure changes.
+
+For project-specific GitHub deploy keys, scheduler intent and reviewed MySQL account changes, see the [operations guide](ops/README.md) and [verification record](docs/verification.md).

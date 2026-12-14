@@ -1,0 +1,18 @@
+[Unit]
+Description=Harbor encrypted backup and repository check
+After=network-online.target
+
+[Service]
+Type=oneshot
+CacheDirectory=harbor-restic
+CacheDirectoryMode=0700
+Environment=XDG_CACHE_HOME=/var/cache/harbor-restic
+Environment=HOME=/root
+EnvironmentFile=/etc/harbor/backup.conf
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/harbor/continuity.py backup
+StateDirectory=harbor-continuity
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+TimeoutStartSec=4h

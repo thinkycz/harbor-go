@@ -1,0 +1,540 @@
+package main
+
+import (
+	"app/actions"
+	"app/commands"
+	"app/models"
+	"app/services"
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go.laravel.com/model"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+type object = map[string]any
+
+var revisionPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
+
+type toolArgs struct {
+	Snapshot  string `json:"snapshot"`
+	Server    int64  `json:"serverId"`
+	Project   int64  `json:"projectId"`
+	Task      string `json:"task"`
+	Operation int64  `json:"operationId"`
+	Path      string `json:"path"`
+	Domain    string `json:"domain"`
+	Ticket    string `json:"ticket"`
+	Fix       string `json:"fix"`
+	Provision int64  `json:"provisionId"`
+}
+type proposal struct {
+	Tool, Scope, Summary string
+	Backup               services.LocalBackup
+	BackupReviewID       int64
+	Args                 toolArgs
+	Release              actions.ReleasePlan
+	Site                 actions.Detection
+	Expires              time.Time
+}
+
+var proposals sync.Map
+var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
+var toolsList = map[string]string{
+	"match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
+	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId?", "plan_backup": "projectId", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
+}
+
+func toolSchemas() []object {
+	var out []object
+	for name, fields := range toolsList {
+		properties := object{}
+		required := []string{}
+		for _, field := range strings.Fields(fields) {
+			key := strings.TrimSuffix(field, "?")
+			typ := "string"
+			if strings.HasSuffix(key, "Id") {
+				typ = "integer"
+			}
+			properties[key] = object{"type": typ}
+			if key == "fix" {
+				properties[key] = object{"type": "string", "enum": []string{"test_renewal", "renew_if_due", "local_backups_only"}}
+			}
+			if key == field {
+				required = append(required, key)
+			}
+		}
+		out = append(out, object{"name": name, "description": "Harbor " + strings.ReplaceAll(name, "_", " ") + ". Plans expire in ten minutes. Execution requires approval in the Mac app.", "inputSchema": object{"type": "object", "properties": properties, "required": required, "additionalProperties": false}})
+	}
+	return out
+}
+func agentBridge(dir string) error {
+	key, err := os.ReadFile(filepath.Join(dir, "agent.key"))
+	if err != nil {
+		return errors.New("open Harbor.app before connecting Codex")
+	}
+	conn, err := net.Dial("unix", filepath.Join(dir, "agent.sock"))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err = fmt.Fprintln(conn, string(key)); err != nil {
+		return err
+	}
+	go func() { io.Copy(conn, os.Stdin); conn.(*net.UnixConn).CloseWrite() }()
+	_, err = io.Copy(os.Stdout, conn)
+	return err
+}
+func agentListener(ctx context.Context, dir string) (func(), error) {
+	key := rand.Text()
+	path := filepath.Join(dir, "agent.sock")
+	keypath := filepath.Join(dir, "agent.key")
+	os.Remove(path)
+	os.Remove(keypath)
+	listener, e := net.Listen("unix", path)
+	if e != nil {
+		return nil, e
+	}
+	if e = os.WriteFile(keypath, []byte(key), 0600); e != nil {
+		listener.Close()
+		return nil, e
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveAgent(ctx, conn, key)
+		}
+	}()
+	return func() { listener.Close(); os.Remove(keypath) }, nil
+}
+func serveAgent(ctx context.Context, c net.Conn, key string) {
+	defer c.Close()
+	scan := bufio.NewScanner(c)
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if !scan.Scan() || scan.Text() != key {
+		return
+	}
+	c.SetReadDeadline(time.Time{})
+	enc := json.NewEncoder(c)
+	for scan.Scan() {
+		var req struct {
+			ID     json.RawMessage
+			Method string
+			Params struct {
+				Name            string
+				ProtocolVersion string
+				Arguments       toolArgs
+			}
+		}
+		if json.Unmarshal(scan.Bytes(), &req) != nil || len(req.ID) == 0 {
+			continue
+		}
+		reply := object{"jsonrpc": "2.0", "id": req.ID}
+		switch req.Method {
+		case "initialize":
+			version := req.Params.ProtocolVersion
+			switch version {
+			case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+			default:
+				version = "2025-06-18"
+			}
+			reply["result"] = object{"protocolVersion": version, "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "Harbor", "version": "1.0.0"}}
+		case "ping":
+			reply["result"] = object{}
+		case "tools/list":
+			reply["result"] = object{"tools": toolSchemas()}
+		case "tools/call":
+			res, e := callAgent(ctx, req.Params.Name, req.Params.Arguments)
+			if e != nil {
+				res = object{"status": "blocked", "nextAction": e.Error()}
+			}
+			raw, _ := json.Marshal(res)
+			reply["result"] = object{"content": []object{{"type": "text", "text": string(raw)}}, "structuredContent": res, "isError": e != nil}
+		default:
+			reply["error"] = object{"code": -32601, "message": "Unsupported method"}
+		}
+		if enc.Encode(reply) != nil {
+			return
+		}
+	}
+}
+func projectInfo(p models.Project) object {
+	return object{"id": p.ID, "serverId": p.ServerID, "name": p.Name, "domain": p.Domain, "kind": p.Kind, "branch": p.Branch}
+}
+func callAgent(ctx context.Context, name string, a toolArgs) (answer object, failure error) {
+	if _, ok := toolsList[name]; !ok {
+		return nil, unavailable
+	}
+	switch name {
+	case "get_server_capabilities", "discover_websites", "plan_adoption", "list_backups", "match_project":
+		return inventoryTool(ctx, name, a)
+	case "list_active_operations":
+		if a.Server <= 0 {
+			return nil, unavailable
+		}
+		return object{"tasks": services.Tasks(a.Server, 0, true)}, nil
+	case "get_operation_events":
+		if (a.Operation <= 0) == (a.Task == "") || a.Operation < 0 {
+			return nil, unavailable
+		}
+		events, e := services.TaskHistory(ctx, a.Operation, a.Task)
+		if e != nil {
+			return nil, unavailable
+		}
+		if len(events) > 0 {
+			return object{"tasks": events}, nil
+		}
+		if a.Task != "" {
+			return nil, unavailable
+		}
+		history, e := callAgent(ctx, "get_operation", a)
+		if e != nil {
+			return nil, e
+		}
+		return object{"tasks": events, "recordedOperation": history}, nil
+	case "list_servers":
+		rows, e := model.Query[models.Server]().Get(ctx)
+		if e != nil {
+			return nil, unavailable
+		}
+		list := []object{}
+		for _, s := range rows {
+			list = append(list, object{"id": s.ID, "name": s.Name})
+		}
+		return object{"servers": list}, nil
+	case "list_projects":
+		rows, e := model.Query[models.Project]().WhereEq("server_id", a.Server).Get(ctx)
+		if e != nil {
+			return nil, unavailable
+		}
+		list := []object{}
+		for _, p := range rows {
+			list = append(list, projectInfo(p))
+		}
+		return object{"projects": list}, nil
+	case "detect_project":
+		d, e := actions.Detect(a.Path, 0, "")
+		if e != nil {
+			return nil, e
+		}
+		return object{"detection": d}, nil
+	case "get_operation", "get_logs":
+		o, e := model.Find[models.Operation](ctx, a.Operation)
+		if e != nil {
+			return nil, unavailable
+		}
+		steps := []object{}
+		for _, step := range o.Steps.V[max(0, len(o.Steps.V)-40):] {
+			label := "Step"
+			if regexp.MustCompile(`^[a-zA-Z0-9 ._-]{1,60}$`).MatchString(step.Name) {
+				label = step.Name
+			}
+			steps = append(steps, object{"name": label, "status": step.Status, "at": step.At})
+		}
+		advice := o.RecoveryAdvice()
+		if advice == "" {
+			advice = "Review Activity in Harbor for private diagnostics."
+		}
+		return object{"id": o.ID, "status": o.Status, "steps": steps, "nextAction": advice}, nil
+	case "execute_approved_operation":
+		return executeAgent(ctx, a.Ticket)
+	}
+	var p models.Project
+	if name != "plan_provision" && name != "get_server_health" && name != "list_issues" {
+		var err error
+		p, err = model.Find[models.Project](ctx, a.Project)
+		if err != nil {
+			return nil, unavailable
+		}
+		a.Server = p.ServerID
+	}
+	s, err := model.Find[models.Server](ctx, a.Server)
+	if err != nil {
+		return nil, unavailable
+	}
+	switch name {
+	case "get_deployment_history", "get_recovery_status", "compare_revisions":
+		return projectHistory(ctx, name, p)
+	case "plan_backup", "plan_deployment", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
+		ctx = services.Begin(ctx, s.ID, 0, "Codex", strings.ReplaceAll(name, "_", " ")+" · "+s.Name)
+		defer func() { services.Finish(ctx, failure) }()
+		services.Stage(ctx, "Checking current mapping and access")
+	}
+	if p.Kind == "Laravel PHP" && (name == "plan_deployment" || name == "plan_rollback" || name == "plan_backup") {
+		if err := commands.RecheckDatabase(ctx, p); err != nil {
+			if errors.Is(err, services.ErrLocked) {
+				return nil, errors.New("Unlock sudo in Harbor to verify database access for the current and previous releases.")
+			}
+			return nil, errors.New("Check database access on the active and previous releases in Harbor.")
+		}
+	}
+	q := proposal{Tool: name, Args: a, Scope: models.PlanDigest(s, p, name), Expires: time.Now().Add(10 * time.Minute)}
+	switch name {
+	case "plan_verify_backup":
+		files, e := services.LocalBackups(s.ID)
+		if e != nil {
+			return nil, unavailable
+		}
+		for _, f := range files {
+			if services.SnapshotProject(f) == p.ID && snapshotID(f) == a.Snapshot && f.Key {
+				if q.Backup.File != "" {
+					return nil, unavailable
+				}
+				q.Backup = f
+			}
+		}
+		if q.Backup.File == "" {
+			return nil, unavailable
+		}
+		q.Summary = fmt.Sprintf("%s · %s · %s · %d bytes. Test this encrypted backup in isolation on this Mac and discard the temporary restore.", s.Name, p.Domain, q.Backup.Created, q.Backup.Size)
+	case "plan_backup":
+		review, err := services.BackupReview(ctx, s, p)
+		if err != nil {
+			return nil, err
+		}
+		q.BackupReviewID = review.ID
+		q.Summary = fmt.Sprintf("%s · %s\nSave encrypted backup of %s to ~/Harbor Backups/server-%d on this Mac. No production writes.", s.Name, p.Domain, review.DatabaseName, s.ID)
+	case "plan_deployment", "plan_rollback":
+		q.Release, err = actions.PrepareRelease(ctx, p, name == "plan_rollback")
+		if err == actions.ErrMigrationReview {
+			return nil, err
+		}
+		if err != nil {
+			return nil, errors.New("Check the saved workflow, Git access and deployment history in Harbor.")
+		}
+		q.Summary = fmt.Sprintf("%s · %s\n%s · %s\nRevision %s", s.Name, p.Domain, p.Kind, p.Branch, q.Release.Revision)
+		if name == "plan_rollback" {
+			q.Summary += "\nRecovery target " + q.Release.Target
+		} else {
+			q.Summary += "\nSave an encrypted backup on this Mac before updating the release." + q.Release.MigrationSummary()
+		}
+	case "plan_provision":
+		q.Site, err = actions.Detect(a.Path, a.Server, a.Domain)
+		if err != nil || !actions.ValidSite(q.Site.Spec) {
+			return nil, errors.New("Check the repository, domain and runtime in Add Website.")
+		}
+		if a.Provision != 0 {
+			draft, e := model.Find[models.Provision](ctx, a.Provision)
+			if e != nil || draft.ServerID != s.ID || draft.Spec.V != q.Site.Spec || draft.Status != "finish" {
+				return nil, unavailable
+			}
+		}
+		phase := "Prepare deploy key"
+		if q.Site.Spec.Kind == "Laravel Go + PostgreSQL" {
+			phase = "Create PostgreSQL website, run initial migrations, enable web service, worker, scheduler and HTTPS."
+		}
+		if a.Provision != 0 {
+			phase = "Install site and deploy. First deployment may run database migrations."
+		}
+		raw, _ := json.MarshalIndent(q.Site, "", "  ")
+		q.Summary = s.Name + " · " + phase + "\n" + string(raw)
+	case "plan_fix":
+		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
+			if _, err := services.BackupReview(ctx, s, p); err != nil {
+				return nil, err
+			}
+			q.Summary = s.Name + " · " + p.Domain + "\nSave an encrypted PostgreSQL backup to this Mac, then disable harbor-" + p.Owner + "-backup.timer. Keep existing snapshots and the application scheduler."
+			break
+		}
+		if a.Fix != "renew_if_due" && a.Fix != "test_renewal" {
+			return nil, unavailable
+		}
+		q.Summary = s.Name + " · " + p.Domain + " · " + a.Fix
+	case "get_server_health", "list_issues", "inspect_project", "verify_project":
+		return agentStatus(ctx, s, p, name == "verify_project")
+	default:
+		return nil, unavailable
+	}
+	ticket := rand.Text()
+	proposals.Store(ticket, q)
+	time.AfterFunc(10*time.Minute, func() { proposals.Delete(ticket) })
+	response := object{"ticket": ticket, "status": "requires_approval", "summary": q.Summary, "expires": q.Expires, "nextAction": "Call execute_approved_operation once to request native approval."}
+	if q.Release.Migrations != "" {
+		response["migration"] = json.RawMessage(q.Release.Migrations)
+	}
+	return response, nil
+}
+
+func agentStatus(ctx context.Context, s models.Server, p models.Project, verify bool) (object, error) {
+	rows, err := model.Query[models.Observation]().WhereEq("server_id", s.ID).Get(ctx)
+	if err != nil {
+		return nil, unavailable
+	}
+	out := object{"serverId": s.ID, "administrator": services.From(ctx).Administrator.Status(s)}
+	for _, o := range rows {
+		if o.CheckedAt == nil || o.Issue != "" || time.Since(*o.CheckedAt) > 15*time.Minute {
+			continue
+		}
+		for _, v := range o.Items.V {
+			switch o.Kind {
+			case "health":
+				out["usage"] = object{"cpu": v["cpu"], "disk": v["disk"], "memory": v["ram"], "load": v["load"], "checked": o.CheckedAt}
+			case "monitoring":
+				if v["name"] == "Monitor" {
+					out["monitor"] = v["state"]
+				}
+			case "publicHTTP":
+				if v["name"] == p.Domain {
+					out["route"] = v["state"]
+				}
+			case "projects":
+				if p.ID != 0 && v["root"] == p.Root {
+					out["revision"] = v["revision"]
+				}
+			}
+		}
+	}
+	if p.ID > 0 {
+		out["project"] = projectInfo(p)
+	}
+	if verify {
+		route := actions.VerifyRoute(ctx, p)
+		out["route"] = route["state"]
+		out["httpStatus"] = route["status"]
+		d, e := model.Query[models.Deployment]().WhereEq("project_id", p.ID).OrderByDesc("id").First(ctx)
+		rev, _ := out["revision"].(string)
+		matches := rev == d.Revision || p.Settings.V["interactive"] == "postgres" && len(rev) == 12 && strings.HasPrefix(d.Revision, rev)
+		out["latestReleaseVerified"] = e == nil && d.Status == "success" && rev != "" && matches && route["state"] == "Healthy"
+		if e != nil && p.Settings.V["interactive"] == "postgres" {
+			out["nextAction"] = "Compare the running release with the published commit in Deployments. No Harbor deployment record yet."
+		}
+	}
+	out["issues"] = actions.Attention(rows, time.Now())
+	return out, nil
+}
+func executeAgent(ctx context.Context, ticket string) (answer object, failure error) {
+	raw, ok := proposals.LoadAndDelete(ticket)
+	if !ok {
+		return nil, errors.New("Unknown or used ticket. Request a new plan.")
+	}
+	q := raw.(proposal)
+	if time.Now().After(q.Expires) {
+		return nil, unavailable
+	}
+	a := q.Args
+	ctx = services.Begin(ctx, a.Server, 0, "Codex", "Review "+strings.ReplaceAll(strings.TrimPrefix(q.Tool, "plan_"), "_", " "))
+	defer func() { services.Finish(ctx, failure) }()
+
+	if _, err := services.Dialog(ctx, "Codex requests approval · "+strings.TrimPrefix(q.Tool, "plan_"), q.Summary, "approve"); err != nil {
+		return nil, errors.New("Approval cancelled or expired. No action taken.")
+	}
+	if time.Now().After(q.Expires) {
+		return nil, unavailable
+	}
+	services.Stage(ctx, "Rechecking approval scope and current configuration")
+	s, e := model.Find[models.Server](ctx, a.Server)
+	if e != nil {
+		return nil, unavailable
+	}
+	var p models.Project
+	if q.Tool != "plan_provision" {
+		p, e = model.Query[models.Project]().WhereEq("server_id", s.ID).Find(ctx, a.Project)
+		if e != nil {
+			return nil, unavailable
+		}
+	}
+	if models.PlanDigest(s, p, q.Tool) != q.Scope {
+		return nil, unavailable
+	}
+	switch q.Tool {
+	case "plan_verify_backup":
+		engine := "mysql"
+		if strings.HasSuffix(q.Backup.File, ".tar.gz.age") {
+			engine = "static"
+		} else if p.Settings.V["interactive"] == "postgres" {
+			engine = "postgres"
+		}
+		if services.Reverify(ctx, s.ID, q.Backup, p.ID, engine) != nil {
+			return nil, errors.New("Restore test failed. Check the recovery key, available space and local database tools.")
+		}
+		return object{"status": "verified", "snapshot": a.Snapshot}, nil
+	case "plan_backup":
+		file, err := services.SaveBackup(ctx, s, p, q.BackupReviewID)
+		if err != nil {
+			return nil, err
+		}
+		return object{"status": "saved", "file": file}, nil
+	case "plan_deployment", "plan_rollback":
+		id, e := actions.RunRelease(ctx, q.Release, true)
+		if e != nil {
+			return nil, errors.New("Release not confirmed. Check branch, settings, Activity and administrator access before replanning.")
+		}
+		return object{"status": "queued", "operationId": id}, nil
+	case "plan_provision":
+		d, e := actions.Detect(a.Path, a.Server, a.Domain)
+		if e != nil || d.Revision != q.Site.Revision || d.Spec != q.Site.Spec || services.From(ctx).Administrator.Status(s) != "unlocked" {
+			return nil, unavailable
+		}
+		if d.Spec.Kind == "Laravel Go + PostgreSQL" {
+			id, err := actions.QueueGoSite(ctx, s, d.Spec, a.Path, d.Revision, true)
+			if err != nil {
+				return nil, unavailable
+			}
+			return object{"operationId": id, "status": "queued"}, nil
+		}
+		phase := "prepare"
+		if a.Provision != 0 {
+			phase = "finish"
+		}
+		result, e := actions.ProvisionPinned(ctx, s, d.Spec, a.Provision, phase, d.Revision)
+		if e != nil {
+			return nil, unavailable
+		}
+		return object{"operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}, nil
+	case "plan_fix":
+		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
+			name, err := services.SaveBackup(ctx, s, p, 0)
+			if err != nil {
+				return nil, err
+			}
+			if err = services.StopScheduledBackup(ctx, s, p); err != nil {
+				return object{"file": name, "status": "Check backup timer state in systemd before retrying."}, nil
+			}
+			return object{"file": name, "status": "saved", "backupTimer": "disabled and inactive"}, nil
+		}
+		kind := "renewal"
+		if a.Fix == "renew_if_due" {
+			kind = "renew-due"
+		} else if a.Fix != "test_renewal" {
+			return nil, unavailable
+		}
+		op := models.Operation{ServerID: s.ID, Target: p.Domain, Kind: "Codex · " + kind, Status: "running"}
+		if model.Create(ctx, &op) != nil {
+			return nil, unavailable
+		}
+		e = services.From(ctx).Administrator.Task(ctx, s, kind, p, func(prompt string, ask, hidden bool) ([]byte, error) {
+			if !ask {
+				return nil, nil
+			}
+			if hidden || !strings.HasPrefix(prompt, "Type APPLY ") {
+				return nil, unavailable
+			}
+			return []byte("APPLY"), nil
+		})
+		op.Status = "success"
+		if e != nil {
+			op.Status = "failed"
+		}
+		now := time.Now()
+		op.FinishedAt = &now
+		if model.Save(ctx, &op) != nil {
+			return nil, unavailable
+		}
+		_, _ = actions.QueueScan(ctx, s)
+		return object{"operationId": op.ID, "status": op.Status, "nextAction": "Verify certificate inventory after the scan."}, nil
+	}
+	return nil, unavailable
+}

@@ -1,28 +1,323 @@
 @import 'tailwindcss';
-
 @source '../js';
 @source not '../../storage';
 
-@theme {
-    --color-primary: #0f172a;
-    --color-primary-container: #1e293b;
-    --color-surface-bg: #f8fafc;
-    --color-surface-container: #eef2f6;
-    --color-surface-container-low: #f3f6f9;
-    --color-surface-container-lowest: #ffffff;
-    --color-on-surface: #0f172a;
-    --color-on-surface-variant: #475569;
-    --color-outline-glass: #e2e8f0;
-    --color-error-red: #b91c1c;
-    --color-success: #047857;
-    --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
-    --font-heading: 'Hanken Grotesk', ui-sans-serif, system-ui, sans-serif;
-}
-
 @layer base {
     body {
-        min-height: 100vh;
-        background: var(--color-surface-bg);
-        color: var(--color-on-surface);
+        @apply bg-slate-50 text-slate-900;
     }
+    nav a {
+        @apply flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50;
+    }
+    nav a[aria-current] {
+        @apply bg-teal-50 text-teal-800;
+    }
+    button {
+        @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:cursor-wait disabled:opacity-60;
+    }
+    button.primary {
+        @apply bg-teal-700 px-4 text-white shadow-xs hover:bg-teal-800;
+    }
+    button svg,
+    nav svg {
+        @apply size-[18px];
+    }
+    th,
+    td {
+        @apply px-5 py-3;
+    }
+    td {
+        @apply border-t border-slate-100;
+    }
+    label {
+        @apply grid gap-1.5 text-sm font-medium;
+    }
+    input,
+    select {
+        @apply w-full min-w-0 rounded-lg border border-slate-300 bg-panel px-3 py-2 font-normal shadow-xs;
+    }
+    :focus-visible {
+        @apply outline-2 outline-offset-2 outline-teal-600;
+    }
+}
+@layer base {
+    table {
+        @apply w-full whitespace-nowrap text-left text-sm;
+    }
+    thead {
+        @apply bg-slate-50 text-xs font-medium text-slate-500;
+    }
+    th {
+        @apply font-medium capitalize;
+    }
+    h2 {
+        @apply capitalize;
+    }
+    textarea {
+        @apply w-full rounded-lg border border-slate-300 p-3 font-mono text-sm;
+    }
+    button:not(.primary) {
+        @apply border border-slate-200 bg-panel;
+    }
+}
+
+@theme {
+    --color-panel: #fff;
+    --color-teal-50: #edf5ff;
+    --color-teal-600: #2463d7;
+    --color-teal-700: #205ac5;
+    --color-teal-800: #1948a0;
+}
+@layer base {
+    body {
+        background: #f6f8fc;
+        color: #27374e;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        -webkit-font-smoothing: antialiased;
+    }
+    h2 {
+        text-transform: none;
+        color: #12223a;
+        font-size: 15px;
+    }
+    th {
+        text-transform: none;
+    }
+    summary {
+        cursor: pointer;
+    }
+    button,
+    a,
+    input,
+    select {
+        transition:
+            background-color 0.15s,
+            border-color 0.15s,
+            color 0.15s,
+            box-shadow 0.15s;
+    }
+    button:not(.primary):hover {
+        background: #f4f7fb;
+        border-color: #c3d1e5;
+    }
+    button.primary {
+        background: #225fdb;
+        border: 1px solid #1855ce;
+        box-shadow:
+            inset 0 1px 0 #ffffff35,
+            0 1px 2px #12274b14;
+    }
+    button.primary:hover {
+        background: #194db9;
+    }
+    button:disabled {
+        cursor: not-allowed;
+    }
+    button,
+    select,
+    input:not([type='checkbox']) {
+        min-height: 38px;
+    }
+    table {
+        font-size: 13px;
+    }
+    td {
+        vertical-align: middle;
+    }
+    thead {
+        background: #f7f9fc;
+    }
+    tbody tr:hover {
+        background: #f9fbfe;
+    }
+    dialog {
+        background: var(--color-panel);
+        color: #27374e;
+    }
+    pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
+    :focus-visible {
+        outline-offset: 2px;
+    }
+}
+@layer components {
+    .console-surface {
+        background: #101f36;
+        color: #f1f5f9;
+    }
+    button.console-surface:hover {
+        background: #263955;
+    }
+    .mast {
+        background: #101f36;
+        color: white;
+    }
+    .frame {
+        @apply mx-auto max-w-[1320px] px-4 sm:px-7 lg:px-11;
+    }
+    .global-nav {
+        @apply ml-auto flex h-full gap-1 md:ml-0 md:gap-3;
+    }
+    .global-nav a {
+        @apply relative rounded-none px-3 text-slate-300 hover:bg-white/5 hover:text-white;
+    }
+    .global-nav a[aria-current] {
+        @apply bg-transparent text-white;
+    }
+    .global-nav a[aria-current]::after {
+        content: '';
+        position: absolute;
+        inset: auto 6px 0;
+        height: 3px;
+        background: #67d2fc;
+        border-radius: 4px 4px 0 0;
+    }
+    .crumbs {
+        @apply flex min-h-16 flex-wrap items-center gap-x-2 gap-y-1 py-3 text-[13px] text-slate-500;
+    }
+    .crumbs a:hover {
+        @apply text-blue-700 underline;
+    }
+    .crumbs svg {
+        @apply size-3.5 text-slate-400;
+    }
+    .crumbs span {
+        @apply font-medium text-slate-800;
+    }
+    .workspace {
+        @apply grid items-start gap-5 pb-12 lg:grid-cols-[212px_minmax(0,1fr)] lg:gap-9;
+    }
+    .workspace aside {
+        @apply min-w-0 lg:sticky lg:top-5;
+    }
+    .context {
+        @apply mb-4 hidden items-center gap-3 border-b border-slate-200 px-2 pb-5 text-sm lg:flex;
+    }
+    .context-icon {
+        @apply grid size-9 shrink-0 place-items-center rounded-lg border border-slate-200 bg-panel text-slate-600 shadow-xs;
+    }
+    .context-icon svg {
+        @apply size-5;
+    }
+    .side-nav {
+        @apply flex gap-1 overflow-x-auto pb-1 lg:flex-col;
+    }
+    .side-nav a {
+        @apply shrink-0 whitespace-nowrap hover:bg-slate-200/50;
+    }
+    .side-nav a[aria-current] {
+        @apply bg-blue-100/80 font-semibold text-blue-800;
+    }
+    .surface {
+        @apply overflow-hidden rounded-xl border border-slate-200 bg-panel shadow-xs;
+    }
+    .cta {
+        @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[#225fdb] px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-[#194db9];
+    }
+    .cta svg {
+        @apply size-4;
+    }
+    .quick {
+        @apply inline-flex items-center gap-2 font-medium text-teal-700 hover:underline;
+    }
+    .quick svg {
+        @apply size-4;
+    }
+}
+@layer components {
+    .project-grid {
+        @apply grid-cols-[minmax(0,1fr)_auto] gap-3 px-4 md:grid-cols-[minmax(0,2fr)_minmax(0,.8fr)_100px_minmax(0,1.35fr)_16px] md:px-5;
+    }
+}
+button.mast-tool,
+button.palette-item {
+    border: none;
+    background: transparent;
+}
+button.mast-tool {
+    color: #dae6fa;
+    padding: 7px;
+}
+button.mast-tool:hover {
+    background: #263955;
+}
+button.palette-item:hover {
+    background: var(--color-slate-100);
+}
+.mast .frame {
+    height: 56px;
+    gap: 1rem;
+}
+.crumbs {
+    min-height: 48px;
+}
+.side-nav a {
+    padding-block: 8px;
+    font-size: 13px;
+}
+@media (max-width: 560px) {
+    .mast .frame {
+        gap: 0.25rem;
+        padding-inline: 0.5rem;
+    }
+    .global-nav a {
+        padding-inline: 0.4rem;
+    }
+    .mast .frame > a {
+        font-size: 0;
+        gap: 0;
+    }
+}
+html[data-theme='dark'] {
+    color-scheme: dark;
+    --color-panel: #182337;
+    --color-slate-50: #101929;
+    --color-slate-100: #202f46;
+    --color-slate-200: #31415b;
+    --color-slate-300: #506581;
+    --color-slate-400: #97aac5;
+    --color-slate-500: #acbed5;
+    --color-slate-600: #bccde3;
+    --color-slate-700: #cbd9ed;
+    --color-slate-800: #dae5f7;
+    --color-slate-900: #e6efff;
+    --color-slate-950: #f4f8ff;
+    --color-blue-50: #142a4a;
+    --color-blue-100: #203d64;
+    --color-blue-800: #a2ceff;
+    --color-teal-50: #152e50;
+    --color-teal-700: #94c8ff;
+    --color-teal-800: #bfdfff;
+}
+html[data-theme='dark']
+    :is(body, thead, tbody tr:hover, button:not(.primary, .mast-tool, .console-surface, .cta):hover) {
+    background: #101929;
+    color: #e0eafa;
+}
+html[data-theme='dark'] :is(h2, dialog, .global-nav a) {
+    color: #edf4ff;
+}
+html[data-theme='dark'] :is(.bg-emerald-50, .bg-amber-50, .bg-red-50, .bg-rose-50, .bg-green-50) {
+    background: #273349;
+}
+html[data-theme='dark'] :is(.text-green-700, .text-emerald-700, .text-emerald-800) {
+    color: #6be0b8;
+}
+html[data-theme='dark'] :is(.text-red-700, .text-rose-600, .text-red-800) {
+    color: #ff9da7;
+}
+html[data-theme='dark'] :is(.text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950) {
+    color: #ffd084;
+}
+html[data-theme='dark'] :is(.text-blue-600, .text-blue-700) {
+    color: #95caff;
+}
+html[data-theme='dark'] .harbor-banner {
+    background: linear-gradient(110deg, #172d4c, #244673);
+    border-color: #314a70;
+}
+html[data-theme='dark'] .harbor-banner svg {
+    opacity: 0.78;
 }

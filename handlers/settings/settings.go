@@ -1,78 +1,42 @@
 package settings
 
 import (
-	"go.laravel.com/auth"
-	"go.laravel.com/db"
+	"regexp"
+	"strconv"
+	"strings"
+
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
-	"go.laravel.com/validation"
-	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/handlers/accountinput"
 	"app/models"
 )
 
-type profile struct {
-	Email  string `json:"email" transform:"lowercase"`
-	Locale string `json:"locale"`
-}
-
-func (f *profile) Rules(r *web.Request) (validation.Rules, error) {
-	return validation.For(f,
-		accountinput.Email(&f.Email,
-			model.Unique[models.User]().IgnoreCase().Ignore(models.CurrentUser(r)).Message("emailTaken")),
-		accountinput.Locale(&f.Locale),
-	), nil
-}
-
-type changePassword struct {
-	CurrentPassword string `json:"current_password"`
-	Password        string `json:"password"`
-}
-
-func (f *changePassword) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.CurrentPassword, accountinput.Required, rule.Message(auth.CurrentPassword, "invalidCurrentPassword")),
-		accountinput.NewPassword(&f.Password),
-	)
-}
-
-func Edit(*web.Request) *web.Response {
-	return inertia.Render("settings/Index")
-}
-
-func Update(r *web.Request) *web.Response {
-	form, err := r.Validate[profile]()
+func Show(r *web.Request) *web.Response { return inertia.Render("Settings", inertia.Props{}) }
+func Store(r *web.Request) *web.Response {
+	input, err := r.Bind[models.Preference]()
+	if err != nil {
+		return web.Abort(422)
+	}
+	port, err := strconv.Atoi(input.Port)
+	if input.Port != "" && (err != nil || port < 1 || port > 65535) || !regexp.MustCompile(`^([a-zA-Z_][a-zA-Z0-9_.-]{0,63})?$`).MatchString(input.Username) || !regexp.MustCompile(`^8\.[0-9]$`).MatchString(input.PHP) || !regexp.MustCompile(`^[a-zA-Z0-9_-]{1,60}$`).MatchString(input.Folder) {
+		return web.Invalid("folder", "Check SSH user, port, PHP version and folder name.")
+	}
+	if input.KeyPath != "" && (!(strings.HasPrefix(input.KeyPath, "/") || strings.HasPrefix(input.KeyPath, "~/")) || strings.ContainsAny(input.KeyPath, "\r\n%$") || len(input.KeyPath) > 1024) {
+		return web.Invalid("keyPath", "Enter a local path starting with / or ~/ only.")
+	}
+	p, err := models.Defaults(r)
 	if err != nil {
 		return web.Fail(err)
 	}
-
-	_, err = model.Query[models.User]().Where("id", "=", models.CurrentUser(r).ID).Update(r, db.Values{
-		"email":             form.Email,
-		"locale":            form.Locale,
-		"email_verified_at": db.Raw("CASE WHEN email = ? THEN email_verified_at ELSE NULL END", form.Email),
-	})
-	if err != nil {
-		if db.IsUniqueViolation(err) {
-			return web.Invalid("email", "emailTaken")
-		}
-		return web.Fail(err)
+	p.Username, p.Port, p.KeyPath, p.Folder, p.PHP = input.Username, input.Port, input.KeyPath, input.Folder, input.PHP
+	if p.ID == 0 {
+		err = model.Create(r, &p)
+	} else {
+		err = model.Save(r, &p)
 	}
-
-	inertia.Flash(r, "success", "profileUpdated")
-	return web.RedirectRoute("settings.edit")
-}
-
-func UpdatePassword(r *web.Request) *web.Response {
-	form, err := r.Validate[changePassword]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := auth.UpdatePassword(r, form.Password); err != nil {
-		return web.Fail(err)
-	}
-
-	inertia.Flash(r, "success", "passwordUpdated")
-	return web.RedirectRoute("settings.edit")
+	return web.Redirect("/settings")
 }

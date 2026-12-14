@@ -1,0 +1,89 @@
+# Harbor desktop and Codex
+
+## Daily use
+
+1. Choose a server. Review **Needs attention** and recent activity. Use ⌘K to find a resource or action. Unlock administrator access in the native window and refresh inventory for private checks. A locked background scan cannot establish that a database or schedule is absent.
+2. Choose **Websites**, then a website. **Deploy Now** resolves the published branch and checks the saved workflow. Review changes to settings and migrations before proceeding. A new workflow can require an initial reviewed deployment. Laravel Go with PostgreSQL needs the local checkout to build its pinned archive.
+3. Follow Activity through the health check. If interrupted, inspect the active release, running services, route and recovery target before retrying. Rolling back application code does not reverse schema changes.
+4. Review sensitive changes in the native dialog. Use the existing administrator session for supported actions. Lock after use. The standalone command utilities remain available for recovery. Never put passwords in a project file, ticket description or agent request.
+
+## Connect and discover
+
+Choose Servers → Add server. Use an SSH alias, an agent identity or a private key path. An empty user follows OpenSSH configuration. Existing connections keep their verified remote identity. Compare an unfamiliar host fingerprint with the provider console before approving it in Harbor. A changed identity requires separate investigation.
+
+Ubuntu and Debian support managed operations. Other Linux hosts can provide inventory. A host without /usr/bin/python3 returns basic resource and tool data. Install Python 3 and sudo through the provider console for full discovery. Open Optional server tools to review missing Git, nginx, Supervisor, Certbot or cron packages. Review every dependency. Services may start automatically. No packages are installed during discovery.
+
+Websites shows detected nginx projects and local Git or release directories alongside managed sites. Review the root, ownership, repository, branch, runtime and external deployments before saving a mapping. Files under nginx conf.d need separate confirmation that nginx includes them.
+
+## Follow work
+
+The live panel follows tasks across pages. Expand the history for elapsed times and milestones. It displays fixed stage descriptions and never streams raw shell output or authentication dialogs. The rolling session feed keeps up to 100 milestones per task and the latest 60 tasks plus any still active. Open **Activity → Recent tasks** to revisit the latest 150 records in SQLite. Expand a task for timing, initiator and the last known step. Codex can request `get_operation_events` with either a numeric `operationId` or the string `task` returned by live activity. Each record keeps up to 100 milestones.
+
+The Mac must stay awake and Harbor must stay open for local work. You can leave a page while Harbor runs a reviewed task. Use **Cancel** while a task is queued, or decline the native review before authorizing a change. Once execution begins, check the result before taking further action. Harbor keeps transient result payloads in memory for five minutes after completion. A lost browser response does not imply failure. On restart Harbor marks unfinished local work interrupted and checks existing deployment records without resending uncertain remote commands. Verify the active revision, website and services before retrying. Resume a website from its existing plan.
+
+A locked scan retains the previous successful private inventory. Use **Unlock sudo and scan** to refresh outdated checks. Installed units can be unloaded. Replaced services require a matching active and enabled replacement. A private profile entry named `publicHTTP:<previous-host>` maps a retired route to its successor. A healthy TLS response and detected checkout revision must both be present in the new scan.
+
+Download a private inventory and recovery guide from server settings. Keep reviewed historical mappings in the existing profile. Server-local monitoring, deployment-only local backups and certificate evidence remain active.
+
+## Connect Codex
+
+Open Harbor and use **Settings → Connect Codex**. Start a fresh Codex thread. The bundled service speaks MCP over standard input and output and contacts the running app through its private local socket. The reusable harbor-deploy skill describes the tool sequence. The bridge cannot unlock sudo. Approve only the specific target and revision shown on the Mac. A ticket expires in ten minutes. Request a fresh plan after a rejection, configuration change or expiry.
+
+Try asking Codex to inspect this repository, compare its published revision with Harbor and prepare a deployment for review. Review Activity and verify the resulting route and revision. Agent logs expose bounded step summaries. Agent fixes currently cover renewal tests and renewal when due.
+
+## Add a website
+
+Choose **Add Website** or ask Codex to detect a checkout under ~/Developer. Use a regular Git checkout with a published branch and a supported origin. Review the detected Laravel PHP, Laravel Go, Laravel Go with PostgreSQL, static, Next.js export or Next.js server configuration. Confirm the server and domain. Repository access may require adding a public deploy key. Provide missing secrets through Harbor. Confirm DNS, HTTP routing, HTTPS, application health and recovery independently.
+
+An optional harbor.yaml accepts a restricted, flat format. For example, a Laravel PHP site can declare
+
+```yaml
+version: 1
+domain: example.org
+php: 8.4
+workers: 1
+scheduler: false
+```
+
+Only version is required. Workers range from 0 to 8. For Laravel Go use postgres: true to select PostgreSQL. Omit php outside Laravel PHP. Use one setting per line. Duplicate or unsupported fields, commands, secrets and approval overrides are rejected.
+
+## Three releases and uninterrupted Go deployments
+
+After a successful deployment Harbor keeps the live release, its rollback target and the newest remaining recognized release. Release age uses Linux creation time. A rollback does not prune. Unknown directories, linked releases, unexpected owners, mounts and detected persistent local data require review. Keep application data outside release directories. The retention policy is for disposable deployment builds. The original in-place checkout is outside this policy.
+
+For existing PostgreSQL Go websites, Harbor starts a temporary web unit on a second loopback port. It verifies the listener belongs to that unit and checks /up. nginx switches traffic to the new process before the primary process restarts. Harbor waits for old nginx workers to drain, verifies HTTPS, refreshes the primary web and queue services, then returns traffic to the primary and drains again. Schema changes require separate compatibility review. Old clients may still need assets from earlier releases.
+
+If the SSH session is interrupted, check Activity, the live link, nginx upstream and both systemd units before retrying. Keep the candidate running while any nginx worker may still route to it. Verify the desired release on the primary port, validate and gracefully reload the original nginx site configuration, wait for the prior workers to exit and verify public health before retiring a stranded candidate. Never switch the database during recovery.
+
+## Local backups
+
+Expand a website under **Website recovery** to find its latest verified snapshot with a readable key. A database export requires the matching application revision, environment and uploads for complete recovery. Release archives exclude shared storage, dependencies such as node_modules, symlinks and environment files. Restore a copy and check any database separately before authorizing production changes. An export fragment older than a day is flagged for manual review. Harbor never removes it automatically.
+
+Use Verify on an individual snapshot to test a disposable isolated restore without retaining a copy. Review all sites checks saved snapshots first, then asks each eligible site for a fresh encrypted export and tests it on this Mac. The combined run requires administrator access and native approval. No production restoration, scheduled backup or pruning is part of this check. A missing key requires recovery before verification. An unsuccessful test removes the previous verification receipt.
+
+
+Use **Backups** on the selected server to inspect snapshots or create one manually. Codex uses the same exporter through `plan_backup`. Harbor takes a snapshot before dispatching a new deployment for an existing release. First creation has no earlier release. Emergency rollbacks do not create another snapshot. No scheduler is installed.
+
+- Harbor exports an isolated MySQL database for PHP or a PostgreSQL database for a managed PostgreSQL site. These dumps exclude uploads and application files. Static sites, Next.js and other Go sites archive regular release files. The archive excludes dependencies in node_modules, Git metadata, environment files, links and shared storage. Supported Laravel Go SQLite projects include an online copy of the shared database. External services need their own recovery procedures.
+- Encrypted files live under `~/Harbor Backups/server-<id>`. The matching age identity is in `~/.harbor-recovery/<filename>.key`. Preserve the recovery keys separately. Loss of this Mac can lose both copies.
+- Every new backup must decrypt, pass gzip integrity checks and restore in a private encrypted temporary APFS volume before a release proceeds. This requires local space for an 8 GiB sparse volume, the uncompressed dump and restored data. Database restores use Homebrew mysql@8.0 or postgresql@18 with private sockets, no network listener and a scoped import account. The regular services remain separate.
+- **Restore copy** opens a native review and requests a new image passphrase. Keep this passphrase separately. Open the resulting Recovery.sparseimage in Finder. Use restore.sql or the restored website directory for recovery. Production is unchanged. Check business totals and integration behavior before any separate live restore. Earlier snapshots display as unverified until tested. Deployment links are recorded for new backups.
+- **Review retention** offers all, 3, 7, 14 or 30 verified deployment snapshots per website. The default keeps all. After a successful backup test, older qualifying files move to Trash. Space is reclaimed when the owner empties Trash. Manual backups, unverified files, missing-key snapshots and recovery keys are excluded.
+
+## Reviewed MySQL migrations
+
+Deploy Now and Codex use the same release plan for existing Laravel PHP sites with verified Harbor database access and matching SSH and project owners. The approval includes the revision, tables, columns, defaults, indexes and backfills. The Git tree is checked again after build. The migration account is locked outside the change and its credentials are never passed to project PHP.
+
+The compiler accepts up to six new, ordered Laravel migration files with standard anonymous classes, typed callbacks and no executable down method. Each table may be defined or extended once per batch. Existing tables accept nullable columns and zero-default integers or booleans. New tables support id, timestamps and explicit foreignId references. Single-column indexes and nullable unique additions are supported. Standard decimal, char, string, text, integer, date, time, JSON and UUID declarations are recognized. See the fixtures in actions/remote/schema_test.py. The readable approval is limited to 1,200 characters.
+
+Backfills are restricted to a correlated rounded sum of absolute coalesced values into a newly added nullable decimal. Triggers or automatic timestamp updates block that change. Review write traffic before approving. Use a quiet window for busy sites. The schema check and previous-release HTTP probe do not exercise every possible application write. Edits to migration history, destructive commands, arbitrary SQL and unsupported expressions require separate review.
+
+After a successful rehearsal the server compares the Laravel ledger, checks the expected absence of new columns, applies the approved changes, verifies ledger entries and checks the previous release before activation. MySQL commits schema changes separately. After a partial failure, inspect the account lock, exact columns, indexes, data and migration batch before any retry. Never blindly replay a migration. Code rollback retains database changes.
+
+## Mac administrator unlock
+
+Use Keychain authenticates the Mac owner. A second permission dialog is controlled by macOS. Always Allow remembers the trusted application for that item. Ad hoc updates may require fresh consent. Builds can use HARBOR_SIGN_IDENTITY with an installed signing certificate fingerprint. Idle timeout, Mac lock and quitting end the administrator session.
+
+## Verification
+
+Run the standard Go, vet and frontend checks. Enable HARBOR_TEST_RESTORE=1 to run disposable encrypted restore tests. The dedicated three-VM check-lab.sh harness includes a static release and MCP deploy/rollback test with a fixture-only native approval responder. The password fixture registers a fourth alias on the secondary VM. Run it after registering the three hosts. scripts/release-fixture.py exercises the release runner on the recovery VM with prebuilt framework fixtures and a test-only configuration binding. scripts/test-overlap.py samples HTTPS during handoff and recovery.

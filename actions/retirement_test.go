@@ -1,0 +1,67 @@
+package actions
+
+import (
+	"app/models"
+	"go.laravel.com/db"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestRetireOnlyMatchedHealthyLineage(t *testing.T) {
+	obs := models.Observation{Kind: "systemCron", Missing: db.NewJSON([]models.MissingResource{{NativeID: "old"}, {NativeID: "unknown"}})}
+	proof := models.Resource{"domains": "app.test", "timer": "Enabled", "fingerprint": "123", "renewal": "Certbot deploy hook", "localTLS": "app.test Verified"}
+	data := map[string]report{"certificates": {Items: []models.Resource{proof}}, "systemCron": {Items: []models.Resource{{"name": "active"}}}}
+	policy := map[string]string{"old": "app.test"}
+	reconcileRetired(&obs, policy, data)
+	if obs.Missing.V[0].Resolution == "" || obs.Missing.V[1].Resolution != "" {
+		t.Fatal(obs)
+	}
+	data["certificates"] = report{Issue: "permission denied"}
+	reconcileRetired(&obs, policy, data)
+	if obs.Missing.V[0].Resolution != "" {
+		t.Fatal("masked failed scan")
+	}
+}
+func TestDetectOnlyReadsSafeProjectFields(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Developer", "web")
+	for name, data := range map[string]string{".git/config": "[remote \"origin\"]\n url = git@example.test:demo/web.git\n", ".git/HEAD": "ref: refs/heads/main", ".git/refs/heads/main": "0123456789012345678901234567890123456789", "index.html": "ok", "harbor.yaml": "version: 1\ndomain: app.test\n"} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, e := Detect(dir, 1, "")
+	if e != nil || d.Spec.Domain != "app.test" || d.Spec.Kind != "Static site" {
+		t.Fatal(d, e)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "harbor.yaml"), []byte("version: 1\ncommand: arbitrary"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, e = Detect(dir, 1, ""); e == nil {
+		t.Fatal("accepted arbitrary input")
+	}
+}
+
+func TestIncidentSurvivesFailedScanAndReopens(t *testing.T) {
+	obs := models.Observation{Kind: "publicHTTP"}
+	now := time.Now()
+	down := report{Items: []models.Resource{{"name": "site.test", "state": "Degraded"}}}
+	trackIssues(&obs, down, now)
+	trackIssues(&obs, down, now)
+	trackIssues(&obs, report{Issue: "timeout"}, now)
+	if len(obs.IssueHistory.V) != 2 || obs.IssueHistory.V[0]["state"] != "Critical" {
+		t.Fatal(obs.IssueHistory)
+	}
+	trackIssues(&obs, report{Items: []models.Resource{{"name": "site.test", "state": "Healthy"}}}, now)
+	trackIssues(&obs, down, now)
+	if len(obs.IssueHistory.V) != 5 || obs.IssueHistory.V[4]["state"] != "Critical" {
+		t.Fatal(obs.IssueHistory)
+	}
+}

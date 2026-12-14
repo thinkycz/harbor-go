@@ -1,0 +1,424 @@
+import { unlock } from './SudoSession';
+import GoRelease from './GoRelease';
+import { useDefaults } from '../useDefaults';
+import { Link, router } from '@inertiajs/react';
+import { useState } from 'react';
+import { Panel, type Machine } from './Resources';
+import { postLocal } from './Manage';
+
+function defaults(serverId: number) {
+    return {
+        serverId,
+        name: '',
+        owner: '',
+        kind: 'Laravel PHP',
+        root: '',
+        domain: '',
+        repo: '',
+        branch: 'main',
+        php: '8.4',
+        output: '',
+        sqlite: false,
+        workers: 0,
+        scheduler: false,
+        static: false,
+        database: false,
+        instances: 1,
+        tls: false,
+    };
+}
+export interface Plan {
+    operationId: number;
+    id: number;
+    spec: ReturnType<typeof defaults>;
+    publicKey: string;
+    status: string;
+}
+interface Result {
+    completed?: string[];
+    ok: boolean;
+    message: string;
+    publicKey?: string;
+    id: number;
+    operationId: number;
+}
+export default function Provision({ servers, plans }: { servers: Machine[]; plans: Plan[] }) {
+    const prefs = useDefaults();
+    const [directory, choose] = useState('');
+    const [hint, explain] = useState('');
+    async function detect() {
+        setPending(true);
+        explain('Checking the repository and runtime…');
+        try {
+            const d = await postLocal<{ spec: typeof spec; requirements: string[]; health: string; revision: string }>(
+                '/servers/' + spec.serverId + '/detect',
+                { path: directory },
+            );
+            set({ ...defaults(spec.serverId), ...d.spec, php: d.spec.php || prefs.php });
+            explain([d.revision.slice(0, 8), d.health, ...(d.requirements ?? [])].join(' · '));
+        } catch {
+            explain(
+                'Choose a Git checkout in your Developer folder with a supported origin and valid harbor.yaml settings.',
+            );
+        } finally {
+            setPending(false);
+        }
+    }
+    const [step, setStep] = useState(plans.length ? 0 : 1);
+    const [spec, set] = useState({ ...defaults(servers[0]?.id), php: prefs.php });
+    const [pending, setPending] = useState(false);
+    const [result, setResult] = useState<Result>();
+    const [plan, setPlan] = useState<Plan>();
+    const title = ['', 'Project', 'Repository', 'Runtime', 'Review', 'Deploy key'][step];
+    const postgres = spec.kind === 'Laravel Go + PostgreSQL';
+    const php = spec.kind === 'Laravel PHP';
+    const laravel = php || spec.kind === 'Laravel Go';
+    async function submit(phase: string) {
+        setPending(true);
+        try {
+            if ('webkit' in window) await unlock(spec.serverId);
+            const res = await postLocal<Result>('/servers/' + spec.serverId + '/provisions', {
+                spec,
+                id: plan?.id ?? 0,
+                phase,
+                confirm: phase !== 'check',
+            });
+            setResult(res);
+            if (phase === 'prepare' && res.id) {
+                setPlan({
+                    id: res.id,
+                    operationId: res.operationId,
+                    spec,
+                    publicKey: res.publicKey ?? '',
+                    status: res.ok ? 'finish' : 'prepare',
+                });
+                setStep(5);
+            }
+            if (res.ok && phase === 'finish') router.visit('/operations/' + res.operationId);
+        } catch {
+            setResult({ ok: false, message: 'Verify the plan in Projects before retrying.', id: 0, operationId: 0 });
+        } finally {
+            setPending(false);
+        }
+    }
+    function field(
+        key: 'name' | 'domain' | 'repo' | 'branch' | 'root' | 'php' | 'owner',
+        label: string,
+        placeholder = '',
+    ) {
+        return (
+            <label>
+                {label}
+                <input
+                    required
+                    placeholder={placeholder}
+                    value={spec[key]}
+                    onChange={(e) => {
+                        const value = e.target.value;
+                        set({
+                            ...spec,
+                            [key]: value,
+                            ...(key === 'owner' ? { root: '/var/www/' + value + '/' + prefs.folder } : {}),
+                        });
+                    }}
+                />
+            </label>
+        );
+    }
+    function toggle(key: 'sqlite' | 'tls' | 'database' | 'scheduler' | 'static', label: string) {
+        return (
+            <label className="flex items-center">
+                <input
+                    className="w-4"
+                    type="checkbox"
+                    checked={spec[key]}
+                    onChange={(e) => set({ ...spec, [key]: e.target.checked })}
+                />
+                {label}
+            </label>
+        );
+    }
+    function number(key: 'instances' | 'workers', label: string, min: number, max: number) {
+        return (
+            <label>
+                {label}
+                <input
+                    type="number"
+                    min={min}
+                    max={max}
+                    required
+                    value={spec[key]}
+                    onChange={(e) => set({ ...spec, [key]: Number(e.target.value) })}
+                />
+            </label>
+        );
+    }
+    if (!step)
+        return (
+            <div className="flex flex-wrap gap-2">
+                <button
+                    className="primary"
+                    disabled={!servers.length}
+                    onClick={() => {
+                        set({ ...defaults(servers[0].id), php: prefs.php });
+                        setPlan(undefined);
+                        setResult(undefined);
+                        setStep(1);
+                    }}
+                >
+                    Add project
+                </button>
+                {plans.map((item) => (
+                    <button
+                        key={item.id}
+                        onClick={() => {
+                            set(item.spec);
+                            setPlan(item);
+                            setResult(undefined);
+                            setStep(5);
+                        }}
+                    >
+                        Resume {item.spec.name}
+                    </button>
+                ))}
+            </div>
+        );
+    return (
+        <Panel title={step === 5 ? 'Deploy key' : postgres ? step + ' / 3 · ' + title : step + ' / 4 · ' + title}>
+            <form
+                className="space-y-4 p-5"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    if (postgres && step === 3) return;
+                    if (step < 4) {
+                        setStep(step + 1);
+                        return;
+                    }
+                    void submit(step === 5 ? (plan?.status ?? 'prepare') : result?.ok ? 'prepare' : 'check');
+                }}
+            >
+                <fieldset disabled={pending} className="grid gap-4 sm:grid-cols-2">
+                    {step === 1 && (
+                        <>
+                            <div className="col-span-full space-y-2">
+                                <label>
+                                    Repository on this Mac (optional)
+                                    <input
+                                        placeholder="/Users/…/Developer/website"
+                                        value={directory}
+                                        onChange={(e) => choose(e.target.value)}
+                                    />
+                                </label>
+                                <p className="text-sm text-slate-500">
+                                    Choose a Git project under Developer to prefill the runtime and build settings.
+                                    Check the branch and publish your commit before deploying.
+                                </p>
+                                <details>
+                                    <summary>Set up with Codex</summary>
+                                    <p>
+                                        Ask Codex to detect this repository in Harbor, plan the website on{' '}
+                                        {servers.find((s) => s.id === spec.serverId)?.name}, and show you the domain,
+                                        branch and required services before approval. Review changes in Harbor.
+                                    </p>
+                                </details>
+                                <button type="button" disabled={!directory || pending} onClick={detect}>
+                                    Detect project settings
+                                </button>
+                                <p role="status">{hint}</p>
+                            </div>
+                            {field('name', 'Project name')}
+                            <label>
+                                Server
+                                <select
+                                    value={spec.serverId}
+                                    onChange={(e) => set({ ...spec, serverId: Number(e.target.value) })}
+                                >
+                                    {servers.map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                            {s.name}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <label>
+                                Type
+                                <select
+                                    value={spec.kind}
+                                    onChange={(e) =>
+                                        set({
+                                            ...spec,
+                                            kind: e.target.value,
+                                            output: '',
+                                            sqlite: false,
+                                            workers: 0,
+                                            scheduler: false,
+                                            static: false,
+                                            database: false,
+                                            instances: 1,
+                                        })
+                                    }
+                                >
+                                    {[
+                                        'Laravel PHP',
+                                        'Laravel Go',
+                                        'Laravel Go + PostgreSQL',
+                                        'Next.js',
+                                        'Static site',
+                                    ].map((t) => (
+                                        <option key={t}>{t}</option>
+                                    ))}
+                                </select>
+                            </label>
+                            {field('owner', 'Dedicated Linux user', 'example_web')}
+                            {field('domain', 'Domain', 'example.com')}
+                        </>
+                    )}
+                    {step === 2 && (
+                        <>
+                            {field('repo', 'Git SSH URL', 'git@github.com:org/repo.git')}
+                            {field('branch', 'Branch')}
+                            {!postgres && field('root', 'Release root')}
+                        </>
+                    )}
+                    {step === 3 && postgres && <GoRelease project={spec} directory={directory} />}
+                    {step === 3 && !postgres && (
+                        <>
+                            {spec.kind === 'Static site' && (
+                                <label>
+                                    Public folder inside release
+                                    <input
+                                        value={spec.output}
+                                        placeholder="Leave blank for root, or enter dist"
+                                        onChange={(e) => set({ ...spec, output: e.target.value })}
+                                    />
+                                </label>
+                            )}
+                            {spec.kind === 'Laravel Go' &&
+                                toggle(
+                                    'sqlite',
+                                    'Use shared SQLite and run migrations (requires the Go SQLite driver)',
+                                )}
+                            {php && (
+                                <>
+                                    {field('php', 'PHP version')}
+                                    {toggle('database', 'Create MySQL database')}
+                                </>
+                            )}
+                            {laravel && (
+                                <>
+                                    {number('workers', 'Queue workers (0 disables)', 0, 16)}
+                                    {toggle('scheduler', 'Enable scheduler')}
+                                </>
+                            )}
+                            {spec.kind === 'Next.js' && toggle('static', 'Static export')}
+                            {(spec.kind === 'Laravel Go' || (spec.kind === 'Next.js' && !spec.static)) &&
+                                number('instances', 'Instances · automatic ports', 1, 8)}
+                            {toggle('tls', 'Request a TLS certificate')}
+                            <p>
+                                Harbor creates an nginx site and manages long-running processes with systemd. Required
+                                software must already be installed.
+                            </p>
+                        </>
+                    )}
+                    {step === 4 && (
+                        <div className="space-y-2 break-all sm:col-span-2">
+                            <p>
+                                Create <strong>{spec.name}</strong> on{' '}
+                                {servers.find((s) => s.id === spec.serverId)?.name}
+                            </p>
+                            <ol className="list-inside list-decimal space-y-2">
+                                <li>
+                                    Create {spec.owner}, {spec.root} and a dedicated deploy key.
+                                </li>
+                                <li>
+                                    Pause for Git registration, then verify {spec.repo} · {spec.branch}.
+                                </li>
+                                <li>
+                                    Prepare {spec.kind} {php ? spec.php : ''} {spec.static ? 'static export' : ''}{' '}
+                                    {spec.database ? 'and MySQL' : php || spec.sqlite ? 'with shared SQLite' : ''}
+                                    {spec.output ? ' from ' + spec.output : ''}.
+                                    {laravel && ' Create shared storage and a production .env file.'}
+                                    {spec.kind === 'Laravel Go' &&
+                                        !spec.sqlite &&
+                                        ' First deployment skips migrations. Configure an external database separately.'}
+                                </li>
+                                <li>
+                                    Configure nginx for {spec.domain} {spec.tls ? 'with Certbot' : 'over HTTP'}.
+                                </li>
+                                <li>
+                                    Deploy the first release and verify health.
+                                    {spec.workers > 0 && ' Start ' + spec.workers + ' queue worker(s).'}
+                                    {spec.scheduler && ' Enable the scheduler.'}
+                                    {(spec.kind === 'Laravel Go' || (spec.kind === 'Next.js' && !spec.static)) &&
+                                        ' Start ' + spec.instances + ' web instance(s) on automatic loopback ports.'}
+                                </li>
+                            </ol>
+                        </div>
+                    )}
+                    {step === 5 && plan?.publicKey && (
+                        <div className="space-y-3 sm:col-span-2">
+                            <p>
+                                Add this public key to {spec.repo} as a read-only deploy key. Verify the Git host in the
+                                new user's SSH configuration. Continuing will run the first deployment.
+                            </p>
+                            <textarea readOnly value={plan.publicKey} rows={3} />
+                        </div>
+                    )}
+                </fieldset>
+                {result?.completed?.length ? (
+                    <ul className="list-inside list-disc">
+                        {result.completed.map((label) => (
+                            <li key={label}>{label}</li>
+                        ))}
+                    </ul>
+                ) : null}
+                {plan?.operationId && (
+                    <Link className="text-teal-700" href={'/operations/' + plan.operationId}>
+                        View setup history
+                    </Link>
+                )}
+                {result && (
+                    <p role="status" className={result.ok ? 'text-teal-700' : 'text-red-700'}>
+                        {result.message}
+                    </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                    <button
+                        type="button"
+                        disabled={pending}
+                        onClick={() => {
+                            router.visit('/servers/' + spec.serverId + '/projects');
+                        }}
+                    >
+                        Close
+                    </button>
+                    {step > 1 && step < 5 && (
+                        <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() => {
+                                setStep(step - 1);
+                                setResult(undefined);
+                            }}
+                        >
+                            Back
+                        </button>
+                    )}
+                    <button hidden={postgres && step === 3} type="submit" className="primary" disabled={pending}>
+                        {pending
+                            ? 'Working…'
+                            : step < 4
+                              ? 'Continue'
+                              : step === 4
+                                ? result?.ok
+                                    ? 'Create project'
+                                    : 'Check prerequisites'
+                                : plan?.publicKey
+                                  ? 'Verify and deploy'
+                                  : 'Resume setup'}
+                    </button>
+                </div>
+            </form>
+        </Panel>
+    );
+}

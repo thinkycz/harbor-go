@@ -1,0 +1,733 @@
+# Executed over SSH with isolated Python. Return metadata only.
+import configparser
+import datetime
+from pathlib import Path
+import socket
+import ssl
+import time
+from urllib.parse import urlsplit
+
+os.environ.update(PATH="/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C")
+
+def restricted(name, fn):
+    if args.get("unlocked"):
+        results[name] = {"issue": "Requires sudo"}
+    else:
+        collect(name, fn)
+
+
+def health():
+    def ticks():
+        values = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+        return sum(values), values[3] + values[4]
+
+    first, idle = ticks()
+    ram = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
+    fs = os.statvfs("/")
+    time.sleep(0.25)
+    end, rest = ticks()
+    yield dict(
+        name=os.uname().nodename,
+        arch=os.uname().machine,
+        os=re.search(r"^PRETTY_NAME=(.*)", Path("/etc/os-release").read_text(), re.M)[1].strip('"'),
+        cpu=str(round(100 * (1 - (rest - idle) / max(1, end - first)))),
+        ram=str(round(100 * (1 - int(ram["MemAvailable"]) / int(ram["MemTotal"])))),
+        disk=str(round(100 * (1 - fs.f_bavail / fs.f_blocks))),
+        load=" ".join(Path("/proc/loadavg").read_text().split()[:3]),
+        uptime=str(int(float(Path("/proc/uptime").read_text().split()[0]))),
+    )
+
+
+def runtimes():
+    for tool in [
+        "php",
+        "go",
+        "node",
+        "npm",
+        "composer",
+        "git",
+        "nginx",
+        "certbot",
+        "restic",
+        "supervisorctl",
+        "mysql",
+        "psql",
+        "systemctl",
+        "python3",
+        "crontab",
+    ]:
+        binary = shutil.which(tool)
+        version = ""
+        if binary:
+            try:
+                package = run("dpkg-query", "-S", str(Path(binary).resolve())).split(":", 1)[0]
+                version = run("dpkg-query", "-W", "-f=${Version}", package)
+            except (subprocess.CalledProcessError, FileNotFoundError):
+                pass
+        yield dict(name=tool, state="Installed" if binary else "Missing", path=binary or "", version=version)
+
+
+def php_socket_version(config, directory=Path("/etc/nginx")):
+    # Only follow the fixed Forge site include. Do not expand arbitrary nginx includes.
+    config = re.sub(r"#.*", "", config)
+    for name in re.findall(r"^\s*include\s+(forge-conf/[0-9]+/site\.conf)\s*;", config, re.M):
+        path = directory / name
+        try:
+            if path.resolve() != path or not path.is_file() or path.stat().st_size > 262144:
+                return ""
+            config += "\n" + re.sub(r"#.*", "", path.read_text(errors="replace"))
+        except OSError:
+            return ""
+    pools = set(re.findall(r"fastcgi_pass\s+unix:/[\w/.-]*/php(8\.[0-9])-fpm\.sock\s*;", config))
+    return next(iter(pools)) if len(pools) == 1 else ""
+
+
+def sites():
+    available = Path("/etc/nginx/sites-available")
+    snippets = Path("/etc/nginx/conf.d")
+    paths = list(available.iterdir()) if available.is_dir() else []
+    if snippets.is_dir():
+        paths.extend(p for p in snippets.iterdir() if p.suffix == ".conf")
+    for path in sorted(paths):
+        if not path.is_file():
+            continue
+        text = re.sub(r"#.*", "", path.read_text())
+
+        def values(key):
+            return list(
+                dict.fromkeys(
+                    v.strip().strip('"')
+                    for v in re.findall(r"(?:^|[;{}])\s*" + key + r"\s+([^;{}]+)", text, re.M)
+                )
+            )
+
+        if path.parent == snippets and not values("server_name"):
+            continue
+        php = php_socket_version(text)
+        roots = values("root")
+        # A challenge location is never a second application document root.
+        if len(roots)>1:
+            live_roots=[r for r in roots if not r.startswith("/var/www/harbor-acme/")]
+            if len(live_roots)==1:
+                roots=live_roots
+        domains = " ".join(values("server_name"))
+        enabled = Path("/etc/nginx/sites-enabled") / path.name
+        yield dict(
+            name=path.name,
+            php=php,
+            domains=domains,
+            root=roots[0] if len(roots) == 1 else "",
+            state="Unverified" if path.parent == snippets else "Enabled" if enabled.resolve() == path.resolve() else "Disabled",
+            tls="Yes" if values("ssl_certificate") else "No",
+            certificates=" ".join(values("ssl_certificate")),
+            review="Verify nginx includes this file" if path.parent == snippets else "Check roots" if len(roots) != 1 else "",
+        )
+
+
+def safe_url(value):
+    if re.fullmatch(r"git@[\w.-]+:[\w./-]+", value):
+        return value
+    url = urlsplit(value)
+    if url.scheme in ("ssh", "https") and url.hostname and re.fullmatch(r"/[\w./-]+", url.path):
+        return url.scheme + "://" + ("git@" if url.scheme == "ssh" else "") + url.hostname + url.path
+    return ""
+
+
+def runtime_requirement(kind, read):
+    try:
+        if kind == "Laravel PHP":
+            version = json.loads(read("composer.json"))["require"]["php"]
+            label = "PHP"
+        elif kind == "Laravel Go":
+            version = re.search(r"^go\s+([0-9.]+)", read("go.mod"), re.M)[1]
+            label = "Go"
+        elif kind == "Next.js":
+            version = json.loads(read("package.json"))["engines"]["node"]
+            label = "Node"
+        else:
+            return ""
+        if isinstance(version, str) and re.fullmatch(r"[0-9vXx.*~^<>=| ,+-]{1,80}",version):
+            return label + " " + version
+    except (ValueError, KeyError, TypeError):
+        pass
+    return "Version unspecified"
+
+
+def shared_path(live, name):
+    path = live / name
+    if path.is_symlink():
+        return str(path.resolve())
+    return "Release-local" if path.exists() else "Missing"
+
+
+def projects(bases=None):
+    if results.get("nginx", {}).get("issue"):
+        raise ValueError()
+    candidates = {}
+    for site in results.get("nginx", {}).get("items", []):
+        root = Path(site["root"])
+        if not root.is_absolute():
+            continue
+        if "current" in root.parts:
+            root = Path(*root.parts[:root.parts.index("current")+1])
+        elif root.name in ("public", "out", "dist", "build"):
+            root = root.parent
+        if root.name == "current":
+            root = root.parent
+        candidates.setdefault(root.resolve(), []).append(site)
+    for base in ([Path("/var/www"), Path.home()] if bases is None else bases):
+        if not base.exists():
+            continue
+        for path in base.iterdir():
+            if path.is_dir() and ((path / "current").is_symlink() or (path / ".git").is_dir()):
+                candidates.setdefault(path.resolve(), [])
+    if bases is None:
+        for unit in results.get("systemd",{}).get("items",[]):
+            owner=unit.get("owner","")
+            if not re.fullmatch("[a-z][a-z0-9_]{1,25}",owner) or unit["name"]!="harbor-"+owner+"-web.service":
+                continue
+            root=Path("/var/www",owner,owner)
+            if unit["directory"]!=str(root/"current") or not (root/"current").is_symlink():
+                continue
+            for site in results["nginx"]["items"]:
+                if not site["root"] and site["name"] in site["domains"].split():
+                    conf=Path("/etc/nginx/sites-enabled",site["name"])
+                    if conf.is_file() and str(root/"current/public") in conf.read_text(errors="replace"):
+                        site["root"]=str(root/"current/public")
+                        site["review"]=""
+                        candidates.setdefault(root,[]).append(site)
+    for root, linked in sorted(candidates.items()):
+        current = root / "current"
+        live = current if current.is_symlink() else root
+        if not live.is_dir():
+            continue
+
+        def read(name):
+            path = live / name
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(live.resolve()):
+                return ""
+            with path.open(errors="replace") as f:
+                return f.read(65536)
+
+        kind = "Unknown"
+        if (live / "artisan").is_file():
+            kind = "Laravel PHP"
+        elif "go.laravel.com" in read("go.mod"):
+            kind = "Laravel Go"
+        elif '"next"' in read("package.json"):
+            kind = "Next.js"
+        elif (live / "index.html").is_file() or any((Path(site["root"]) / "index.html").is_file() for site in linked):
+            kind = "Static site"
+        remote = re.search(r'\[remote "origin"\]\s*url\s*=\s*([^\n]+)', read(".git/config"))
+        branch = read(".git/HEAD").strip()
+        revision = branch
+        if branch.startswith("ref: refs/heads/"):
+            ref = branch[5:]
+            revision = ""
+            if re.fullmatch(r"refs/heads/[a-zA-Z0-9._/-]+", ref) and ".." not in ref:
+                revision = read(".git/" + ref).strip()
+                if not revision:
+                    revision = next(
+                        (line.split()[0] for line in read(".git/packed-refs").splitlines()
+                         if line.endswith(" " + ref)), ""
+                    )
+        active = [site for site in linked if site.get("state") == "Enabled"]
+        yield dict(
+            php=active[0].get("php", "") if len(active) == 1 and kind == "Laravel PHP" else "",
+            name=active[0]["name"] if len(active) == 1 else root.name,
+            root=str(root),
+            current=str(live.resolve()),
+            owner=live.owner(),
+            type=kind,
+            domains=" ".join(x["domains"] for x in active),
+            sites=" ".join(x["name"] for x in active),
+            repo=safe_url(remote[1].strip()) if remote else "",
+            revision=revision if re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision) else (live.resolve().name.split("-")[-1] if kind=="Laravel Go" and re.fullmatch(r"[0-9]+-[a-f0-9]{12}", live.resolve().name) else ""),
+            branch=branch[16:] if branch.startswith("ref: refs/heads/") else "",
+            runtime=runtime_requirement(kind,read),
+            storage=shared_path(live,"storage"),
+            databaseGeneration=database_generation(live) if kind=="Laravel PHP" else "",
+            environment=shared_path(live,".env"),
+            releases="Yes" if current.is_symlink() else "No",
+            review="Review mapping" if len(active) != 1 or kind == "Unknown" else "",
+        )
+
+
+def database_generation(live):
+    try:
+        stats = [p.stat() for p in (live/".env",live/"bootstrap/cache/config.php")]
+        return hashlib.sha256(str([(s.st_ino,s.st_mtime_ns) for s in stats]).encode()).hexdigest()
+    except OSError:
+        return ""
+
+
+def systemd():
+    installed = {}
+    for line in run("systemctl","list-unit-files","--type=service","--no-legend","--no-pager").splitlines():
+        parts = line.split()
+        if len(parts)>=2 and re.fullmatch(r"[\w@.-]+\.service",parts[0]):
+            installed[parts[0]]=parts[1]
+    text = run(
+        "systemctl",
+        "show",
+        "--type=service",
+        "--all",
+        "--property=Id,ActiveState,UnitFileState,WorkingDirectory,User,ActiveEnterTimestamp",
+    )
+    for section in text.split("\n\n"):
+        fields = dict(line.split("=", 1) for line in section.splitlines() if "=" in line)
+        name = fields.get("Id", "")
+        if not re.fullmatch(r"[\w@.-]+\.service", name):
+            continue
+        yield dict(
+            name=name,
+            state=fields["ActiveState"],
+            enabled=installed.pop(name,fields.get("UnitFileState", "")),
+            loaded="yes",
+            directory=fields.get("WorkingDirectory", ""),
+            owner=fields.get("User") or "root",
+            changed=fields.get("ActiveEnterTimestamp", ""),
+        )
+    for name, enabled in sorted(installed.items()):
+        yield dict(name=name,enabled=enabled,state="Installed · unloaded",loaded="no")
+
+
+def supervisor():
+    cmd = ["supervisorctl", "status"]
+    if not shutil.which(cmd[0]):
+        raise FileNotFoundError()
+    try:
+        out = run("sudo", "-n", *cmd)
+    except subprocess.CalledProcessError as e:
+        if e.returncode != 3:
+            raise
+        out = e.stdout
+    for line in out.splitlines():
+        name, state, *_ = line.split()
+        if not re.fullmatch(r"[\w:.-]+", name):
+            raise ValueError()
+        cfg = configparser.RawConfigParser()
+        program = name.split(":")[0]
+        if re.fullmatch(r"[\w.-]+", program):
+            cfg.read("/etc/supervisor/conf.d/" + program + ".conf")
+        info = cfg["program:" + program] if cfg.has_section("program:" + program) else {}
+        yield dict(name=name, state=state, directory=info.get("directory", ""), owner=info.get("user", ""))
+
+
+def other_crons():
+    if results.get("projects", {}).get("issue"):
+        raise ValueError()
+    owners = {item["owner"] for item in results.get("projects", {}).get("items", [])}
+    for owner in sorted(owners - {"root", pwd.getpwuid(os.getuid()).pw_name}):
+        if re.fullmatch(r"[a-z_][a-z0-9_-]*", owner):
+            yield from crons(account=owner)
+
+
+def system_crons(table=Path("/etc/crontab"), directory=Path("/etc/cron.d")):
+    files = [table] if table.exists() else []
+    if directory.exists():
+        files.extend(sorted(f for f in directory.iterdir() if re.fullmatch(r"[a-zA-Z0-9_-]+", f.name)))
+    for path in files:
+        if path.is_symlink() or not path.is_file():
+            continue
+        for line in path.read_text(errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or re.match(r"^\w+\s*=", line):
+                continue
+            fields = 1 if line.startswith("@") else 5
+            parts = line.split(None, fields + 1)
+            if len(parts) != fields + 2:
+                continue
+            owner, command = parts[-2:]
+            task = "Custom task"
+            if "schedule:run" in command:
+                task = "Laravel scheduler"
+            elif path.name.startswith("letsencrypt-renew-"):
+                task = "Certificate renewal"
+            elif "composer" in command:
+                task = "Composer"
+            elif "apt" in command and "autoremove" in command:
+                task = "Package cleanup"
+            if task=="Custom task":
+                for interval in ("hourly","daily","weekly","monthly"):
+                    if "/etc/cron."+interval in command:
+                        task=interval.capitalize()+" system maintenance"
+                        break
+                else:
+                    if path.name!="crontab":
+                        task=path.name.replace("_"," ").replace("-"," ")
+            review = ""
+            if task == "Certificate renewal" and owner == "root" and not re.fullmatch(
+                    r"/bin/bash\s+/root/\.letsencrypt-renew/[0-9]+", command):
+                review = "Review root renewal script location and ownership"
+            roots = [r["root"] for r in results.get("projects", {}).get("items", [])
+                     if r["root"] + "/" in command]
+            yield dict(
+                directory=roots[0] + "/" if len(roots) == 1 else "",
+                name=path.name + ":" + hashlib.sha256(line.encode()).hexdigest()[:16],
+                source=str(path), review=review, schedule=" ".join(parts[:fields]), owner=owner, task=task,
+                state="Configured",
+            )
+
+
+def check_binding(context, domain, fingerprint, timeout):
+    try:
+        with socket.create_connection(("127.0.0.1", 443), timeout=timeout) as sock:
+            with context.wrap_socket(sock, server_hostname=domain) as tls:
+                served = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+                return "Verified" if served == fingerprint else "Different certificate"
+    except ssl.SSLCertVerificationError as error:
+        return "Trust check failed (" + error.verify_message + ")"
+    except (OSError, ValueError):
+        return "Local TLS unavailable"
+
+
+def weekly_check(schedule, now):
+    match = re.fullmatch(r"(\d{1,2}) (\d{1,2}) \* \* ([0-7])", schedule)
+    if not match:
+        return ""
+    minute, hour, day = map(int, match.groups())
+    if minute > 59 or hour > 23:
+        return ""
+    today = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    candidate = today + datetime.timedelta(days=(day - now.isoweekday()) % 7)
+    if candidate <= now:
+        candidate += datetime.timedelta(days=7)
+    return candidate.astimezone(datetime.timezone.utc).isoformat()
+
+
+def evidence(name, default):
+    path = Path("/var/lib/harbor-status") / name
+    if not path.exists():
+        return default
+    for part in (path.parent, path):
+        st = part.stat()
+        if part.is_symlink() or st.st_uid or st.st_mode & 0o022:
+            raise PermissionError()
+    if not path.is_file() or st.st_size > 65536:
+        raise ValueError()
+    return json.loads(path.read_text())
+
+
+def maintenance():
+    yield dict(name="System restart", state="Requested" if Path("/run/reboot-required").exists() else "No restart marker")
+    for timer in ("apt-daily.timer", "apt-daily-upgrade.timer", "certbot.timer", "harbor-monitor.timer"):
+        details = dict(v.split("=", 1) for v in run("systemctl", "show", timer,
+                       "-p", "LoadState,ActiveState,NextElapseUSecRealtime").splitlines() if "=" in v)
+        yield dict(name=timer, state=details.get("ActiveState") if details.get("LoadState")=="loaded" else "Unavailable",
+                   schedule=details.get("NextElapseUSecRealtime", ""))
+    if shutil.which("apt"):
+        lines = run("apt", "list", "--upgradable").splitlines()
+        yield dict(name="Package upgrades", state=str(sum(" [upgradable from:" in l for l in lines))+" in local apt index",
+                   review="Package lists are not refreshed during a scan.")
+
+
+def security():
+    keys = Path.home()/".ssh/authorized_keys"
+    if keys.exists():
+        if keys.is_symlink() or not keys.is_file() or keys.stat().st_size > 262144:
+            raise ValueError()
+        if keys.read_text(errors="replace").strip():
+            for i, line in enumerate(run("ssh-keygen", "-lf", str(keys), "-E", "sha256").splitlines()):
+                fields = line.split()
+                if len(fields) >= 2 and re.fullmatch(r"SHA256:[a-zA-Z0-9+/]+", fields[1]):
+                    yield dict(name="Authorized key "+str(i+1), fingerprint=fields[1], owner=pwd.getpwuid(os.getuid()).pw_name)
+    state = "Not installed"
+    if shutil.which("ufw"):
+        try:
+            state = {"Status: active":"Active", "Status: inactive":"Inactive"}.get(
+                run("sudo", "-n", "ufw", "status").splitlines()[0], "Unknown")
+        except subprocess.CalledProcessError:
+            state = "Requires administrator verification"
+    yield dict(name="UFW", state=state, review="Provider firewall rules require a separate console review.")
+
+
+def monitoring():
+    summary = evidence("monitor.json", {})
+    if not summary:
+        return
+    history = summary["history"][-288:]
+    stamp, disk, memory, count = history[-1][:4]
+    if any(len(r) not in (4, 6) or not all(type(v) in (int, float) for v in r) or
+           not 0 < r[0] < 1e11 or not 0 <= r[1] <= 100 or not 0 <= r[2] <= 100 or r[3] < 0 for r in history):
+        raise ValueError()
+    incidents = summary["incidents"][-30:]
+    if any(len(r) != 2 or not all(type(v) is int for v in r) or not 0 < r[0] < 1e11 or r[1] < 0 for r in incidents):
+        raise ValueError()
+    stale = not 0 <= time.time()-stamp <= 900
+    since = summary.get("since", 0)
+    hours = int((stamp-since)//3600) if not stale and not count and 0 < since <= stamp else 0
+    yield dict(name="Monitor", checked=str(stamp), disk=str(disk), memory=str(memory),
+               state="Stale" if stale else "Degraded" if count else "Healthy",
+               history=json.dumps(history), incidents=json.dumps(incidents), healthyHours=str(hours), healthySince=str(since),
+               routeHosts=" ".join(sorted(urlsplit(url).hostname for url in summary.get("routeStats", {}))),
+               renewalHosts=" ".join(summary.get("renewalHosts", [])), timerCovered="yes" if summary.get("timerCovered") else "no",
+               workerNames=" ".join(summary.get("workerNames", [])), schedulerNames=" ".join(summary.get("schedulerNames", [])),
+               serviceNames=" ".join(summary.get("serviceNames", [])),
+               mode=summary.get("mode", "external"), observing="yes" if summary.get("observing", True) else "no",
+               services=str(summary.get("services", 0)), thresholds=json.dumps(summary.get("thresholds", [])),
+               heartbeat="Configured" if summary["heartbeat"] else "Missing",
+               workers=str(summary["workers"]), schedulers=str(summary["schedulers"]),
+               routes=str(summary["routes"]))
+    for url, stats in summary.get("routeStats", {}).items():
+        target = urlsplit(url)
+        if target.scheme != "https" or not target.hostname or target.username or target.query:
+            continue
+        total, good, latency = stats
+        if not 0 <= good <= total or not total:
+            raise ValueError()
+        yield dict(name=target.hostname+target.path, host=target.hostname, samples=str(total),
+                   uptime=str(round(100*good/total, 2)), latency=str(latency) if latency is not None else "")
+    for index, message in enumerate(summary["failures"][:50]):
+        yield dict(name="Incident "+str(index+1), detail=str(message)[:240])
+
+
+def backups():
+    summary = evidence("backup.json", {})
+    if not summary:
+        return
+    yield dict(name="Repository", **{k: str(summary.get(k, "")) for k in
+                ("checked", "bytes", "retention", "verified", "restored")})
+    for snapshot in summary["snapshots"][:50]:
+        if not re.fullmatch("[0-9a-f]{64}", snapshot["id"]):
+            raise ValueError()
+        yield dict(name=snapshot["id"], created=snapshot["time"], bytes=str(snapshot.get("bytes", "")),
+                   seconds=str(snapshot.get("seconds", "")))
+
+
+def renewal_job(cert, jobs):
+    ids = set(cert.parts)
+    matches = []
+    for job in jobs:
+        match = re.fullmatch(r"letsencrypt-renew-(?:domain-)?([0-9]+)", Path(job["source"]).name)
+        if match and match[1] in ids and job["task"] == "Certificate renewal":
+            matches.append(job["source"])
+    return "Possible cron job " + matches[0] if len(matches) == 1 else "Unknown"
+
+
+def certificates():
+    directory = Path("/etc/letsencrypt/live")
+    if results.get("nginx", {}).get("issue"):
+        raise ValueError()
+    paths = {}
+    if Path("/etc/letsencrypt").exists():
+        try:
+            folders = run(
+                "sudo", "-n", "find", "/etc/letsencrypt", "-mindepth", "2",
+                "-maxdepth", "2", "-type", "d", "-path", "/etc/letsencrypt/live/*", "-print",
+            )
+        except subprocess.CalledProcessError:
+            # nginx may still use readable certificates outside Certbot's private directory.
+            folders = ""
+        for folder in folders.splitlines():
+            path = Path(folder)
+            paths[path.name] = path / "cert.pem"
+    for site in results.get("nginx", {}).get("items", []):
+        for raw in site.get("certificates", "").split():
+            path = Path(raw)
+            if path.parent.parent == directory and path.parent.name in paths:
+                continue
+            if path.is_absolute():
+                paths[raw] = path
+    context = ssl.create_default_context()
+    budget = 10.0
+    for name, cert in paths.items():
+        source = cert
+        if cert.parent.parent == directory and not os.access(cert, os.R_OK):
+            leaf = Path("/var/lib/harbor-status") / ("leaf-" + cert.parent.name + ".pem")
+            if leaf.is_file() and all(not p.is_symlink() and p.stat().st_uid == 0
+                                      and not p.stat().st_mode & 0o022 for p in (leaf, leaf.parent)):
+                source = leaf
+        prefix = [] if os.access(source, os.R_OK) else ["sudo", "-n"]
+        details = run(
+            *prefix,
+            "openssl",
+            "x509",
+            "-noout",
+            "-startdate",
+            "-enddate",
+            "-issuer",
+            "-ext",
+            "subjectAltName",
+            "-in",
+            str(source),
+        )
+        end = re.search(r"notAfter=(.+)", details)[1]
+        expires = datetime.datetime.strptime(end, "%b %d %H:%M:%S %Y %Z").replace(
+            tzinfo=datetime.timezone.utc
+        )
+        now = datetime.datetime.now(datetime.timezone.utc)
+        issuer = re.search(r"issuer=(.+)", details)
+        # OpenSSL 4 can return a different digest when -ext is specified.
+        digest = run(*prefix, "openssl", "x509", "-noout", "-sha256", "-fingerprint", "-in", str(source))
+        fingerprint = re.search(r"Fingerprint=([0-9A-F:]+)", digest, re.I)[1].replace(":", "").lower()
+        bindings = {}
+        for site in results.get("nginx", {}).get("items", []):
+            if site["state"] != "Enabled":
+                continue
+            if not any(raw == str(cert) or ("/" not in name and Path(raw).parent == cert.parent)
+                       for raw in site.get("certificates", "").split()):
+                continue
+            for domain in site["domains"].split():
+                if domain in bindings or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,}", domain):
+                    continue
+                started = time.monotonic()
+                bindings[domain] = (
+                    check_binding(context, domain, fingerprint, min(2, budget))
+                    if budget > 0 else "Check timed out"
+                )
+                budget -= time.monotonic() - started
+        renewal = renewal_job(cert, results.get("systemCron", {}).get("items", []))
+        if "/" not in name:
+            try:
+                run("sudo", "-n", "test", "-f", "/etc/letsencrypt/renewal/" + name + ".conf")
+                renewal = "Certbot config"
+                if run("systemctl", "is-active", "certbot.timer") == "active":
+                    renewal = "Certbot timer active"
+            except subprocess.CalledProcessError:
+                pass
+        schedule = next((j["schedule"] for j in results.get("systemCron", {}).get("items", [])
+                         if renewal == "Possible cron job " + j["source"]), "")
+        upcoming = weekly_check(schedule, datetime.datetime.now())
+        last, switched, failure, history = "", "", "", []
+        if issuer and "cloudflare origin" in issuer[1].lower():
+            renewal = "Cloudflare Origin CA"
+        names = re.findall(r"DNS:([^,\s]+)", details)
+        scheduled, previous, simulation = "", "", ""
+        if cert.parent.parent == directory and names and bindings:
+            renewal = "Certbot deploy hook"
+            upcoming = ""
+            try:
+                if run("systemctl", "is-active", "certbot.timer") == "active" and run("systemctl", "is-enabled", "certbot.timer") == "enabled":
+                    upcoming = run("systemctl", "show", "certbot.timer", "-p", "NextElapseUSecRealtime", "--value")
+                    if upcoming not in ("", "n/a"):
+                        scheduled = "Enabled"
+            except subprocess.CalledProcessError:
+                pass
+            proofs = []
+            for domain in names:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,}", domain):
+                    failure = "Review unsupported certificate name"
+                    continue
+                if domain not in bindings:
+                    started = time.monotonic()
+                    bindings[domain] = check_binding(context, domain, fingerprint, min(2, budget)) if budget > 0 else "Check timed out"
+                    budget -= time.monotonic() - started
+                record = evidence("tls-" + domain + ".json", {})
+                if record.get("failure") or record.get("fingerprint") != fingerprint or bindings[domain] != "Verified":
+                    failure = domain + " · " + (record.get("failure") or "Missing or mismatched origin evidence")
+                proofs.append(record)
+            if proofs:
+                history = proofs[0].get("history", [])[-12:]
+                switched = proofs[0].get("switched", "")
+                simulation = min(r.get("simulation", "") for r in proofs)
+                events = [r.get("scheduled", {}) for r in proofs]
+                if not failure and lineage_proven(proofs, time.time()):
+                    last = max(e["at"] for e in events)
+                    previous = events[0]["previous"]
+                if not scheduled:
+                    failure = failure or "Certbot timer unavailable"
+                if (expires - now).days <= 14:
+                    failure = failure or "Renewal overdue"
+        yield dict(
+            name=name,
+            issued=datetime.datetime.strptime(re.search(r"notBefore=(.+)", details)[1], "%b %d %H:%M:%S %Y %Z").date().isoformat(),
+            fingerprint=fingerprint, previousFingerprint=previous, timer=scheduled, simulation=simulation,
+            lastRenewal=last, switched=switched, nextCheck=upcoming, renewalFailure=failure, renewalHistory="\n".join(" · ".join(event) for event in reversed(history)),
+            expires=expires.date().isoformat(),
+            days=str((expires - now).days),
+            domains=" ".join(re.findall(r"DNS:([^,\s]+)", details)),
+            issuer=issuer[1] if issuer else "",
+            renewal=renewal,
+            localTLS=" · ".join(domain + " " + state for domain, state in bindings.items()) or "No named binding",
+            review="Check local TLS" if any(state != "Verified" for state in bindings.values()) else "",
+        )
+
+
+def database_state(engine):
+    postgres = engine == "postgresql"
+    client = shutil.which("psql") if postgres else shutil.which("mysql") or shutil.which("mariadb")
+    daemon = (list(Path("/usr/lib/postgresql").glob("*/bin/postgres")) if postgres
+              else shutil.which("mysqld") or shutil.which("mariadbd"))
+    unit = subprocess.run(["systemctl", "show", engine, "-p", "LoadState", "--value"],
+                          timeout=5, capture_output=True, text=True)
+    if not daemon and unit.stdout.strip() == "not-found":
+        return "Unused"
+    return "Installed" if client else "Missing client"
+
+
+def background_helper():
+    try:
+        probe = subprocess.run(["sudo", "-n", "/usr/bin/python3", "-IB", "-"], input="",
+                               capture_output=True, timeout=5, text=True)
+        if probe.returncode == 0:
+            return dict(name="Management helper", state="Healthy", detail="Background access available")
+        if requires_password(probe.stderr):
+            return dict(name="Management helper", state="Interactive only",
+                        detail="Background scans cannot use the administrator session.")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return dict(name="Management helper", state="Inaccessible",
+                detail="The background access check failed.",
+                remedy="Check the sudo policy and Python installation.")
+
+
+def diagnostics():
+    yield background_helper()
+    for job in ("monitor",):
+        timer = "harbor-" + job
+        status = subprocess.run(["systemctl", "show", timer + ".timer", "--property=ActiveState,UnitFileState"],
+                                capture_output=True, timeout=5, text=True).stdout.splitlines()
+        service = subprocess.run(["systemctl", "show", timer + ".service", "--property=Result,ExecMainExitTimestamp"],
+                                 capture_output=True, timeout=5, text=True).stdout.splitlines()
+        last = next((v.split("=",1)[1] for v in service if v.startswith("ExecMainExitTimestamp=")), "")
+        enabled = "ActiveState=active" in status and "UnitFileState=enabled" in status
+        healthy = enabled and last and "Result=success" in service
+        yield dict(name="Harbor " + job, state="Healthy" if healthy else "Degraded",
+                   detail=("Last job exit " + last if last else "No job recorded this boot") if enabled else "Timer not enabled and active",
+                   remedy="Verify the independent service or configure the reviewed timer." if not healthy else "")
+    for engine in ("mysql", "postgresql"):
+        state = database_state(engine)
+        if state == "Unused":
+            results[engine] = {"items": []}
+        elif state == "Missing client":
+            results[engine] = {"issue": "Database client missing"}
+        else:
+            restricted(engine, lambda: databases(engine))
+        issue = results[engine].get("issue")
+        yield dict(name=engine, state="Requires sudo" if issue == "Requires sudo" else "Inaccessible" if issue else "Unused" if state=="Unused" else "Healthy",
+                   detail=issue or ("No local server binary or unit detected" if state=="Unused" else "Catalog readable"),
+                   remedy="Unlock sudo and select Scan server." if issue == "Requires sudo" else "Verify the local client, database account and sudo policy." if issue else "")
+    for key, label, remedy in [
+        ("rootCron","Root crontab","Unlock sudo and select Scan server."),
+        ("systemCron","System schedules","Check /etc/crontab and /etc/cron.d read permissions."),
+        ("nginx","nginx inventory","Review enabled site configuration access."),
+        ("supervisor","Supervisor","Check supervisorctl access and configuration."),
+        ("certificates","Origin certificates","Check public certificate file permissions."),
+    ]:
+        issue = results[key].get("issue")
+        yield dict(name=label,state="Requires sudo" if issue == "Requires sudo" else "Inaccessible" if issue else "Healthy",detail=issue or "Inventory readable",
+                   remedy=remedy if issue else "")
+
+
+collect("health", health)
+if not args.get("healthOnly"):
+    for name, fn in [
+        ("runtimes", runtimes),
+        ("nginx", sites),
+        ("systemd", systemd),
+        ("projects", projects),
+        ("supervisor", supervisor),
+        ("cron", crons),
+        ("projectCron", other_crons),
+        ("systemCron", system_crons),
+        ("certificates", certificates),
+        ("backups", backups),
+        ("monitoring", monitoring),
+        ("maintenance", maintenance),
+        ("security", security),
+    ]:
+        collect(name, fn)
+    restricted("rootCron", lambda: crons(True))
+    collect("diagnostics", diagnostics)
+print(json.dumps(results))

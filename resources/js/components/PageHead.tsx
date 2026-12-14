@@ -1,9 +1,9 @@
 import { Head } from '@inertiajs/react';
 import { useEffect } from 'react';
-import { useAccountPage } from '../i18n';
+import { useHarbor } from '../i18n';
 
 export default function PageHead({ title }: { title: string }) {
-    const { app } = useAccountPage();
+    const { app } = useHarbor();
 
     useEffect(() => {
         document.documentElement.lang = app.locale;
