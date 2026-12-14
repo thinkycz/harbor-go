@@ -138,10 +138,17 @@ export default function Backups({
     return (
         <Shell title="Backups" subtitle={server.name}>
             <Panel title="Recovery checks">
-                <div className="flex items-center justify-between gap-4 p-5">
-                    <div>
+                <div className="flex flex-wrap items-center justify-between gap-4 p-5">
+                    <div className="min-w-0 flex-1 basis-64">
                         <strong>
-                            {files.filter((f) => f.verified && f.key).length} of {files.length} snapshots verified
+                            {files.length
+                                ? files.filter((f) => f.verified && f.key).length +
+                                  ' of ' +
+                                  files.length +
+                                  ' snapshots verified'
+                                : storageWarning
+                                  ? 'Backup status unavailable'
+                                  : 'No local snapshots found'}
                         </strong>
                         <p>
                             The next automatic backup runs before deployment. Review all sites to test existing backups

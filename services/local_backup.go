@@ -268,8 +268,11 @@ func BackupWarning(server int64) string {
 	}
 	dir := backupDir(home, server)
 	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return ""
+	}
 	if err != nil {
-		return "Backup folder unavailable. Check storage access or create your first local backup."
+		return "Harbor could not read the backup folder. Check storage and folder access."
 	}
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), ".partial-") {

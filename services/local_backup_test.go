@@ -111,6 +111,29 @@ func TestScopedRetention(t *testing.T) {
 	}
 }
 
+func TestFirstBackupAndMissingKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if warning := BackupWarning(1); warning != "" {
+		t.Fatal(warning)
+	}
+	dir := backupDir(home, 1)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := "20261214T120000Z-project-1-demo-abc.sql.gz.age"
+	if err := os.WriteFile(filepath.Join(dir, file), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := LocalBackups(1)
+	if err != nil || len(rows) != 1 || rows[0].Key {
+		t.Fatal(rows, err)
+	}
+	if _, err := RestoreCopy(t.Context(), 1, "fixture", file, "mysql"); err == nil || err.Error() != "Check the backup and its recovery key on this Mac." {
+		t.Fatal(err)
+	}
+}
+
 func TestPartialAndUnreadableRecoveryKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

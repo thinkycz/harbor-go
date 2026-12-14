@@ -196,7 +196,9 @@ export default function Inventory({ servers, inventory, operations, counts, over
                                             </div>
                                         ))}
                                         <div className="col-span-3 flex items-center justify-between gap-4 text-xs text-slate-500 md:col-span-1 md:block">
-                                            Checked {time(obs?.checkedAt ?? null)}{' '}
+                                            {obs?.checkedAt
+                                                ? 'Checked ' + time(obs.checkedAt)
+                                                : 'Waiting for first check'}{' '}
                                             <span className="block font-medium text-teal-700 md:mt-1 md:text-right">
                                                 {overview ? 'Overview' : 'View projects'} →
                                             </span>

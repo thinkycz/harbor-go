@@ -22,7 +22,12 @@ Working tree based on `eddcf95`. The desktop lab verified a silent startup panel
 - [x] Register 67 MCP tools, document the [capability map](agent-capabilities.md) and check web write handlers in CI. The disposable Ubuntu MCP test covers regular and administrator command execution, separate denial, reviewed output and provisioning. The app suite also exercises deployment and rollback.
 - [x] Run `bash scripts/verify.sh`, `bash scripts/acceptance.sh codex` and `bash scripts/acceptance.sh app`. The disposable app suite passed static, PHP, Go, export and Next.js deployment drills, migration recovery and restore checks. The final local verification also covers changes made during the lab runs.
 - [ ] Verify every workflow variant through the packaged bridge and desktop, including complete redirect review and recovery after a disconnected custom command. Route coverage alone cannot prove behavioral parity.
-- [ ] Finish the visual and keyboard review across all pages. Verify the signed and notarized release on a clean Mac with a Developer ID identity.
+- [x] Check 29 screens at 390 and 1280 pixels in light and dark WebKit, keyboard search and Escape, failure details, a restricted server, and redirect confirmation. Run `node scripts/check-ui.mjs` after packaging with Playwright WebKit installed.
+- [x] Exercise all 67 tools through the packaged bridge. The [verification matrix](agent-capabilities.md#daily-use-verification--14-december-2026) separates structured reads, proposals and rejected requests from verified changes. CI requires every registered tool to have a classification.
+- [x] Exercise actual loopback TLS, a reviewed monitoring change and fresh redirect verification on Ubuntu, plus loss of a custom command result without replay. Debian 13 passed TLS, deployment, failed build, rollback, retirement of the lab fixture and restart checks.
+- [ ] Complete remaining partial or blocked workflows in the matrix and manually review keyboard traversal and VoiceOver across every interaction.
+
+Personal installations use a local ad hoc signature. Developer ID, notarization and public distribution are outside the personal release scope.
 
 The development app uses a separate laboratory profile. No production installation, server configuration change or Forge retirement is part of this verification.
 

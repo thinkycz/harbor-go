@@ -122,6 +122,10 @@ try {
                 assert.equal(await page.locator('[aria-label="Live activity"]').count(), 0);
                 if (path.endsWith('tab=monitoring'))
                     await page.getByText('Confirm redirect', { exact: true }).first().waitFor();
+                if (path === '/servers/1/backups') {
+                    await page.getByText('No local snapshots found').waitFor();
+                    assert.equal(await page.locator('[role="alert"]').count(), 0);
+                }
                 if (path === '/operations/1')
                     await page.getByText('Dependency unavailable', { exact: true }).first().waitFor();
             }
