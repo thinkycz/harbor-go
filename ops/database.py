@@ -142,6 +142,16 @@ def database(task, project, program, schema=None):
     require(not VAULT.stat().st_mode & 0o077, "Private storage required")
     lock = open(VAULT / "admin.lock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    paired = saved_check and bool(project.get("previousSchema"))
+    if paired:
+        # Rebuilt releases are dispatched as administrator jobs, even on a
+        # site that has never run a deployment through the owner account.
+        name = hashlib.sha256(root.encode()).hexdigest()[:16] + ".lock"
+        path = Path("/var/lib/harbor/jobs") / name
+        require(path.resolve(strict=True) == path and path.is_file() and not path.stat().st_uid
+                and not path.stat().st_mode & 0o022, "Check the deployment lock")
+        deployment_lock = path.open("rb")
+        fcntl.flock(deployment_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     file = VAULT / (key + ".json")
     record = dict(schema=schema, root=root, owner=owner, runtime=[key, secrets.token_hex(24)+"aA9!"],
                   migration=[key+"_ddl", secrets.token_hex(24)+"aA9!"])
@@ -194,7 +204,7 @@ def database(task, project, program, schema=None):
     if not saved_check:
         confirmation = task+" "+schema
         require(input("Type "+confirmation+" to continue · ") == confirmation, "Cancelled")
-    if saved_check and project.get("previousSchema"):
+    if paired:
         previous = project["previousSchema"]
         require(re.fullmatch("hbnew[a-f0-9]{16}", schema) and record["state"] == "verified",
                 "Review rebuilt schema")
@@ -234,7 +244,7 @@ def database(task, project, program, schema=None):
         supervisor(project,True)
         record["state"] = "recovered"
     elif task == "db-verify":
-        if not (saved_check and project.get("previousSchema")):
+        if not paired:
             child("verify", credentials=record["runtime"])
         record["state"] = "verified"
     elif task=="db-migrate":
@@ -244,7 +254,7 @@ def database(task, project, program, schema=None):
     if task!="db-verify":
         persist(file, record)
     print("Completed", task, schema)
-    if not (saved_check and project.get("previousSchema")):
+    if not paired:
         stamp=child("generation")
     require(re.fullmatch("[a-f0-9]{64}", stamp),"Invalid verification timestamp")
     print("\n\x1eHARBOR_DB_1 "+schema+" "+key+" "+record["state"]+" "+stamp)

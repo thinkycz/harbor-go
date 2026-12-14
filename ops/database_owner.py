@@ -140,12 +140,12 @@ def operate(data):
     root=Path(p["root"])
     current, previous=Path(p["current"]),Path(p["previous"])
     check(os.getuid()!=0 and root.resolve()==root and root.owner()==p["owner"])
+    if mode == "verify_pair":
+        return verify_pair(data,root,current,previous)
     lockdir=Path.home()/".local/state/harbor/jobs"
     check(lockdir.resolve()==lockdir)
     lock=open(lockdir/(hashlib.sha256(str(root).encode()).hexdigest()[:16]+".lock"),"a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if mode == "verify_pair":
-        return verify_pair(data,root,current,previous)
     if mode == "verify":
         first, second = current/".env", previous/".env"
         if not first.is_file() or not second.is_file() or first.resolve() != second.resolve():
