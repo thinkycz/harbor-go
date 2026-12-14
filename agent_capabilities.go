@@ -64,7 +64,7 @@ func capabilityDescription(name string) string {
 		"get_maintenance_recommendations": "Inspect maintenance from saved inventory without opening SSH.",
 		"diagnose_incident":               "Group current findings with possible causes and verification steps.",
 		"get_verification_progress":       "Read unattended monitoring, renewal and restore progress.",
-		"plan_recovery_verification":      "Review the newest encrypted local snapshot per website or supply projectId for one site. No production access.",
+		"plan_recovery_verification":      "Test latest encrypted archives on this Mac. Optional projectId selects one site. Only set includeSiteFiles with a specific owner request to read and encrypt site code, uploads and private environment on this Mac with administrator access and Mac approval.",
 
 		"get_operational_health":         "Read operational checks across sites, recovery, renewal and unattended monitoring. Refresh stale inventory first.",
 		"get_independence_report":        "Inspect independent releases, triggers, ownership and recovery evidence. Owner reviews are recorded on the Mac.",
@@ -127,7 +127,9 @@ func capabilities(name string) (object, error) {
 		switch n {
 		case "plan_ssh_command":
 			tool["execution"] = "Registered SSH account or separately approved administrator session"
-		case "plan_recovery_verification", "plan_verify_backup", "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
+		case "plan_recovery_verification":
+			tool["execution"] = "Local verification. Optional file capture reads remote files with administrator access."
+		case "plan_verify_backup", "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
 			tool["execution"] = "Local state"
 		case "plan_monitoring_patch", "plan_monitoring_update", "plan_admin_action", "plan_retire_project", "plan_resource_change", "run_monitoring_check":
 			tool["execution"] = "Remote administrator access"
@@ -344,7 +346,7 @@ func parseToolArguments(name string, data json.RawMessage) (toolArgs, error) {
 	if json.Unmarshal(data, &args) != nil {
 		return args, errors.New("Check the input types in tools/list.")
 	}
-	if fields, strict := extensions[name]; strict || name == "execute_approved_operation" {
+	if fields, strict := extensions[name]; strict || name == "execute_approved_operation" || name == "plan_recovery_verification" {
 		if !strict {
 			fields = toolsList[name]
 		}

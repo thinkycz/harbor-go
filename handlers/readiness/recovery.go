@@ -2,6 +2,7 @@ package readiness
 
 import (
 	"app/models"
+	"app/services"
 	"regexp"
 	"strings"
 	"time"
@@ -94,6 +95,68 @@ func (b *Recovery) components(p models.Project, identity, published string, live
 		}
 		if c.Key == "databaseRestore" && (!b.Readable || !b.Key || b.Latest == nil) {
 			c.Status = "unavailable"
+		}
+	}
+}
+
+// A restore receipt proves only the components that were actually reconstructed.
+// Application boot and job execution are separate evidence.
+func (b *Recovery) siteFiles(s models.Server, p models.Project, live models.Resource, files []services.LocalBackup, now time.Time) {
+	var last services.LocalBackup
+	for _, f := range files {
+		if f.SiteFiles && services.SnapshotProject(f) == p.ID && !f.Created.After(now) && f.Created.After(last.Created) {
+			last = f
+		}
+	}
+	if last.File == "" {
+		return
+	}
+	stamp, err := time.Parse(time.RFC3339, last.Verified)
+	valid := err == nil && last.Project == p.ID && !stamp.After(now) && stamp.Unix() >= last.Created.Unix() && now.Sub(stamp) < 90*24*time.Hour
+	proof := last.Site
+	for i := range b.Components {
+		c := &b.Components[i]
+		if c.Passed || c.Key == "repository" || c.Key == "databaseRestore" || live["current"] == "" {
+			continue
+		}
+		switch {
+		case !last.Key:
+			c.Status = "unavailable"
+			c.Detail = "The site file recovery key is missing on this Mac."
+		case last.Failed:
+			c.Status = "failed"
+			c.Detail = "The latest site file restore failed. Check Activity and verify archive storage."
+		case !valid || proof == nil:
+			c.Status = "outdated"
+			c.Detail = "Test the latest site files on this Mac."
+		case proof.Binding != services.SiteBinding(s, p, live):
+			c.Status = "outdated"
+			c.Detail = "The active release or site mapping changed. Save a matching file archive."
+		default:
+			switch c.Key {
+			case "environmentRestore":
+				c.Passed = proof.Environment
+			case "secretRestore":
+				c.Detail = "Confirm independent recovery of all required application secrets."
+				if proof.ApplicationKey {
+					c.Detail = "Application key restored privately. Confirm any additional external secrets separately."
+				}
+			case "uploadsRestore":
+				c.Passed = proof.Uploads
+			case "schedulerRestore":
+				c.Passed = proof.Schedule
+			case "workerRestore":
+				c.Passed = proof.Worker
+			case "siteRestore":
+				if proof.Entry {
+					c.Detail = "Release files and entry point restored. Verify application startup in isolation before confirming full recovery."
+				}
+			}
+			if c.Passed {
+				c.Status = "healthy"
+				c.Manual = false
+				c.Detail = "Encrypted site archive restored on " + last.Verified + ". No application code or jobs ran."
+			}
 		}
 	}
 }

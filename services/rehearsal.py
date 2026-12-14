@@ -1,7 +1,45 @@
 import os, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
 
-def restore_static(volume):
+def site_proof(dest):
+    import re
+    meta=dest/"harbor-site.json"
+    check_schema(meta.is_file() and meta.stat().st_size<1024)
+    manifest=json.loads(meta.read_bytes())
+    binding=manifest["binding"]
+    check_schema(re.fullmatch("[a-f0-9]{64}",binding))
+    env=dest/"shared/.env"
+    app_key=False
+    if manifest["environment"]:
+        check_schema(env.is_file() and 0<env.stat().st_size<=1024*1024)
+        app_key=bool(re.search(rb"(?m)^APP_KEY=[^\s]{16,}",env.read_bytes()))
+    uploads=dest/"shared/uploads"
+    uploads.mkdir(parents=True,exist_ok=True)
+    check_schema(manifest["uploads"] and uploads.is_dir())
+    release=dest/"release"
+    worker=schedule=False
+    if manifest["kind"]=="Laravel PHP":
+        php_jobs=dest/"units/php.json"
+        if php_jobs.is_file():
+            check_schema(php_jobs.stat().st_size<=1024*1024)
+            jobs=json.loads(php_jobs.read_bytes())
+            worker=bool(jobs["workers"]) and all(v.get("command") and v.get("directory") and v.get("user") for v in jobs["workers"].values())
+            schedule=bool(jobs["schedules"]) and all("schedule:run" in v for v in jobs["schedules"])
+        entry=all((release/p).is_file() and (release/p).stat().st_size for p in ("artisan","public/index.php","vendor/autoload.php"))
+    else:
+        check_schema(manifest["kind"]=="Laravel Go")
+        with (release/"app").open("rb") as f:
+            entry=f.read(4)==bytes.fromhex("7f454c46")
+        def unit(name,expected):
+            p=dest/"units"/name
+            return p.is_file() and p.stat().st_size<=65536 and expected in p.read_bytes()
+        worker=unit("worker-0.service",b"/app queue:work")
+        schedule=unit("schedule.service",b"/app schedule:run") and unit("schedule.timer",b"OnCalendar=")
+    check_schema(entry)
+    print(json.dumps(dict(binding=binding,environment=bool(manifest["environment"]),uploads=True,
+        applicationKey=app_key,entry=True,worker=worker,schedule=schedule)),flush=True)
+
+def restore_static(volume,site=False):
     import tarfile, shutil
     dest=Path(volume,"website")
     dest.mkdir()
@@ -24,7 +62,9 @@ def restore_static(volume):
     check_schema(files)
     # Inspect the entry point without executing any restored website code.
     index=dest/"index.html"
-    if index.is_file() and index.stat().st_size:
+    if site:
+        site_proof(dest)
+    elif index.is_file() and index.stat().st_size:
         import hashlib
         digest=hashlib.sha256()
         for folder,dirs,names in os.walk(dest):
@@ -95,8 +135,8 @@ def rehearse(plan,engine,keep):
         subprocess.run(disk+["attach","-quiet","-nobrowse","-stdinpass","-mountpoint",volume,image],input=secret,check=True)
         try:
             os.chmod(volume,0o700)
-            if engine=="static":
-                restore_static(volume)
+            if engine in ("static","site"):
+                restore_static(volume,engine=="site")
             else:
                 dump=volume+"/restore.sql"
                 with open(dump,"xb") as out:

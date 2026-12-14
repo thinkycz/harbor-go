@@ -19,6 +19,7 @@ limactl shell harbor-lab-secondary -- sudo grep -Fx fixture /var/lib/harbor/proj
 bash scripts/acme-fixture.sh
 HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableAgentProvision -v .
 bash scripts/rebuild-fixture.sh
+HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableSiteFiles -v ./services
 HARBOR_AGENT_LAB=1 go test -count=1 -run TestDisposableAgentRebuild -v .
 [[ $(limactl shell harbor-lab-secondary -- sudo mysql -NBe "SELECT id FROM legacy.sales") == 17 ]]
 [[ $(limactl shell harbor-lab-secondary -- sudo mysql -NBe "SELECT COUNT(*) FROM mysql.user WHERE user LIKE 'hb%ddl' AND account_locked='Y'") == 2 ]]

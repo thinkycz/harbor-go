@@ -25,6 +25,7 @@ import (
 var localExport string
 
 type LocalBackup struct {
+	SiteFiles bool `json:"siteFiles,omitempty"`
 	BackupReceipt
 	File    string    `json:"file"`
 	Size    int64     `json:"size"`
@@ -68,7 +69,7 @@ func LocalBackups(server int64) ([]LocalBackup, error) {
 				available = parseErr == nil
 			}
 		}
-		row := LocalBackup{File: e.Name(), Size: info.Size(), Created: info.ModTime(), Key: available}
+		row := LocalBackup{SiteFiles: siteName.MatchString(e.Name()), File: e.Name(), Size: info.Size(), Created: info.ModTime(), Key: available}
 		row.BackupReceipt = readReceipt(dir, row)
 		list = append(list, row)
 	}

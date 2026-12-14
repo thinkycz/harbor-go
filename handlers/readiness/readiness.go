@@ -337,6 +337,18 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		}
 		g.resources(p, live, monitor, inv, latest[p.ID]["schedule"], out.Observation.Active)
 		b.components(p, identity, published, live, records, now)
+		b.siteFiles(s, p, live, files, now)
+		if p.Kind == "Laravel PHP" && latest[p.ID]["schedule"].State == "inactive" && slices.ContainsFunc(g.Checks, func(c Check) bool { return c.Key == "schedulePolicy" && c.Passed }) {
+			for i := range b.Components {
+				c := &b.Components[i]
+				if c.Key == "schedulerRestore" {
+					c.Manual = false
+					c.Status = "not_applicable"
+					c.Passed = true
+					c.Detail = "Scheduler intentionally inactive. The current schedule matches this policy."
+				}
+			}
+		}
 		out.Recovery = append(out.Recovery, b)
 		out.Groups = append(out.Groups, g)
 	}

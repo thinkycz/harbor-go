@@ -71,7 +71,7 @@ func restoreSnapshot(ctx context.Context, home string, server int64, name, manif
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/empty", "LC_ALL=en_US.UTF-8"}
 	cmd.Stdin = gz
-	if dst, ok := ctx.Value(treeDigest{}).(*bytes.Buffer); ok && engine == "static" {
+	if dst, ok := ctx.Value(treeDigest{}).(*bytes.Buffer); ok && (engine == "static" || engine == "site") {
 		cmd.Stdout = dst
 	}
 	if destination != "" {

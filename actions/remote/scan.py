@@ -274,6 +274,20 @@ def shared_releases(root, live):
         return ""
 
 
+def file_generation(live):
+    try:
+        version = []
+        for item in (live/".env",live/"storage"):
+            if not item.exists():
+                version.append(None)
+            else:
+                st=item.stat()
+                version.append((st.st_dev,st.st_ino,st.st_mtime_ns if item.name==".env" else 0))
+        return hashlib.sha256(str(version).encode()).hexdigest()
+    except OSError:
+        return ""
+
+
 def static_tree(live):
     # Only a self-contained release can be compared with the recovered archive.
     try:
@@ -386,6 +400,7 @@ def projects(bases=None):
             revision=revision if re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision) else (live.resolve().name.split("-")[-1] if kind=="Laravel Go" and re.fullmatch(r"[0-9]+-[a-f0-9]{12}", live.resolve().name) else ""),
             branch=branch[16:] if branch.startswith("ref: refs/heads/") else "",
             runtime=runtime_requirement(kind,read),
+            fileGeneration=file_generation(live),
             staticTree=static_tree(live) if kind=="Static site" else "",
             storagePresent="yes" if (live/"storage").is_dir() else "no",
             storage=shared_path(live,"storage"),

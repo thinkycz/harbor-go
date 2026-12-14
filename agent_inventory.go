@@ -24,7 +24,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 		list := []object{}
 		for _, f := range files {
 			if id := services.SnapshotProject(f); id > 0 {
-				list = append(list, object{"projectId": id, "snapshot": snapshotID(f), "bytes": f.Size, "created": f.Created, "verified": f.Verified, "keyAvailable": f.Key, "operationId": f.Operation})
+				list = append(list, object{"siteFiles": f.SiteFiles, "projectId": id, "snapshot": snapshotID(f), "bytes": f.Size, "created": f.Created, "verified": f.Verified, "keyAvailable": f.Key, "operationId": f.Operation})
 			}
 		}
 		return object{"backups": list, "retention": services.BackupRetention(s.ID), "nextTrigger": "before_deployment"}, nil

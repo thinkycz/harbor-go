@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Panel } from './Resources';
 import EvidenceReview from './EvidenceReview';
+import { unlock } from './SudoSession';
 import { postLocal } from './Manage';
 
 type Check = {
@@ -203,13 +204,27 @@ export default function Handover({ server }: { server: number }) {
     const [report, set] = useState<Report>();
     const [failed, fail] = useState(false);
     const [revision, reload] = useState(0);
+    const [includeSiteFiles, setIncludeSiteFiles] = useState(false);
     const [recovering, setRecovering] = useState(false);
     const [feedback, setFeedback] = useState('');
     async function verify(projectId = 0) {
         setRecovering(true);
         setFeedback('Review the local restore in Harbor.');
         try {
-            const result = await postLocal<{ task: string }>(base + '/backup-checks', { latest: true, projectId });
+            if (includeSiteFiles) {
+                try {
+                    await unlock(server);
+                } catch {
+                    setFeedback('Administrator access unavailable. No files copied.');
+                    return;
+                }
+            }
+            const result = await postLocal<{ task: string }>(base + '/backup-checks', {
+                latest: true,
+                projectId,
+                includeSiteFiles,
+            });
+            setIncludeSiteFiles(false);
             for (;;) {
                 const response = await fetch('/activity/live', { cache: 'no-store' });
                 if (!response.ok) throw Error();
@@ -330,6 +345,16 @@ export default function Handover({ server }: { server: number }) {
                         Test the latest encrypted archives on this Mac. Temporary restores are discarded. A database
                         test covers only the database.
                     </p>
+                    <label className="mb-3 flex items-start gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            checked={includeSiteFiles}
+                            disabled={recovering}
+                            onChange={(e) => setIncludeSiteFiles(e.target.checked)}
+                        />
+                        Also save new encrypted copies of application files, uploads and private settings from eligible
+                        dynamic sites. Requires administrator access. Keep the archives and keys private on this Mac.
+                    </label>
                     <button
                         className="mb-3"
                         disabled={recovering || !report.recovery?.some((b) => b.latest && b.keyAvailable)}

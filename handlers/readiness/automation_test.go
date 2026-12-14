@@ -2,6 +2,7 @@ package readiness
 
 import (
 	"app/models"
+	"app/services"
 	"go.laravel.com/db"
 	"os"
 	"path/filepath"
@@ -82,5 +83,34 @@ func TestMonitoringMaintenanceSeparatesRoutineEvidence(t *testing.T) {
 	r.analyze(models.Server{}, nil, inv, models.Resource{"history": "[[1000,20,10,0],[5000,30,10,0]]"}, time.Now())
 	if len(r.Insights.Maintenance) != 2 {
 		t.Fatal(r.Insights)
+	}
+}
+
+func TestPrivateEvidenceDoesNotReplaceDatabaseOrProveBoot(t *testing.T) {
+	now := time.Now().UTC()
+	s := models.Server{ID: 1}
+	p := models.Project{ID: 5, Kind: "Laravel PHP", Domain: "fixture.test"}
+	live := models.Resource{"current": "/site/releases/one", "revision": "abcdef", "fileGeneration": "one"}
+	f := services.LocalBackup{SiteFiles: true, Key: true, Created: now.Add(-time.Hour), File: "20261214T130000Z-project-5-sitefiles-fixture.tar.gz.age"}
+	f.Project = p.ID
+	f.Verified = now.Format(time.RFC3339)
+	f.Site = &services.SiteProof{Binding: services.SiteBinding(s, p, live), Entry: true, Uploads: true, Environment: true, ApplicationKey: true, Worker: true, Schedule: true}
+	read := func() Recovery {
+		b := recovery(p, []services.LocalBackup{f}, true, now)
+		b.components(p, "id", "", live, nil, now)
+		b.siteFiles(s, p, live, []services.LocalBackup{f}, now)
+		return b
+	}
+	b := read()
+	if b.Latest != nil || b.Components[1].Passed || !b.Components[2].Passed || !b.Components[3].Passed || b.Components[4].Passed || !b.Components[5].Passed || !b.Components[6].Passed || b.Components[7].Passed {
+		t.Fatal(b)
+	}
+	live["fileGeneration"] = "two"
+	if read().Components[2].Status != "outdated" {
+		t.Fatal("old configuration marked verified")
+	}
+	f.Key = false
+	if read().Components[2].Status != "unavailable" {
+		t.Fatal("missing key marked verified")
 	}
 }

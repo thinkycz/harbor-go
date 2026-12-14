@@ -16,17 +16,19 @@ import (
 )
 
 type BackupReceipt struct {
-	Failed     bool   `json:"failed,omitempty"`
-	StaticTree string `json:"staticTree,omitempty"`
-	RestoreMS  int64  `json:"restoreMs,omitempty"`
-	Engine     string `json:"engine"`
-	Project    int64  `json:"project"`
-	Operation  int64  `json:"operation"`
-	Verified   string `json:"verified"`
-	Modified   int64  `json:"modified"`
-	Bytes      int64  `json:"bytes"`
+	Site       *SiteProof `json:"site,omitempty"`
+	Failed     bool       `json:"failed,omitempty"`
+	StaticTree string     `json:"staticTree,omitempty"`
+	RestoreMS  int64      `json:"restoreMs,omitempty"`
+	Engine     string     `json:"engine"`
+	Project    int64      `json:"project"`
+	Operation  int64      `json:"operation"`
+	Verified   string     `json:"verified"`
+	Modified   int64      `json:"modified"`
+	Bytes      int64      `json:"bytes"`
 }
 
+var siteName = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-project-[0-9]+-sitefiles-[A-Za-z0-9]+\.tar\.gz\.age$`)
 var snapshotPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-project-([0-9]+)-[a-zA-Z0-9_]+-[A-Za-z0-9]+\.(sql|tar)\.gz\.age$`)
 var backupMu sync.Mutex
 
@@ -173,7 +175,9 @@ func RestoreCopy(ctx context.Context, server int64, label, name, engine string) 
 		if row.Engine != "" {
 			engine = row.Engine
 		}
-		if match[2] == "tar" {
+		if row.SiteFiles {
+			engine = "site"
+		} else if match[2] == "tar" {
 			engine = "static"
 		} else if engine != "mysql" && engine != "postgres" {
 			return "", errors.New("Choose the original database engine.")
@@ -198,6 +202,7 @@ func RestoreCopy(ctx context.Context, server int64, label, name, engine string) 
 			return "", errors.New("Restore failed. Check the recovery key, available disk space and database engine.")
 		}
 		receipt := row.BackupReceipt
+		receipt.Failed = false
 		receipt.Engine = engine
 		receipt.Project, _ = strconv.ParseInt(match[1], 10, 64)
 		_ = rememberBackup(dir, name, receipt)
@@ -225,6 +230,9 @@ func Reverify(ctx context.Context, server int64, row LocalBackup, project int64,
 	Stage(ctx, "Restoring the encrypted snapshot in isolation")
 	start := time.Now()
 	var digest bytes.Buffer
+	if siteName.MatchString(row.File) {
+		engine = "site"
+	}
 	err = restoreSnapshot(context.WithValue(ctx, treeDigest{}, &digest), home, server, row.File, "", engine, "", nil)
 	backupMu.Lock()
 	defer backupMu.Unlock()
@@ -238,6 +246,13 @@ func Reverify(ctx context.Context, server int64, row LocalBackup, project int64,
 			return e
 		}
 		return err
+	}
+	if engine == "site" {
+		var proof SiteProof
+		if json.Unmarshal(digest.Bytes(), &proof) != nil || len(proof.Binding) != 64 || !proof.Entry {
+			return errors.New("Invalid reconstruction result.")
+		}
+		return rememberBackup(dir, row.File, BackupReceipt{Site: &proof, Project: project, Engine: engine, RestoreMS: time.Since(start).Milliseconds()})
 	}
 	return rememberBackup(dir, row.File, BackupReceipt{StaticTree: strings.TrimSpace(digest.String()), Project: project, Operation: row.Operation, Engine: engine, RestoreMS: time.Since(start).Milliseconds()})
 }

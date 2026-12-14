@@ -68,7 +68,7 @@ type Recovery struct {
 func recovery(p models.Project, files []services.LocalBackup, readable bool, now time.Time) Recovery {
 	r := Recovery{ProjectID: p.ID, Domain: p.Domain, Scope: "Unknown", Readable: readable}
 	for _, f := range files {
-		if services.SnapshotProject(f) != p.ID || f.Created.After(now) || r.Latest != nil && !f.Created.After(*r.Latest) {
+		if f.SiteFiles || services.SnapshotProject(f) != p.ID || f.Created.After(now) || r.Latest != nil && !f.Created.After(*r.Latest) {
 			continue
 		}
 		r.Latest = &f.Created

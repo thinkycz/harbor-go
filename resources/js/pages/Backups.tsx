@@ -6,6 +6,7 @@ import Shell from '../layouts/Shell';
 import { Panel, time, type Machine } from '../components/Resources';
 
 type Snapshot = {
+    siteFiles?: boolean;
     project: number;
     file: string;
     created: string;
@@ -169,7 +170,7 @@ export default function Backups({
                 <div className="divide-y divide-slate-200">
                     {coverage.map((p) => {
                         const rows = files
-                            .filter((f) => String(f.project) === p.id)
+                            .filter((f) => !f.siteFiles && String(f.project) === p.id)
                             .sort((a, b) => Date.parse(b.created) - Date.parse(a.created));
                         const f = rows.find((x) => x.key && x.verified);
                         const db = f && !f.file.endsWith('.tar.gz.age');
@@ -306,6 +307,7 @@ export default function Backups({
                                             <td>
                                                 <details>
                                                     <summary>
+                                                        {f.siteFiles && 'Private site files · '}
                                                         {sites.find((s) => s.id === f.file.split('-')[2])?.domain ??
                                                             'View file'}
                                                     </summary>

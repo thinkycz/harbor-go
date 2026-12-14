@@ -624,7 +624,7 @@ func TestLatestRecoveryScope(t *testing.T) {
 	if result["status"] != "review" || result["archives"].([]any)[0].(object)["status"] != "unavailable" {
 		t.Fatal(result)
 	}
-	targets, err := services.RecoveryTargets(ctx, s, p.ID)
+	targets, err := services.RecoveryTargets(ctx, s, p.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}

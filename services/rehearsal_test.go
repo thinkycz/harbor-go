@@ -1,9 +1,11 @@
 package services
 
 import (
+	"app/models"
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -158,5 +160,102 @@ func TestLegacyLedgerRestore(t *testing.T) {
 	plan := fmt.Sprintf(`{"ledger":"%x","files":[{"name":"2026_12_14_000001_create_database_tokens_table","blocks":[{"op":"create","table":"database_tokens","parts":["$table->id()","$table->char('hash', 64)","$table->foreignId('user_id')->constrained('users')","$table->timestamps()"]}]}]}`, sha256.Sum256([]byte(strings.Join(entries, "\n"))))
 	if err := rehearseBackup(t.Context(), home, 1, name, plan); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPrivateSiteRestore(t *testing.T) {
+	if os.Getenv("HARBOR_TEST_RESTORE") != "1" {
+		t.Skip("requires disposable encrypted Mac image")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	const name = "20261214T130000Z-project-7-sitefiles-sample.tar.gz.age"
+	err := saveEncrypted(home, 1, name, func(w io.Writer) error {
+		z := gzip.NewWriter(w)
+		tw := tar.NewWriter(z)
+		for file, body := range map[string]string{
+			"harbor-site.json": fmt.Sprintf(`{"binding":"%s","kind":"Laravel PHP","environment":true,"uploads":true}`, strings.Repeat("a", 64)),
+			"shared/.env":      "APP_KEY=private-synthetic-test-key\n", "shared/uploads/fixture": "private-synthetic-data",
+			"release/vendor/autoload.php": "fixture", "release/public/index.php": "fixture", "release/artisan": "fixture",
+		} {
+			if err := tw.WriteHeader(&tar.Header{Name: file, Size: int64(len(body)), Mode: 0600}); err != nil {
+				return err
+			}
+			if _, err := io.WriteString(tw, body); err != nil {
+				return err
+			}
+		}
+		if err := tw.Close(); err != nil {
+			return err
+		}
+		return z.Close()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := LocalBackups(1)
+	if err != nil || len(files) != 1 || !files[0].SiteFiles {
+		t.Fatal("missing archive", err)
+	}
+	if err := Reverify(t.Context(), 1, files[0], 7, "static"); err != nil {
+		t.Fatal(err)
+	}
+	files, err = LocalBackups(1)
+	if err != nil || len(files) != 1 || files[0].Site == nil || !files[0].Site.ApplicationKey || !files[0].Site.Uploads || !files[0].Site.Entry {
+		t.Fatal("incomplete proof", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(backupDir(home, 1), name+".receipt"))
+	if err != nil || strings.Contains(string(raw), "private-synthetic") {
+		t.Fatal("unsafe receipt", err)
+	}
+	if err := os.Remove(recoveryPath(home, name)); err != nil {
+		t.Fatal(err)
+	}
+	files, err = LocalBackups(1)
+	if err != nil || len(files) != 1 || files[0].Key || Reverify(t.Context(), 1, files[0], 7, "static") == nil {
+		t.Fatal("missing key not detected")
+	}
+}
+
+func TestDisposableSiteFiles(t *testing.T) {
+	if !Laboratory() || os.Getenv("HARBOR_AGENT_LAB") != "1" {
+		t.Skip("requires disposable private-files fixture")
+	}
+	t.Setenv("HOME", t.TempDir())
+	ctx := t.Context()
+	s := models.Server{ID: 1, Name: "Private recovery fixture", Host: "harbor-lab-secondary"}
+	id, err := ProbeSSH(ctx, Connection{Host: s.Host})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RemoteUser = id.User
+	admin := &AdminSession{}
+	defer admin.Lock()
+	if err := admin.Unlock(ctx, s, []byte("disposable-nopasswd")); err != nil {
+		t.Fatal(err)
+	}
+	source := strings.Split(siteFilesScript, "if __name__")[0] + fmt.Sprintf(`
+import pwd
+owner=%q
+root=Path(pwd.getpwnam(owner).pw_dir)/"private-files.test"
+current=(root/"current").resolve(strict=True)
+print(json.dumps(dict(owner=owner,domain="private-files.test",root=str(root),current=str(current),
+ storage=str(root/"storage"),environment=str(root/".env"),kind="Laravel PHP",generation=generation(current),binding="a"*64)))
+`, s.RemoteUser)
+	data, err := admin.Run(ctx, s, []byte(source), nil)
+	var spec models.Resource
+	if err != nil || json.Unmarshal(data, &spec) != nil {
+		t.Fatal("fixture unavailable", err)
+	}
+	f, err := admin.captureSite(ctx, s, RestoreTarget{ID: 1, Source: spec, Engine: "mysql"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Reverify(ctx, 1, f, 1, "static"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := LocalBackups(1)
+	if err != nil || len(rows) != 1 || rows[0].Site == nil || !rows[0].Site.Uploads || !rows[0].Site.ApplicationKey || rows[0].Site.Worker {
+		t.Fatal("invalid site restore proof", err)
 	}
 }

@@ -23,10 +23,11 @@ func Check(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	form, err := r.Validate[struct {
-		Latest    bool   `json:"latest"`
-		ProjectID int64  `json:"projectId"`
-		File      string `json:"file"`
-		All       bool   `json:"all"`
+		IncludeSiteFiles bool   `json:"includeSiteFiles"`
+		Latest           bool   `json:"latest"`
+		ProjectID        int64  `json:"projectId"`
+		File             string `json:"file"`
+		All              bool   `json:"all"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
@@ -35,7 +36,7 @@ func Check(r *web.Request) *web.Response {
 		if form.File != "" || form.All || form.ProjectID < 0 {
 			return web.Abort(422)
 		}
-		targets, err := services.RecoveryTargets(r, s, form.ProjectID)
+		targets, err := services.RecoveryTargets(r, s, form.ProjectID, form.IncludeSiteFiles)
 		if err != nil {
 			return web.Invalid("backup", err.Error())
 		}
@@ -70,7 +71,7 @@ func Check(r *web.Request) *web.Response {
 			return web.Abort(503)
 		}
 	}
-	if form.ProjectID != 0 || form.All == (form.File != "") {
+	if form.IncludeSiteFiles || form.ProjectID != 0 || form.All == (form.File != "") {
 		return web.Abort(422)
 	}
 	files, err := services.LocalBackups(s.ID)

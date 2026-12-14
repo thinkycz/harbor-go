@@ -27,6 +27,7 @@ type object = map[string]any
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 type toolArgs struct {
+	IncludeSiteFiles    bool   `json:"includeSiteFiles"`
 	DatabaseCheckDigest string `json:"databaseCheckDigest"`
 	MonitorRevision     string `json:"monitorRevision"`
 	Capability          string `json:"capability"`
@@ -80,7 +81,7 @@ var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify th
 var toolsList = map[string]string{
 	"plan_restore_backup":   "projectId snapshot",
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "get_server_readiness": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
-	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
+	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId? includeSiteFiles?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
 	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
@@ -92,7 +93,7 @@ func toolSchemas() []object {
 		for _, field := range strings.Fields(fields) {
 			key := strings.TrimSuffix(field, "?")
 			typ := "string"
-			if key == "elevated" || key == "mailpit" || key == "meilisearch" {
+			if key == "includeSiteFiles" || key == "elevated" || key == "mailpit" || key == "meilisearch" {
 				typ = "boolean"
 			}
 			if key == "count" || key == "timeoutSeconds" || strings.HasSuffix(key, "Id") {
@@ -402,10 +403,10 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			return nil, err
 		}
 	case "plan_recovery_verification":
-		if a != (toolArgs{Server: a.Server, Project: a.Project}) || a.Project < 0 {
+		if a != (toolArgs{Server: a.Server, Project: a.Project, IncludeSiteFiles: a.IncludeSiteFiles}) || a.Project < 0 {
 			return nil, unavailable
 		}
-		q.Targets, err = services.RecoveryTargets(ctx, s, a.Project)
+		q.Targets, err = services.RecoveryTargets(ctx, s, a.Project, a.IncludeSiteFiles)
 		if err != nil {
 			return nil, err
 		}
@@ -629,7 +630,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 	if _, ok := extensions[q.Tool]; ok {
 		return executeAdditional(ctx, q)
 	}
-	if q.Tool == "plan_provision" || q.Tool == "plan_service_action" || q.Tool == "plan_software_install" || (q.Tool == "plan_server_provision" && q.Setup.Software != "bootstrap") {
+	if q.Tool == "plan_recovery_verification" && a.IncludeSiteFiles || q.Tool == "plan_provision" || q.Tool == "plan_service_action" || q.Tool == "plan_software_install" || (q.Tool == "plan_server_provision" && q.Setup.Software != "bootstrap") {
 		server, err := model.Find[models.Server](ctx, a.Server)
 		if err != nil {
 			return nil, unavailable

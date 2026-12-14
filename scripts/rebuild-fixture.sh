@@ -8,6 +8,17 @@ limactl shell "$vm" -- bash -se <<'VM'
 set -eu
 sudo install -d -o "$(id -un)" -g "$(id -gn)" /srv/rebuild
 cd /srv/rebuild
+(
+  root="$HOME/private-files.test"
+  mkdir -p "$root"/{storage/app,releases/one/{vendor,public}}
+  cd "$root"
+  ln -s releases/one current
+  ln -s "$root"/storage current/storage
+  echo 'APP_KEY=temporary-site-fixture-key' > .env
+  ln -s "$root"/.env current/.env
+  for f in artisan vendor/autoload.php public/index.php; do echo fixture > "current/$f"; done
+  echo fixture > storage/app/upload
+)
 mkdir -p releases
 git init -q -b main source
 cd source

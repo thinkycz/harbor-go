@@ -11,17 +11,21 @@ import (
 )
 
 type RestoreTarget struct {
+	Capture                 bool
+	Source                  models.Resource
+	Companion               LocalBackup
 	ID                      int64
 	Domain, Engine, Binding string
 	Snapshot                LocalBackup
 }
 type RecoveryResult struct {
+	Files     string `json:"siteFiles,omitempty"`
 	ProjectID int64  `json:"projectId"`
 	Status    string `json:"status"`
 	Next      string `json:"nextAction"`
 }
 
-func RecoveryTargets(ctx context.Context, s models.Server, id int64) ([]RestoreTarget, error) {
+func RecoveryTargets(ctx context.Context, s models.Server, id int64, capture bool) ([]RestoreTarget, error) {
 	projects, err := model.Query[models.Project]().WhereEq("server_id", s.ID).OrderBy("id").Get(ctx)
 	if err != nil {
 		return nil, err
@@ -41,7 +45,17 @@ func RecoveryTargets(ctx context.Context, s models.Server, id int64) ([]RestoreT
 		} else if p.Settings.V["interactive"] == "postgres" {
 			t.Engine = "postgres"
 		}
+		if capture && t.Engine != "static" {
+			t.Capture = true
+			t.Source, _ = siteSource(ctx, s, p)
+		}
 		for _, f := range files {
+			if f.SiteFiles {
+				if SnapshotProject(f) == p.ID && f.Created.After(t.Companion.Created) && !f.Created.After(time.Now()) {
+					t.Companion = f
+				}
+				continue
+			}
 			if SnapshotProject(f) == p.ID && f.Created.After(t.Snapshot.Created) && !f.Created.After(time.Now()) {
 				t.Snapshot = f
 			}
@@ -65,18 +79,44 @@ func (t RestoreTarget) prerequisite() string {
 	return ""
 }
 func RecoverySummary(s models.Server, targets []RestoreTarget) string {
-	lines := []string{s.Name + " · Test the latest local backups in isolation and discard temporary restores. No server changes. Only archived content is tested."}
+	lines := []string{s.Name + " · Test the latest local backups in isolation and discard temporary restores. No server changes. Application startup is separate."}
+	for _, t := range targets {
+		if t.Capture {
+			lines = append(lines, "Also read eligible sites from the server with administrator access. Save encrypted copies of release code, uploads, environment including application secrets, and managed job definitions on this Mac until manually removed. Keys stay on this Mac. No restored application code runs.")
+			break
+		}
+	}
 	for _, t := range targets {
 		detail := t.prerequisite()
 		if detail == "" {
 			detail = fmt.Sprintf("%s · %s · %d bytes", map[string]string{"mysql": "MySQL", "postgres": "PostgreSQL", "static": "Release files"}[t.Engine], t.Snapshot.Created.Local().Format(time.RFC1123), t.Snapshot.Size)
+		}
+		if t.Capture {
+			if t.Source == nil || t.prerequisite() != "" {
+				detail += " · File capture unavailable. Check inventory and backup."
+			} else {
+				detail += " · Save files from " + t.Source["current"] + " and " + t.Source["storage"] + " · Environment: " + t.Source["environment"]
+			}
+		} else if t.Companion.File != "" {
+			detail += " · Test saved site files from " + t.Companion.Created.Local().Format(time.RFC1123)
 		}
 		lines = append(lines, t.Domain+" · "+detail)
 	}
 	return strings.Join(lines, "\n")
 }
 func VerifyRecovery(ctx context.Context, s models.Server, id int64, approved []RestoreTarget) ([]RecoveryResult, error) {
-	current, err := RecoveryTargets(ctx, s, id)
+	capture := false
+	for _, t := range approved {
+		capture = capture || t.Capture
+	}
+	if capture && From(ctx).Administrator.Status(s) != "unlocked" {
+		return nil, ErrLocked
+	}
+	server, e := model.Find[models.Server](ctx, s.ID)
+	if e != nil {
+		return nil, errors.New("Refresh the selected server.")
+	}
+	current, err := RecoveryTargets(ctx, server, id, capture)
 	if err != nil || models.PlanDigest(s, models.Project{}, current) != models.PlanDigest(s, models.Project{}, approved) {
 		return nil, errors.New("Website or snapshot changed. Review recovery again.")
 	}
@@ -87,7 +127,7 @@ func VerifyRecovery(ctx context.Context, s models.Server, id int64, approved []R
 			return results, ctx.Err()
 		}
 		Stage(ctx, fmt.Sprintf("Restore %d of %d · %s", i+1, len(current), t.Domain))
-		r := RecoveryResult{t.ID, "unavailable", t.prerequisite()}
+		r := RecoveryResult{ProjectID: t.ID, Status: "unavailable", Next: t.prerequisite()}
 		if r.Next == "" {
 			if err := Reverify(ctx, s.ID, t.Snapshot, t.ID, t.Engine); err != nil {
 				r.Status = "failed"
@@ -96,6 +136,34 @@ func VerifyRecovery(ctx context.Context, s models.Server, id int64, approved []R
 				passed++
 				r.Status = "verified"
 				r.Next = "Review components outside this archive in recovery coverage."
+			}
+		}
+		if t.Capture || t.Companion.File != "" {
+			f := t.Companion
+			r.Files = "unavailable"
+			if t.Capture {
+				f = LocalBackup{}
+				if r.Status == "verified" && t.Source != nil && ctx.Err() == nil {
+					Stage(ctx, "Save encrypted site files · "+t.Domain)
+					var e error
+					f, e = From(ctx).Administrator.captureSite(ctx, s, t)
+					if e != nil {
+						r.Files = "failed"
+					}
+				}
+			}
+			if f.File != "" && f.Key {
+				Stage(ctx, "Reconstruct site files in isolation · "+t.Domain)
+				if Reverify(ctx, s.ID, f, t.ID, "static") == nil {
+					r.Files = "verified"
+				} else {
+					r.Files = "failed"
+				}
+			}
+			if r.Files != "verified" && r.Status == "verified" {
+				passed--
+				r.Status = "review"
+				r.Next = "Review the saved site files, access and inventory before another rehearsal."
 			}
 		}
 		results = append(results, r)
@@ -108,6 +176,6 @@ func VerifyRecovery(ctx context.Context, s models.Server, id int64, approved []R
 	if passed == 0 {
 		status = "failed"
 	}
-	Milestone(ctx, status, fmt.Sprintf("%d of %d local archives verified. Review website recovery for remaining components.", passed, len(results)))
+	Milestone(ctx, status, fmt.Sprintf("%d of %d website archive checks passed. Review website recovery for remaining components.", passed, len(results)))
 	return results, nil
 }
