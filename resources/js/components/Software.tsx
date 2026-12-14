@@ -123,7 +123,13 @@ export function Software({
                             {t.name}
                             <small className="block text-slate-500">{dependencies[t.name]?.join(', ')}</small>
                         </span>
-                        <span>{t.version || t.state}</span>
+                        <span className="text-right">
+                            {t.version || t.state}
+                            {t.service && t.state === 'Installed' && <small className="block">{t.service}</small>}
+                            {t.state === 'Missing' && t.available && (
+                                <small className="block">Available {t.available}</small>
+                            )}
+                        </span>
                     </div>
                 ))}
                 <label>
@@ -143,6 +149,7 @@ export function Software({
                             'yarn',
                             'yarn-modern',
                             'go',
+                            'go-1.27.5',
                             'mysql',
                             'postgresql',
                             'redis',

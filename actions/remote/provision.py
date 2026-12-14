@@ -102,7 +102,10 @@ def validate():
             Path("/run/php/php" + spec["php"] + "-fpm.sock").is_socket(), "Selected PHP-FPM socket missing."
         )
     if kind == "Laravel Go":
-        required += ["go"]
+        if spec.get("goVersion")=="1.27.5":
+            require(Path("/opt/go1.27.5/bin/go").is_file(),"Install Go 1.27.5 in Software.")
+        else:
+            required += ["go"]
     if kind == "Next.js" or spec.get("node") or spec.get("packageManager"):
         node=spec.get("node","")
         if node:

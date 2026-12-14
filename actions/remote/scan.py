@@ -38,7 +38,60 @@ def health():
     )
 
 
+def package_candidates():
+    names = ["golang-go", "default-mysql-server", "postgresql", "redis-server", "composer", "nodejs", "npm"]
+    names.extend("php8." + str(i) + "-fpm" for i in range(1, 7))
+    try:
+        text = run("apt-cache", "policy", *names)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return dict(re.findall(r"^([a-z0-9.+-]+):\n +Installed: .*\n +Candidate: ([0-9][^\s]*)", text, re.M))
+
+
+def runtime_inventory(items):
+    if Path("/opt/go1.27.5/bin/go").is_file():
+        yield dict(name="go-1.27.5",state="Installed",version="1.27.5",path="/opt/go1.27.5/bin/go")
+    available = package_candidates()
+    packages = {"go":"golang-go","mysql":"default-mysql-server","node":"nodejs","psql":"postgresql"}
+    units = {"nginx":"nginx","mysql":"mysql","psql":"postgresql","redis-server":"redis-server"}
+    seen = set()
+    for item in items:
+        name = item["name"]
+        seen.add(name)
+        package = packages.get(name, name)
+        if re.fullmatch(r"php8\.[0-9]", name):
+            package = name + "-fpm"
+            units[name] = package
+            item["fpm"] = "yes" if Path("/run/php/" + package + ".sock").is_socket() else "no"
+            directory = Path("/etc/php") / name[3:] / "cli/conf.d"
+            item["extensions"] = ",".join(sorted(re.sub(r"^\d+-", "", f.stem) for f in directory.glob("*.ini")))
+        if name in units:
+            active = subprocess.run(["systemctl", "is-active", units[name]], capture_output=True, text=True, timeout=4)
+            item["service"] = active.stdout.strip() or "unknown"
+        item["available"] = available.get(package, "")
+        if name.startswith("node-") and item.get("path"):
+            header = Path(item["path"]).parent.parent / "include/node/node_version.h"
+            if header.is_file() and header.stat().st_size < 65536:
+                parts = re.findall(r"^#define NODE_(?:MAJOR|MINOR|PATCH)_VERSION\s+(\d+)", header.read_text(), re.M)
+                if len(parts) == 3:
+                    item["version"] = ".".join(parts)
+        if item.get("version") == "Harbor":
+            metadata = Path(item["path"]).parent.parent / "package.json"
+            if metadata.is_file() and metadata.stat().st_size < 65536:
+                version = json.loads(metadata.read_text()).get("version","")
+                if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",version):
+                    item["version"] = version
+        yield item
+    for package, version in sorted(available.items()):
+        if package.startswith("php8.") and package[:-4] not in seen:
+            yield dict(name=package[:-4], state="Missing", available=version, version="", path="")
+
+
 def runtimes():
+    yield from runtime_inventory(runtime_tools())
+
+
+def runtime_tools():
     for binary in Path("/opt/harbor").glob("node-*/bin/node"):
         yield dict(name=binary.parent.parent.name, state="Installed",path=str(binary),version=binary.parent.parent.name[5:])
     for name in ("pnpm","yarn","yarn-modern"):

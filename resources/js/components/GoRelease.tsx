@@ -73,8 +73,9 @@ export default function GoRelease({
                             <input value={path} onChange={(e) => setPath(e.target.value)} />
                         </label>
                         <p>
-                            Requires Ubuntu ARM64, Go 1.27.5, PostgreSQL and DNS pointing to this server. Creates an
-                            isolated account, runs initial migrations and configures HTTPS, a worker and a scheduler.
+                            Requires Ubuntu or Debian on ARM64 or AMD64, Go 1.27.5, PostgreSQL and DNS pointing to this
+                            server. Creates an isolated account, runs initial migrations and configures HTTPS, a worker
+                            and a scheduler.
                         </p>
                         <button type="button" disabled={!path || message === 'Checking…'} onClick={create}>
                             Review new website

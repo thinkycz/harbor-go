@@ -64,7 +64,7 @@ var proposals sync.Map
 var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
 var toolsList = map[string]string{
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
-	"match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
+	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
 	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
@@ -250,6 +250,16 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			list = append(list, projectInfo(p))
 		}
 		return object{"projects": list}, nil
+	case "check_project_compatibility":
+		s, e := model.Find[models.Server](ctx, a.Server)
+		if e != nil {
+			return nil, unavailable
+		}
+		d, e := actions.DetectCompatible(ctx, a.Path, s, "", a.Environment)
+		if e != nil {
+			return nil, e
+		}
+		return object{"serverId": s.ID, "status": d.CompatibilityStatus(), "detection": d}, nil
 	case "detect_project":
 		d, e := actions.Detect(a.Path, 0, "")
 		if e != nil {
@@ -383,9 +393,12 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		}
 		q.Summary += q.Release.SwitchSummary()
 	case "plan_provision":
-		q.Site, err = agentSite(a, s)
+		q.Site, err = agentSite(ctx, a, s)
 		if err != nil || !actions.ValidSite(q.Site.Spec) {
 			return nil, errors.New("Check the repository, domain and runtime in Add Website.")
+		}
+		if status := q.Site.CompatibilityStatus(); status == "blocked" || status == "requires_configuration" {
+			return object{"status": status, "requirements": q.Site.Compatibility, "nextAction": "Review missing software with plan_software_install. Refresh inventory and check compatibility again."}, nil
 		}
 		if a.Provision != 0 {
 			draft, e := model.Find[models.Provision](ctx, a.Provision)
@@ -574,7 +587,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		}
 		return object{"status": "queued", "operationId": id}, nil
 	case "plan_provision":
-		d, e := agentSite(a, s)
+		d, e := agentSite(ctx, a, s)
 		if e != nil || d.Revision != q.Site.Revision || d.Spec != q.Site.Spec || services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return nil, unavailable
 		}
@@ -716,8 +729,8 @@ func releaseBlocked(ctx context.Context, tool string, a toolArgs, err error) (ob
 func serverTool(name string) bool {
 	return name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status"
 }
-func agentSite(a toolArgs, s models.Server) (actions.Detection, error) {
-	d, e := actions.DetectForServer(a.Path, s, a.Domain, a.Environment)
+func agentSite(ctx context.Context, a toolArgs, s models.Server) (actions.Detection, error) {
+	d, e := actions.DetectCompatible(ctx, a.Path, s, a.Domain, a.Environment)
 	if e != nil {
 		return d, e
 	}

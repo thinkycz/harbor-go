@@ -7,6 +7,7 @@ import (
 )
 
 type Plan struct {
+	GoVersion      string `json:"goVersion,omitempty"`
 	Revision       string `json:"revision,omitempty"`
 	Environment    string `json:"environment,omitempty"`
 	Mailpit        bool   `json:"mailpit,omitempty"`

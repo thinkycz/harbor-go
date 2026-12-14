@@ -5,13 +5,14 @@ go 1.27
 ignore ./node_modules
 
 require (
+	filippo.io/age v1.2.1
+	github.com/Masterminds/semver/v3 v3.5.0
 	go.laravel.com v0.2.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/term v0.48.0
 )
 
 require (
-	filippo.io/age v1.2.1
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect

@@ -4,8 +4,10 @@ import (
 	"app/models"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGitOrigins(t *testing.T) {
@@ -118,4 +120,35 @@ for check in ("port","policy","package"):
         continue
     raise AssertionError("accepted unsafe state "+check)
 `)
+}
+
+func TestRuntimeResolverPrefersCompatibleInstalledVersions(t *testing.T) {
+	now := time.Now()
+	inventory := models.Observation{CheckedAt: &now}
+	inventory.Items.V = []models.Resource{
+		{"name": "php8.1", "state": "Installed", "version": "8.1.15", "fpm": "yes"},
+		{"name": "php8.3", "state": "Installed", "version": "8.3.8-1ubuntu1", "fpm": "yes", "extensions": "redis,gd"},
+		{"name": "php8.4", "state": "Missing", "available": "8.4.3"},
+		{"name": "node", "state": "Installed", "version": "20.1.4"},
+		{"name": "node-22", "state": "Installed", "version": "22.24.0"},
+	}
+	d := Detection{Spec: models.Plan{Kind: "Laravel PHP", PHP: "8.2", PackageManager: "pnpm", Node: "22"}, Requirements: []string{"ext-gd", "ext-redis", "ext-gmp"}, phpConstraint: "^8.2 || ^9.0", nodeConstraint: ">=22 <23", managerConstraint: "10.34.10"}
+	d.resolve(inventory)
+	states := map[string]Requirement{}
+	for _, r := range d.Compatibility {
+		states[r.Name] = r
+	}
+	if d.Spec.PHP != "8.3" || states["node-22"].State != "installed" || states["ext-gd"].Install != "" || states["ext-gmp"].Install != "php8.3-gmp" || states["pnpm"].Install != "pnpm" {
+		t.Fatal(d)
+	}
+	d.fixedPHP = true
+	d.Spec.PHP = "8.1"
+	d.resolve(inventory)
+	if !slices.ContainsFunc(d.Compatibility, func(r Requirement) bool { return r.Name == "PHP 8.1" && r.State == "blocked" }) {
+		t.Fatal(d)
+	}
+	d.resolve(models.Observation{})
+	if len(d.Compatibility) != 1 || d.Compatibility[0].State != "unverified" {
+		t.Fatal(d)
+	}
 }

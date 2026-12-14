@@ -66,13 +66,25 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 		}
 		actions.ClassifyCheckouts(o.Items.V, projects)
 	}
+	dependencies := map[string][]string{}
+	if kind == "runtimes" {
+		projects, err := model.Query[models.Project]().WhereEq("server_id", s.ID).Get(ctx)
+		if err != nil {
+			return nil, unavailable
+		}
+		for _, p := range projects {
+			for _, name := range actions.ProjectSoftware(p) {
+				dependencies[name] = append(dependencies[name], p.Domain)
+			}
+		}
+	}
 	list := []object{}
 	for _, v := range o.Items.V {
 		if v["history"] != "" {
 			continue
 		}
 		if kind == "runtimes" {
-			list = append(list, object{"name": v["name"], "state": v["state"], "version": v["version"]})
+			list = append(list, object{"name": v["name"], "state": v["state"], "version": v["version"], "available": v["available"], "service": v["service"], "websites": dependencies[v["name"]]})
 			continue
 		}
 		if name == "plan_adoption" && (a.Domain == "" || !strings.Contains(" "+v["domains"]+" ", " "+a.Domain+" ")) {

@@ -215,6 +215,9 @@ func newProject(p models.Plan) (models.Project, models.Resource) {
 	if p.Environment != "" {
 		settings["environment"] = p.Environment
 	}
+	if p.GoVersion != "" {
+		settings["goVersion"] = p.GoVersion
+	}
 	if p.Node != "" {
 		settings["node"] = p.Node
 	}

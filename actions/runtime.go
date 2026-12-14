@@ -30,6 +30,9 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 				return errors.New("Unsupported packageManager declaration")
 			}
 			pm = m[1]
+			if m[2] != "" {
+				d.managerConstraint = strings.Split(strings.TrimPrefix(pkg.PackageManager, pm+"@"), "+")[0]
+			}
 			if pm == "yarn" && m[2] != "" && m[2] != "1" {
 				p.ModernYarn = true
 			}
@@ -58,11 +61,17 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 				return errors.New("Check Node.js version files and manifest")
 			}
 			p.Node = m[1]
+			d.nodeConstraint = strings.TrimPrefix(v, "v")
 		}
 	}
 	if v := pkg.Engines["node"]; v != "" {
 		if !versionConstraint.MatchString(v) {
 			return errors.New("Unsupported Node.js engines constraint")
+		}
+		if d.nodeConstraint == "" {
+			d.nodeConstraint = v
+		} else if !strings.Contains(v, "|") {
+			d.nodeConstraint += " " + v
 		}
 		d.Requirements = append(d.Requirements, "Node.js "+v)
 		if m := major.FindStringSubmatch(v); m != nil {
@@ -76,16 +85,23 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 		d.Requirements = append(d.Requirements, "Node.js "+p.Node)
 	}
 	if m := regexp.MustCompile(`(?m)^go ([0-9.]+)`).FindStringSubmatch(read("go.mod")); m != nil {
+		d.goConstraint = ">=" + m[1]
 		d.Requirements = append(d.Requirements, "Go "+m[1])
 	}
 	if p.Kind != "Laravel PHP" {
 		return nil
 	}
 	var composer struct{ Require map[string]string }
-	_ = json.Unmarshal([]byte(read("composer.json")), &composer)
+	if json.Unmarshal([]byte(read("composer.json")), &composer) != nil {
+		return errors.New("Invalid composer.json")
+	}
 	var ext []string
 	for k, v := range composer.Require {
-		if k == "php" && versionConstraint.MatchString(v) {
+		if k == "php" {
+			if !versionConstraint.MatchString(v) {
+				return errors.New("Unsupported PHP constraint")
+			}
+			d.phpConstraint = v
 			d.Requirements = append(d.Requirements, "PHP "+v)
 			if m := regexp.MustCompile(`^(?:\^|~|>=)?(8\.[0-9])(?:\.[0-9]+)?$`).FindStringSubmatch(v); m != nil && p.PHP == "" {
 				p.PHP = m[1]
@@ -114,6 +130,9 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 }
 
 func validRuntime(p models.Plan) bool {
+	if p.GoVersion != "" && (p.GoVersion != "1.27.5" || !strings.HasPrefix(p.Kind, "Laravel Go")) {
+		return false
+	}
 	if p.Node != "" && !regexp.MustCompile(`^[1-9][0-9]$`).MatchString(p.Node) || p.ModernYarn && p.PackageManager != "yarn" {
 		return false
 	}
@@ -150,7 +169,11 @@ func ProjectSoftware(p models.Project) []string {
 		tools = append(tools, "composer", "php"+cfg["php"])
 	}
 	if strings.HasPrefix(p.Kind, "Laravel Go") {
-		tools = append(tools, "go")
+		if cfg["goVersion"] != "" || cfg["interactive"] == "postgres" {
+			tools = append(tools, "go-1.27.5")
+		} else {
+			tools = append(tools, "go")
+		}
 	}
 	if cfg["packageManager"] != "" || cfg["node"] != "" || p.Kind == "Next.js" {
 		node := "node"

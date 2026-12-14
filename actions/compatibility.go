@@ -1,0 +1,233 @@
+package actions
+
+import (
+	"app/models"
+	"context"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Masterminds/semver/v3"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+)
+
+type Requirement struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	State   string `json:"state"`
+	Install string `json:"install,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+var versionNumber = regexp.MustCompile(`^(?:[0-9]+:)?v?([0-9]+(?:\.[0-9]+){0,2})`)
+
+func satisfies(raw, constraint string) bool {
+	if constraint == "" {
+		return true
+	}
+	parts := versionNumber.FindStringSubmatch(raw)
+	if parts == nil {
+		return false
+	}
+	version, err := semver.NewVersion(parts[1])
+	if err != nil {
+		return false
+	}
+	bounds, err := semver.NewConstraint(strings.ReplaceAll(strings.ReplaceAll(constraint, "||", "|"), "|", "||"))
+	return err == nil && bounds.Check(version)
+}
+
+func DetectCompatible(ctx context.Context, dir string, s models.Server, domain, environment string) (Detection, error) {
+	d, e := DetectForServer(dir, s, domain, environment)
+	if e != nil {
+		return d, e
+	}
+	observation, e := model.Query[models.Observation]().WhereEq("server_id", s.ID).WhereEq("kind", "runtimes").First(ctx)
+	if e != nil && !db.IsNotFound(e) {
+		return d, e
+	}
+	d.resolve(observation)
+	return d, nil
+}
+
+func (d *Detection) resolve(o models.Observation) {
+	d.Compatibility = nil
+	if o.CheckedAt == nil || time.Since(*o.CheckedAt) > 15*time.Minute || o.Issue != "" {
+		d.Compatibility = []Requirement{{Name: "Inventory", State: "unverified", Reason: "Refresh the server inventory to check software versions."}}
+		return
+	}
+	p := &d.Spec
+	installed := map[string]models.Resource{}
+	var php []string
+	for _, item := range o.Items.V {
+		if item["history"] != "" {
+			continue
+		}
+		name := item["name"]
+		installed[name] = item
+		if regexp.MustCompile(`^php8\.[0-9]$`).MatchString(name) {
+			php = append(php, name)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(php)))
+	add := func(name, version, state, install, reason string) {
+		d.Compatibility = append(d.Compatibility, Requirement{name, version, state, install, reason})
+	}
+	check := func(name, software, constraint string) {
+		x := installed[name]
+		if x["state"] == "Installed" {
+			if !satisfies(x["version"], constraint) {
+				add(name, x["version"], "blocked", "", "Requires "+constraint+". Review the existing runtime before changing it.")
+				return
+			}
+			if x["service"] != "" && x["service"] != "active" {
+				add(name, x["version"], "blocked", "", "Check the "+name+" service in Software.")
+				return
+			}
+			add(name, x["version"], "installed", "", "")
+		} else if software == "" || constraint != "" && !satisfies(x["available"], constraint) {
+			add(name, "", "blocked", "", "No compatible package found. Check the server repositories and required version "+constraint+".")
+		} else {
+			add(name, x["available"], "missing", software, "")
+		}
+	}
+	check("nginx", "", "")
+	if p.TLS {
+		check("certbot", "", "")
+	}
+	if p.Kind == "Laravel PHP" {
+		selected := ""
+		for _, state := range []string{"Installed", "Missing"} {
+			for _, name := range php {
+				if d.fixedPHP && name != "php"+p.PHP {
+					continue
+				}
+				x := installed[name]
+				v := x["version"]
+				if state == "Missing" {
+					v = x["available"]
+				}
+				if x["state"] == state && satisfies(v, d.phpConstraint) {
+					selected = name
+					break
+				}
+			}
+			if selected != "" {
+				break
+			}
+		}
+		if selected == "" {
+			add("PHP "+p.PHP, "", "blocked", "", "No compatible PHP-FPM package for "+d.phpConstraint+". Review the selected PHP version and distribution packages.")
+		} else {
+			p.PHP = selected[3:]
+			x := installed[selected]
+			if x["state"] == "Installed" && x["fpm"] == "no" && x["service"] == "inactive" {
+				add(selected, x["version"], "blocked", "", "Start the PHP-FPM pool before provisioning.")
+			} else if x["state"] != "Installed" || x["fpm"] != "yes" {
+				add(selected, x["available"], "missing", selected, "Includes PHP-FPM and Composer.")
+			} else {
+				add(selected, x["version"], "installed", "", "")
+			}
+			modules := "," + x["extensions"] + ","
+			for _, req := range d.Requirements {
+				ext, found := strings.CutPrefix(req, "ext-")
+				if !found || strings.Contains(modules, ","+ext+",") {
+					continue
+				}
+				switch ext {
+				case "gd", "redis", "pgsql", "soap", "gmp", "ldap", "imagick":
+					add(req, "", "missing", selected+"-"+ext, "")
+				case "core", "date", "filter", "hash", "json", "openssl", "pcre", "random", "reflection", "session", "spl", "standard", "zlib", "libxml", "ctype", "iconv", "tokenizer", "fileinfo", "curl", "mbstring", "dom", "xml", "pdo", "zip", "intl", "bcmath", "simplexml", "xmlwriter", "xmlreader", "pdo_mysql", "pdo_sqlite", "sodium", "exif", "posix", "pcntl", "phar", "ftp", "sockets":
+				default:
+					add(req, "", "unverified", "", "Check this extension with Composer on the selected PHP runtime.")
+				}
+			}
+		}
+		if installed["composer"]["state"] == "Installed" || installed[selected]["fpm"] == "yes" {
+			check("composer", "composer", "")
+		}
+		if p.Database {
+			check("mysql", "mysql", "")
+		}
+	}
+	if strings.HasPrefix(p.Kind, "Laravel Go") {
+		goTool := installed["go"]
+		if p.Kind == "Laravel Go" && goTool["state"] == "Installed" && !strings.HasPrefix(goTool["path"], "/opt/go") && satisfies(goTool["version"], d.goConstraint) {
+			check("go", "go", d.goConstraint)
+		} else if satisfies("1.27.5", d.goConstraint) {
+			p.GoVersion = "1.27.5"
+			check("go-1.27.5", "go-1.27.5", "")
+		} else {
+			add("Go", "", "blocked", "", "No supported Go toolchain satisfies "+d.goConstraint+".")
+		}
+	}
+	if p.Kind == "Laravel Go + PostgreSQL" {
+		check("psql", "postgresql", "")
+	}
+	if p.Node != "" || p.PackageManager != "" || p.Kind == "Next.js" {
+		selected := ""
+		for _, key := range []string{"node", "node-24", "node-22"} {
+			x := installed[key]
+			if key == "node" && p.Node != "" && installed["node-"+p.Node]["state"] == "Installed" {
+				continue
+			}
+			if x["state"] == "Installed" && satisfies(x["version"], d.nodeConstraint) && satisfies(x["version"], p.Node) {
+				selected = key
+				if key != "node" {
+					p.Node = strings.TrimPrefix(key, "node-")
+				}
+				add(key, x["version"], "installed", "", "")
+				break
+			}
+		}
+		if selected == "" {
+			for _, v := range []string{"24.24.0", "22.24.0"} {
+				if satisfies(v, d.nodeConstraint) && satisfies(v, p.Node) && installed["node-"+v[:2]]["state"] != "Installed" {
+					p.Node = v[:2]
+					selected = "node-" + p.Node
+					add(selected, v, "missing", selected, "Includes npm.")
+					break
+				}
+			}
+			if selected == "" {
+				add("Node.js "+p.Node, "", "blocked", "", "No isolated version satisfies "+d.nodeConstraint+". Review the project's Node version files.")
+			}
+		}
+		pm := p.PackageManager
+		if p.ModernYarn {
+			pm = "yarn-modern"
+		}
+		if pm == "npm" && selected == "node" {
+			check("npm", "node", d.managerConstraint)
+		}
+		if pm != "" && pm != "npm" {
+			supported := map[string]string{"pnpm": "10.34.10", "yarn": "1.22.22", "yarn-modern": "4.19.0"}
+			if installed[pm]["state"] == "Installed" {
+				check(pm, pm, d.managerConstraint)
+			} else if satisfies(supported[pm], d.managerConstraint) {
+				add(pm, supported[pm], "missing", pm, "")
+			} else {
+				add(pm, "", "blocked", "", "The supported build is "+supported[pm]+". Check packageManager "+d.managerConstraint+".")
+			}
+		}
+	}
+}
+
+func (d Detection) CompatibilityStatus() string {
+	status := "ready"
+	for _, item := range d.Compatibility {
+		switch item.State {
+		case "blocked":
+			return "blocked"
+		case "missing":
+			status = "requires_configuration"
+		case "unverified":
+			if status == "ready" {
+				status = "verification_required"
+			}
+		}
+	}
+	return status
+}

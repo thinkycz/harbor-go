@@ -11,13 +11,16 @@ import (
 )
 
 type Detection struct {
-	Provider      string      `json:"provider"`
-	DeployKeysURL string      `json:"deployKeysURL,omitempty"`
-	MissingKeys   []string    `json:"missingKeys,omitempty"`
-	Spec          models.Plan `json:"spec"`
-	Revision      string      `json:"revision"`
-	Health        string      `json:"health"`
-	Requirements  []string    `json:"requirements"`
+	Compatibility                                                  []Requirement `json:"compatibility,omitempty"`
+	fixedPHP                                                       bool
+	phpConstraint, nodeConstraint, goConstraint, managerConstraint string
+	Provider                                                       string      `json:"provider"`
+	DeployKeysURL                                                  string      `json:"deployKeysURL,omitempty"`
+	MissingKeys                                                    []string    `json:"missingKeys,omitempty"`
+	Spec                                                           models.Plan `json:"spec"`
+	Revision                                                       string      `json:"revision"`
+	Health                                                         string      `json:"health"`
+	Requirements                                                   []string    `json:"requirements"`
 }
 
 func Detect(dir string, server int64, domain string) (Detection, error) {
@@ -136,6 +139,7 @@ func DetectForServer(dir string, s models.Server, domain, environment string) (D
 				p.Meilisearch = v == "true"
 			case k == "php" && p.Kind == "Laravel PHP" && regexp.MustCompile(`^8\.[0-9]$`).MatchString(v):
 				p.PHP = v
+				d.fixedPHP = true
 			case k == "scheduler" && (v == "true" || v == "false"):
 				p.Scheduler = v == "true"
 			case k == "workers" && regexp.MustCompile("^[0-8]$").MatchString(v):

@@ -262,7 +262,7 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 			op.FinishedAt = &now
 			if result.Status == "success" {
 				if job.Settings.V["rollback"] == "" && p.Settings.V["interactive"] != "postgres" {
-					for _, key := range []string{"provision", "scheduler", "sqlite", "php", "environment", "mailpit", "meilisearch", "node", "packageManager", "modernYarn", "trigger", "adoptedRevision", "workflow", "deployKey", "legacyRoot", "legacyRevision"} {
+					for _, key := range []string{"provision", "scheduler", "sqlite", "php", "environment", "mailpit", "meilisearch", "node", "packageManager", "modernYarn", "goVersion", "trigger", "adoptedRevision", "workflow", "deployKey", "legacyRoot", "legacyRevision"} {
 						job.Settings.V[key] = p.Settings.V[key]
 					}
 					delete(job.Settings.V, "approvedScope")

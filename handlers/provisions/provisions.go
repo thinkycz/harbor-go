@@ -74,12 +74,13 @@ func Detect(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	form, err := r.Validate[struct {
-		Path string `json:"path"`
+		Path        string `json:"path"`
+		Environment string `json:"environment"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	d, err := actions.DetectForServer(form.Path, s, "", "")
+	d, err := actions.DetectCompatible(r, form.Path, s, "", form.Environment)
 	if err != nil {
 		return web.Abort(422)
 	}

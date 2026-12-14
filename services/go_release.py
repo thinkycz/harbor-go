@@ -1,4 +1,4 @@
-"""Interactive Ubuntu ARM64 Laravel Go release. Root owns configuration and release pointers."""
+"""Interactive Ubuntu and Debian Laravel Go release. Root owns configuration and release pointers."""
 import base64
 import fcntl
 import hashlib
@@ -42,8 +42,16 @@ def sql(query):
 def query(q):
     return output("runuser","-u","postgres","--","psql","-XAtqc",q)
 
+def file_sha256(f):
+    digest=hashlib.sha256()
+    for block in iter(lambda: f.read(1048576), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def install():
-    require(os.uname().machine=="aarch64","Expected Linux arm64")
+    arch={"aarch64":"arm64","x86_64":"amd64"}.get(os.uname().machine)
+    require(arch,"Expected Linux arm64 or amd64")
     require(shutil.disk_usage("/").free>3*1024**3,"Need 3 GiB free")
     if "expected_target" in globals():
         require(shutil.which("psql") and go.exists(),"Install PostgreSQL and Go before using this workflow")
@@ -56,12 +64,12 @@ def install():
     if not go.exists():
         with tempfile.TemporaryDirectory(dir="/opt") as folder:
             tar=Path(folder)/"go.tar.gz"
-            run("curl","-fsSL","--proto","=https","-o",tar,"https://go.dev/dl/go1.27.5.linux-arm64.tar.gz")
+            run("curl","-fsSL","--proto","=https","-o",tar,f"https://go.dev/dl/go1.27.5.linux-{arch}.tar.gz")
             with tar.open("rb") as f:
-                require(hashlib.file_digest(f,"sha256").hexdigest()=="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb","Go checksum mismatch")
+                require(file_sha256(f)==("174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" if arch=="amd64" else "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"),"Go checksum mismatch")
             run("tar","-xzf",tar,"-C",folder)
             (Path(folder)/"go").rename(go)
-    require("go1.27.5 linux/arm64" in output(go/"bin/go","version"),"Wrong Go version")
+    require("go1.27.5 linux/"+arch in output(go/"bin/go","version"),"Wrong Go version")
 
 def database(rotate=False):
     role=query(f"select rolname from pg_roles where rolname='{user}'")
@@ -431,7 +439,7 @@ def deploy():
     def build(*args,**kw):
         run("runuser","-u",user,"--","env","-i","HOME="+str(shared/"cache"),"PATH="+str(go)+"/bin:/usr/bin:/bin","GOTOOLCHAIN=local",*args,cwd=target,**kw)
     with open(archive,"rb") as f:
-        require(hashlib.file_digest(f,"sha256").hexdigest()==digest,"Source hash mismatch")
+        require(file_sha256(f)==digest,"Source hash mismatch")
         f.seek(0)
         build("tar","xzf","-",stdin=f)
     if (target/"storage").exists():

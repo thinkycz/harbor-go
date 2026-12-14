@@ -62,6 +62,8 @@ def step(name, detail="", state="success"):
 
 def runtime_path():
     path="/usr/local/bin:/usr/bin:/bin"
+    if project["settings"].get("goVersion")=="1.27.5":
+        path="/opt/go1.27.5/bin:"+path
     node=project["settings"].get("node")
     if node:
         if not re.fullmatch("[1-9][0-9]",node):
@@ -87,7 +89,8 @@ def check_runtime():
         if (candidate/"package.json").is_file():
             pkg=json.loads(user("cat","package.json",cwd=candidate))
             pm=settings.get("packageManager","npm")
-            if pkg.get("packageManager",pm).split("@")[0]!=pm:
+            manager, _, pin = pkg.get("packageManager",pm).partition("@")
+            if manager!=pm or (pin and user(pm,"--version",cwd=candidate) != pin.split("+",1)[0]):
                 raise ValueError()
             for lock,expected in (("pnpm-lock.yaml","pnpm"),("yarn.lock","yarn"),("package-lock.json","npm")):
                 if (candidate/lock).exists() and pm!=expected:
@@ -95,6 +98,14 @@ def check_runtime():
             constraint=pkg.get("engines",{}).get("node")
             if constraint:
                 user("node","-e","const semver=require(require.resolve('semver',{paths:[require('path').dirname(process.execPath)+'/../lib/node_modules/npm','/usr/share/nodejs']}));if(!semver.satisfies(process.version,process.argv[1]))process.exit(1)","--",constraint,cwd=candidate)
+    if project["kind"]=="Laravel Go" and (candidate/"go.mod").is_file():
+        source=user("cat","go.mod",cwd=candidate)
+        required=re.search(r"^go (\d+\.\d+(?:\.\d+)?)",source,re.M)
+        current=re.search(r"go(\d+\.\d+(?:\.\d+)?)",user("go","version"))
+        def parts(value):
+            return (list(map(int,value.split(".")))+[0])[:3]
+        if required and (not current or parts(current[1])<parts(required[1])):
+            raise ValueError()
     if project["kind"]=="Laravel PHP" and settings.get("environment") and (candidate/"composer.lock").is_file():
         user("php"+settings["php"],shutil.which("composer"),"--no-plugins","--no-scripts","check-platform-reqs","--lock","--no-dev",cwd=candidate)
 
@@ -122,6 +133,8 @@ def user(*cmd, cwd=None, timeout=900, capture=True):
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no",
     }
+    if project["settings"].get("goVersion"):
+        env["GOTOOLCHAIN"]="local"
     if cwd == candidate and len(cmd)>1 and cmd[1]=="artisan":
         env.update(runtime_env)
     if cmd[0] == "git":

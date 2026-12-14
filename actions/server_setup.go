@@ -155,7 +155,7 @@ func PlanSetup(ctx context.Context, s models.Server, software, zone string) (Ser
 			}
 			return p, nil
 		}
-	} else if !regexp.MustCompile(`^(mysql|postgresql|redis|go|composer|node|node-22|node-24|pnpm|yarn|yarn-modern|php8\.[0-9](-(gd|redis|pgsql|soap|gmp|ldap|imagick))?)$`).MatchString(software) {
+	} else if !regexp.MustCompile(`^(mysql|postgresql|redis|go|go-1\.27\.5|composer|node|node-22|node-24|pnpm|yarn|yarn-modern|php8\.[0-9](-(gd|redis|pgsql|soap|gmp|ldap|imagick))?)$`).MatchString(software) {
 		return p, errors.New("Unsupported software selection")
 	}
 	res, e := setupRemote(ctx, s, p)

@@ -288,7 +288,14 @@ def setup():
         for path in (Path("/opt"), Path("/opt/harbor"), Path("/opt/harbor") / name):
             if path.is_symlink() or path.exists() and (path.stat().st_uid or path.stat().st_mode & 0o022):
                 raise ValueError()
-    if name in managers:
+    if name=="go-1.27.5":
+        checksum={"amd64":"174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+                  "arm64":"6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"}[arch]
+        go=Path("/opt/go1.27.5")
+        if go.exists() or go.is_symlink() or go.parent.is_symlink() or go.parent.stat().st_uid or go.parent.stat().st_mode & 0o022:
+            raise SetupBlocked("Check the existing Go toolchain in /opt before continuing.")
+        plan=f"Install isolated Go 1.27.5 from go.dev for {arch} in /opt/go1.27.5 · SHA256 {checksum}"
+    elif name in managers:
         plan = (
             "Install isolated package manager from registry.npmjs.org/"
             + managers[name][0]
@@ -347,6 +354,17 @@ def setup():
         run("apt-get", "update", "--error-on=any")
     elif name == "reboot":
         run("systemd-run", "--on-active=5s", "systemctl", "reboot")
+    elif name=="go-1.27.5":
+        import tempfile
+        with tempfile.TemporaryDirectory(dir="/opt") as folder:
+            tar=Path(folder)/"go.tar.gz"
+            run("curl","-fsSL","--proto","=https","--max-time","180","-o",str(tar),f"https://go.dev/dl/go1.27.5.linux-{arch}.tar.gz")
+            if hashlib.sha256(tar.read_bytes()).hexdigest()!=checksum:
+                raise SetupBlocked("Go archive checksum mismatch. Review the download before retrying.")
+            run("tar","--no-same-owner","-xzf",str(tar),"-C",folder)
+            if "go1.27.5 linux/"+arch not in run(folder+"/go/bin/go","version"):
+                raise ValueError()
+            (Path(folder)/"go").rename(go)
     elif name in managers:
         install_manager(name)
     elif name.startswith("node-"):

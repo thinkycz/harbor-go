@@ -31,6 +31,7 @@ function defaults(serverId: number) {
         mailpit: false,
         meilisearch: false,
         node: '',
+        goVersion: '',
         packageManager: '',
         modernYarn: false,
     };
@@ -41,6 +42,13 @@ export interface Plan {
     spec: ReturnType<typeof defaults>;
     publicKey: string;
     status: string;
+}
+interface Requirement {
+    name: string;
+    state: string;
+    reason?: string;
+    version?: string;
+    install?: string;
 }
 interface Result {
     completed?: string[];
@@ -55,7 +63,8 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
     const [directory, choose] = useState('');
     const [hint, explain] = useState('');
     const [extensions, setExtensions] = useState<string[]>([]);
-    async function detect() {
+    const [requirements, compare] = useState<Requirement[]>([]);
+    async function detect(refresh = false) {
         setPending(true);
         explain('Checking the repository and runtime…');
         try {
@@ -65,20 +74,38 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                 health: string;
                 revision: string;
                 missingKeys?: string[];
-            }>('/servers/' + spec.serverId + '/detect', { path: directory });
+                compatibility?: Requirement[];
+            }>('/servers/' + spec.serverId + '/detect', {
+                path: directory,
+                environment: refresh ? spec.environment : '',
+            });
+            compare(d.compatibility ?? []);
             setExtensions(
                 (d.requirements ?? [])
                     .filter((v) => /^ext-(gd|redis|pgsql|soap|gmp|ldap|imagick)$/.test(v))
                     .map((v) => v.slice(4)),
             );
-            const environment = d.spec.kind === 'Laravel PHP' ? d.spec.environment || servers[0].environment : '';
-            set({
-                ...defaults(spec.serverId),
-                ...d.spec,
-                environment,
-                mailpit: d.spec.environment ? !!d.spec.mailpit : ['development', 'staging'].includes(environment),
-                php: d.spec.php || prefs.php,
-            });
+            const environment = d.spec.kind === 'Laravel PHP' ? d.spec.environment || selected.environment : '';
+            if (refresh) {
+                if (spec.revision !== d.revision || spec.repo !== d.spec.repo || spec.branch !== d.spec.branch) {
+                    compare([]);
+                    explain('The checkout changed. Detect project settings again before continuing.');
+                    return;
+                }
+                set({
+                    ...spec,
+                    node: d.spec.node || '',
+                    goVersion: d.spec.goVersion || '',
+                    php: d.spec.php || spec.php,
+                });
+            } else
+                set({
+                    ...defaults(spec.serverId),
+                    ...d.spec,
+                    environment,
+                    mailpit: d.spec.environment ? !!d.spec.mailpit : ['development', 'staging'].includes(environment),
+                    php: d.spec.php || prefs.php,
+                });
             explain(
                 [
                     d.revision.slice(0, 8),
@@ -107,6 +134,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
     const [result, setResult] = useState<Result>();
     const [plan, setPlan] = useState<Plan>();
     const title = ['', 'Project', 'Repository', 'Runtime', 'Review', 'Deploy key'][step];
+    const selected = servers.find((s) => s.id === spec.serverId) ?? servers[0];
     const postgres = spec.kind === 'Laravel Go + PostgreSQL';
     const php = spec.kind === 'Laravel PHP';
     const laravel = php || spec.kind === 'Laravel Go';
@@ -272,7 +300,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                         branch and required services before approval. Review changes in Harbor.
                                     </p>
                                 </details>
-                                <button type="button" disabled={!directory || pending} onClick={detect}>
+                                <button type="button" disabled={!directory || pending} onClick={() => void detect()}>
                                     Detect project settings
                                 </button>
                                 <p role="status">{hint}</p>
@@ -282,7 +310,11 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                 Server
                                 <select
                                     value={spec.serverId}
-                                    onChange={(e) => set({ ...spec, serverId: Number(e.target.value) })}
+                                    onChange={(e) => {
+                                        compare([]);
+                                        explain('');
+                                        set({ ...spec, serverId: Number(e.target.value) });
+                                    }}
                                 >
                                     {servers.map((s) => (
                                         <option key={s.id} value={s.id}>
@@ -333,6 +365,39 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             {field('branch', 'Branch')}
                             {!postgres && field('root', 'Release root')}
                         </>
+                    )}
+                    {step === 3 && directory && (
+                        <section className="col-span-full space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <strong>Website requirements · {selected.name}</strong>
+                                <button type="button" className="quick" onClick={() => void detect(true)}>
+                                    Check again
+                                </button>
+                            </div>
+                            <p role="status" className="text-sm">
+                                {hint}
+                            </p>
+                            {requirements.map((item) => (
+                                <div
+                                    key={item.name}
+                                    className="flex flex-wrap items-center justify-between gap-3 border-t py-2"
+                                >
+                                    <div>
+                                        <strong>{item.name}</strong> {item.version}
+                                        {item.reason && <small className="block">{item.reason}</small>}
+                                    </div>
+                                    {item.install ? (
+                                        <InstallSoftware
+                                            server={selected}
+                                            software={item.install}
+                                            label={'Review ' + item.install}
+                                        />
+                                    ) : (
+                                        <span>{item.state}</span>
+                                    )}
+                                </div>
+                            ))}
+                        </section>
                     )}
                     {step === 3 && postgres && <GoRelease project={spec} directory={directory} />}
                     {step === 3 && !postgres && (
@@ -399,7 +464,8 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                             {toggle('tls', 'Request a TLS certificate')}
                             <div className="col-span-full space-y-2">
                                 <p>Review missing software before preparing the website.</p>
-                                {servers[0] &&
+                                {selected &&
+                                    !requirements.some((r) => r.state !== 'unverified') &&
                                     [
                                         php && 'php' + spec.php,
                                         ...(php ? extensions.map((ext) => 'php' + spec.php + '-' + ext) : []),
@@ -416,7 +482,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                         .map((n) => (
                                             <InstallSoftware
                                                 key={String(n)}
-                                                server={servers[0]}
+                                                server={selected}
                                                 software={String(n)}
                                                 label={'Review ' + n}
                                             />
