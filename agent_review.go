@@ -41,7 +41,7 @@ func additionalPreview(ctx context.Context, name string, s models.Server, p mode
 				return "Cancel " + t.Title, nil
 			}
 		}
-	case "plan_monitoring_update":
+	case "plan_monitoring_patch", "plan_monitoring_update":
 		if err := services.ValidateMonitor([]byte(a.Configuration)); err != nil {
 			return "", err
 		}
@@ -208,13 +208,13 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 		return resourceResult(res)
 	case "plan_batch_adoption", "plan_update_project":
 		e = projectadoptions.ReviewedMappings(ctx, s.ID, p, a.Configuration, true)
-	case "plan_monitoring_update", "plan_admin_action", "run_monitoring_check":
+	case "plan_monitoring_patch", "plan_monitoring_update", "plan_admin_action", "run_monitoring_check":
 		if services.From(ctx).Administrator.Status(s) == "locked" {
 			return nil, services.ErrLocked
 		}
 		var ticket string
 		var draftID int64
-		if q.Tool == "plan_monitoring_update" {
+		if q.Tool == "plan_monitoring_update" || q.Tool == "plan_monitoring_patch" {
 			d := models.MonitorDraft{ServerID: s.ID, Configuration: a.Configuration}
 			if err := model.Create(ctx, &d); err != nil {
 				return nil, unavailable
@@ -227,7 +227,7 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 			}
 			ticket = plan.Ticket
 		}
-		_, e = commands.DesktopTask(ctx, s, ticket, draftID)
+		_, e = commands.DesktopTask(ctx, s, ticket, draftID, a.MonitorRevision)
 		if e == nil {
 			op, err := actions.QueueScan(ctx, s)
 			if err == nil {

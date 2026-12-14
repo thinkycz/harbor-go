@@ -59,7 +59,7 @@ func TestOperationalRouteCoverage(t *testing.T) {
 		"adminplans.Execute": "execute_approved_operation", "adminplans.Store": "plan_admin_action",
 		"scriptversions.Store": "plan_script_update", "deploymentpreviews.Store": "preview_deployment",
 		"settings.Store": "plan_preferences_update", "servers.Store": "plan_add_server", "servers.Update": "plan_update_server", "connectiontests.Store": "test_connection",
-		"monitoring.Store": "plan_monitoring_update", "backups.Update": "plan_backup_retention", "restores.Store": "plan_restore_backup", "backups.Store": "plan_backup",
+		"monitoring.Compare": "compare_monitoring_config", "monitoring.Store": "plan_monitoring_update", "backups.Update": "plan_backup_retention", "restores.Store": "plan_restore_backup", "backups.Store": "plan_backup",
 		"scans.Store": "refresh_inventory", "health.Store": "refresh_inventory", "schedulepolicies.Store": "plan_schedule_update", "deletions.Store": "plan_retire_project",
 		"projects.Destroy": "plan_remove_mapping", "projectadoptions.StoreBatch": "plan_batch_adoption", "projectadoptions.Store": "plan_batch_adoption", "projectadoptions.Update": "plan_update_project",
 		"deployments.Quick": "plan_deployment", "deployments.Store": "plan_deployment", "rollbacks.Store": "plan_rollback", "resourcechanges.Store": "plan_resource_change", "provisions.Store": "plan_provision",

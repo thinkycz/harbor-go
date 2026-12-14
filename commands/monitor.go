@@ -273,7 +273,7 @@ func (a *AdminTask) saveDatabase(ctx context.Context, s models.Server, p models.
 	return recordJob(ctx, s, "Database "+a.task+" "+p.Domain, []models.Resource{{"name": review.DatabaseName, "detail": review.State + " · " + review.Runtime + " · " + review.Migration}}, err)
 }
 
-func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID int64) (result string, failure error) {
+func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID int64, revision string) (result string, failure error) {
 	admin := services.From(ctx).Administrator
 	if admin.Status(s) == "busy" {
 		services.Milestone(ctx, "waiting", "Waiting for the current administrator check to finish")
@@ -312,10 +312,26 @@ func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID in
 				return "", e
 			}
 		}
-		if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, "Replace server-local monitoring with version "+strconv.FormatInt(draftID, 10)+"? Review all settings.\n"+draft.Configuration, "approve"); err != nil {
+		live, err := admin.LiveMonitor(ctx, s)
+		if err != nil {
 			return "", err
 		}
-		return "", recordJob(ctx, s, "Apply monitoring", nil, admin.ApplyMonitor(ctx, s, []byte(draft.Configuration)))
+		if revision == "" || live.Revision != revision {
+			return "", errors.New("Monitoring changed. Load live settings and compare again.")
+		}
+		diff, err := live.Compare(draft.Configuration)
+		if err != nil {
+			return "", err
+		}
+		if len(diff.Removed) > 0 {
+			if _, err = services.Dialog(ctx, "Remove monitoring checks on "+s.Name+"?", "These checks will stop running.\n"+strings.Join(diff.Removed, "\n"), "approve"); err != nil {
+				return "", err
+			}
+		}
+		if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, diff.Summary()+"\nVersion "+strconv.FormatInt(draftID, 10)+"\n"+draft.Configuration, "approve"); err != nil {
+			return "", err
+		}
+		return "", recordJob(ctx, s, "Apply monitoring", nil, admin.ApplyMonitor(ctx, s, []byte(draft.Configuration), revision))
 	}
 	plan, err := model.Query[models.OperationPlan]().WhereEq("server_id", s.ID).WhereEq("ticket", ticket).First(ctx)
 	if err != nil || plan.Task == "deploy" {

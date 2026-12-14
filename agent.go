@@ -27,25 +27,26 @@ type object = map[string]any
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 type toolArgs struct {
-	Capability    string `json:"capability"`
-	Configuration string `json:"configuration"`
-	Command       string `json:"command"`
-	Purpose       string `json:"purpose"`
-	Timeout       int    `json:"timeoutSeconds"`
-	Elevated      bool   `json:"elevated"`
-	Count         int    `json:"count"`
-	State         string `json:"state"`
-	Build         string `json:"build"`
-	Migrate       string `json:"migrate"`
-	Post          string `json:"post"`
-	Timezone      string `json:"timezone"`
-	Software      string `json:"software"`
-	Service       string `json:"service"`
-	Action        string `json:"action"`
-	Class         string `json:"class"`
-	Environment   string `json:"environment"`
-	Mailpit       *bool  `json:"mailpit"`
-	Meilisearch   *bool  `json:"meilisearch"`
+	MonitorRevision string `json:"monitorRevision"`
+	Capability      string `json:"capability"`
+	Configuration   string `json:"configuration"`
+	Command         string `json:"command"`
+	Purpose         string `json:"purpose"`
+	Timeout         int    `json:"timeoutSeconds"`
+	Elevated        bool   `json:"elevated"`
+	Count           int    `json:"count"`
+	State           string `json:"state"`
+	Build           string `json:"build"`
+	Migrate         string `json:"migrate"`
+	Post            string `json:"post"`
+	Timezone        string `json:"timezone"`
+	Software        string `json:"software"`
+	Service         string `json:"service"`
+	Action          string `json:"action"`
+	Class           string `json:"class"`
+	Environment     string `json:"environment"`
+	Mailpit         *bool  `json:"mailpit"`
+	Meilisearch     *bool  `json:"meilisearch"`
 
 	Live      string `json:"liveRevision"`
 	Candidate string `json:"candidateRevision"`

@@ -47,6 +47,9 @@ func (a *AdminSession) ApplyBaseMonitor(ctx context.Context, s models.Server) er
 	return err
 }
 func monitorConfigProgram(data []byte, base bool) (string, error) {
+	return reviewedMonitorProgram(data, base, "absent")
+}
+func reviewedMonitorProgram(data []byte, base bool, revision string) (string, error) {
 	var cfg MonitorConfig
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -98,7 +101,7 @@ func monitorConfigProgram(data []byte, base bool) (string, error) {
 	if cfg.Renewals == nil {
 		cfg.Renewals = []string{}
 	}
-	bundle := map[string]any{"config": cfg}
+	bundle := map[string]any{"config": cfg, "expected": revision}
 	for _, key := range []string{"control.py", "continuity.py", "harbor-monitor.service", "harbor-monitor.timer"} {
 		b, err := ops.Assets.ReadFile(key)
 		if err != nil {
@@ -190,8 +193,8 @@ func AdminTask(ctx context.Context, c Connection, kind string, p models.Project)
 	return interactive(ctx, c, 20*time.Minute, `cd / && exec sudo -k -- /usr/bin/python3 -IB -c 'import base64;exec(base64.b64decode("`+base64.StdEncoding.EncodeToString(data)+`"))'`, nil)
 }
 
-func (a *AdminSession) ApplyMonitor(ctx context.Context, s models.Server, data []byte) error {
-	body, err := monitorProgram(data)
+func (a *AdminSession) ApplyMonitor(ctx context.Context, s models.Server, data []byte, revision string) error {
+	body, err := reviewedMonitorProgram(data, false, revision)
 	if err != nil {
 		return err
 	}

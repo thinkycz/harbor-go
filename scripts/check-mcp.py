@@ -49,7 +49,7 @@ values = dict(serverId=server,projectId=project,operationId=op,capability="plan_
     service="mailpit",action="status",fix="test_renewal",software="php8.3",command="pwd",purpose="Inspect lab directory",
     timeoutSeconds=5,elevated=False,ticket="invented",liveRevision="a"*40,candidateRevision="b"*40)
 tools = sorted(catalog["tools"],key=lambda t:t["name"])
-assert len(tools)==len({t["name"] for t in tools})==72
+assert len(tools)==len({t["name"] for t in tools})==75
 (profile/"Developer").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=profile/"Developer") as directory:
     root = Path(directory)
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(dir=profile/"Developer") as directory:
     finally:
         with sqlite3.connect(profile / "harbor.sqlite") as db:
             db.execute("DELETE FROM projects WHERE id=? AND server_id=? AND name='Lab site'",(project,server))
-required=set("get_operational_health get_independence_report get_certificate_renewal_report get_recovery_report get_observation_status list_capabilities describe_capability list_servers list_projects list_operations list_active_operations get_operation_events detect_project match_project check_project_compatibility get_schedule_policy get_deployment_history get_deployment_script get_recovery_status inspect_project plan_script_update plan_update_server list_admin_actions get_server_health get_preferences get_operation get_logs get_monitoring_config get_monitoring_history get_diagnostics get_handover_report get_handover_blockers list_issues refresh_inventory plan_ssh_command plan_monitoring_update plan_preferences_update plan_resource_change plan_admin_action plan_backup_retention run_monitoring_check".split())
+required=set("get_operational_health get_independence_report get_certificate_renewal_report get_recovery_report get_observation_status list_capabilities describe_capability list_servers list_projects list_operations list_active_operations get_operation_events detect_project match_project check_project_compatibility get_schedule_policy get_deployment_history get_deployment_script get_recovery_status inspect_project plan_script_update plan_update_server list_admin_actions get_server_health get_preferences get_operation get_logs get_monitoring_config get_monitoring_history get_diagnostics get_handover_report get_handover_blockers list_issues refresh_inventory plan_ssh_command plan_preferences_update plan_resource_change plan_admin_action plan_backup_retention run_monitoring_check".split())
 assert len(tools)==len(replies)
 for tool,result in zip(tools,replies):
     name=tool["name"]

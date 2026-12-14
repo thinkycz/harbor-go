@@ -213,23 +213,19 @@ try:
     assert responses[3]['isError'] and secret not in raw
     print('PASS: native administrator prompts, MCP initialization, discovery, denied fake approval')
     state('unlocked')
-    def mcp(tool,**args):
+    def mcp(tool,blocked=False,**args):
         req=dict(id=1,jsonrpc='2.0',method='tools/call',params=dict(name=tool,arguments=args))
         raw=subprocess.check_output([binary,'mcp'],input=json.dumps(req).encode()+b'\n',timeout=50)
         assert secret not in raw
         result=json.loads(raw)['result']
-        assert not result['isError'],(tool,result['structuredContent'].get('nextAction'))
+        assert result['isError']==blocked,(tool,result['structuredContent'].get('nextAction'))
         return result['structuredContent']
     sid=int(target.split('/')[-1])
     account='https://localhost/account'
-    for expected in [200,302]:
-        config=json.dumps(dict(mode='local',routes={'https://localhost/':200,account:expected},workers=[],services=[],
-            renewals=[],schedulers={},diskWarning=95,diskCritical=99,memoryWarning=99,observationEnabled=False))
-        plan=mcp('plan_monitoring_update',serverId=sid,configuration=config)
-        assert plan['status']=='requires_approval' and plan['summary'].endswith(config)
+    def execute_monitor(plan,config,reject=False,stale=False):
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            future=pool.submit(mcp,'execute_approved_operation',ticket=plan['ticket'])
-            for stage in range(2):
+            future=pool.submit(mcp,'execute_approved_operation',ticket=plan['ticket'],blocked=reject or stale)
+            for stage in range(1 if stale else 2):
                 while True:
                     if not select.select([proc.stdout],[],[],12)[0]:
                         proc.stdin.write(bytes(12))
@@ -241,11 +237,19 @@ try:
                 request=json.loads(line[14:])
                 assert request['kind']=='approve'
                 if stage==0:assert request['body']==plan['summary']
+                elif reject:assert 'Remove monitoring checks' in request['title'] and account in request['body']
                 else:assert request['title']=='Apply monitoring to Password fixture' and request['body'].endswith(config)
-                data=request['key'].encode()+b'\0APPLY'
+                data=request['key'].encode()+(b'\0' if reject and stage==1 else b'\0APPLY')
                 proc.stdin.write(struct.pack('>QI',0,len(data))+data)
                 proc.stdin.flush()
             result=future.result()
+        return result
+    for expected in [200,302]:
+        config=json.dumps(dict(mode='local',routes={'https://localhost/':200,account:expected},workers=[],services=[],
+            renewals=[],schedulers={},diskWarning=95,diskCritical=99,memoryWarning=99,observationEnabled=False))
+        plan=mcp('plan_monitoring_update',serverId=sid,configuration=config)
+        assert plan['status']=='requires_approval' and plan['summary'].endswith(config)
+        result=execute_monitor(plan,config)
         assert result['status']=='success'
         for _ in range(90):
             status=mcp('get_operation',operationId=result['refreshOperationId'])['status']
@@ -260,6 +264,21 @@ try:
             assert report['confirmations'][0]['resource']==account and route['review']=='redirect'
         else:
             assert report['confirmations']==[] and rows[0]['state']=='Healthy'
+        live=mcp('get_live_monitoring_config',serverId=sid)['live']
+        assert live['configuration']==json.loads(config)
+        if expected==200:
+            pending=mcp('plan_monitoring_patch',serverId=sid,configuration=json.dumps({'services':['cron.service']}))
+            assert '2 routes preserved' in pending['summary']
+    assert execute_monitor(pending,'',stale=True)['status']=='blocked'
+    reduced=json.loads(config)
+    del reduced['routes'][account]
+    proposed=json.dumps(reduced)
+    diff=mcp('compare_monitoring_config',serverId=sid,configuration=proposed)['comparison']
+    assert len(diff['removed'])==1 and account in diff['removed'][0]
+    removal=mcp('plan_monitoring_update',serverId=sid,configuration=proposed)
+    assert execute_monitor(removal,proposed,reject=True)['status']=='blocked'
+    assert mcp('get_live_monitoring_config',serverId=sid)['live']==live
+    print('PASS: rejected removal, stale patch and live comparison')
     print('PASS: reviewed MCP monitor install, desktop 302 confirmation and fresh verification')
     state('unlocked')
     proc.stdin.write(bytes(12))

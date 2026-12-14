@@ -252,7 +252,8 @@ try {
     await page.goto(origin + '/servers/1?tab=monitoring');
     await page.getByRole('button', { name: 'Confirm redirect' }).click();
     await page.getByRole('button', { name: 'Save local version' }).click();
-    await page.getByRole('button', { name: 'Apply to server' }).waitFor();
+    await page.getByRole('button', { name: 'Compare with live settings' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Apply to server' }).count(), 0);
     const saved = JSON.parse(
         db.prepare('SELECT configuration FROM monitor_drafts ORDER BY id DESC LIMIT 1').get().configuration,
     );

@@ -68,6 +68,7 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Get("/servers/{server}/monitoring", monitoring.Show)
 	route.Get("/servers/{server}/readiness", readiness.Show)
 	route.Post("/servers/{server}/readiness", readiness.Store)
+	route.Post("/servers/{server}/monitoring/compare", monitoring.Compare)
 	route.Post("/servers/{server}/monitoring", monitoring.Store)
 	route.Get("/servers/{server}/backups", backups.Show)
 	route.Post("/servers/{server}/backup-retention", backups.Update)

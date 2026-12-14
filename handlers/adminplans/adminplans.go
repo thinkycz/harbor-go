@@ -50,8 +50,9 @@ func Execute(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	form, err := r.Validate[struct {
-		Ticket string `json:"ticket"`
-		Draft  int64  `json:"draft"`
+		Ticket   string `json:"ticket"`
+		Revision string `json:"revision"`
+		Draft    int64  `json:"draft"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
@@ -60,7 +61,7 @@ func Execute(r *web.Request) *web.Response {
 		return web.Abort(422)
 	}
 	return activity.Run(r, s.ID, "Administration · "+s.Name, func(ctx context.Context) (any, error) {
-		output, err := commands.DesktopTask(ctx, s, form.Ticket, form.Draft)
+		output, err := commands.DesktopTask(ctx, s, form.Ticket, form.Draft, form.Revision)
 		if err == nil {
 			_, _ = actions.QueueScan(ctx, s)
 		}

@@ -94,17 +94,18 @@ export default function AdminTasks({
         </div>
     );
 }
-export async function administer(server: number, task: string, projectId = 0, draft = 0) {
+export async function administer(server: number, task: string, projectId = 0, draft = 0, revision = '') {
     try {
         await unlock(server);
         const base = '/servers/' + server;
         const input = draft
-            ? { draft }
+            ? { draft, revision }
             : await postLocal<{ ticket: string }>(base + '/admin-plans', { task, projectId });
         const result = await postLocal<{ ok: boolean; output: string }>(base + '/admin-executions', input);
         if (result.ok)
             return (result.output || 'Completed.') + ' Inventory refresh requested. Check Activity for results.';
     } catch {
+        if (draft) return 'Update unconfirmed. Check Activity and compare with live settings again.';
         return 'Unlock administrator access in Harbor and retry after checking Activity.';
     }
     return 'No success confirmation. Check Activity and scan the server before retrying.';

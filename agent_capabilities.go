@@ -4,6 +4,7 @@ import (
 	"app/actions"
 	"app/handlers/readiness"
 	"app/models"
+	"app/services"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 )
 
 var extensions = map[string]string{
+	"get_live_monitoring_config": "serverId", "compare_monitoring_config": "serverId configuration", "plan_monitoring_patch": "serverId configuration",
 	"get_operational_health":         "serverId",
 	"get_independence_report":        "serverId",
 	"get_certificate_renewal_report": "serverId",
@@ -69,6 +71,9 @@ func capabilityDescription(name string) string {
 		"plan_acknowledge_command":   "Request owner acknowledgement of an uncertain SSH operation after independent inspection. This does not retry the command.",
 		"get_command_result":         "Read the recorded SSH outcome by operationId. Output is never stored.",
 		"list_admin_actions":         "List administrator tasks by target. Use plan_admin_action and supply projectId for project tasks.",
+		"get_live_monitoring_config": "Read the installed configuration and revision after administrator unlock on this Mac.",
+		"compare_monitoring_config":  "Compare a full local configuration JSON string against installed checks without saving.",
+		"plan_monitoring_patch":      "Add checks to live monitoring. Pass configuration as a JSON string containing routes, services, renewals, workers or schedulers. Conflicts require a full review.",
 		"plan_monitoring_update":     "Review a complete local monitor replacement. configuration is a JSON string containing mode local, routes (HTTPS URL to exact status), workers, services, renewals, schedulers, diskWarning, diskCritical, memoryWarning and observationEnabled.",
 		"plan_batch_adoption":        "configuration is a JSON array string of 1–100 reviewed mappings from discover_websites. Include serverId, root, current, checkedAt, name, kind, domain, repo, branch, links and workflow.",
 		"plan_update_project":        "Use the plan_batch_adoption format with one mapping, updatedAt, previousRoot and trigger.",
@@ -110,7 +115,7 @@ func capabilities(name string) (object, error) {
 			tool["execution"] = "Registered SSH account or separately approved administrator session"
 		case "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
 			tool["execution"] = "Local state"
-		case "plan_monitoring_update", "plan_admin_action", "plan_retire_project", "plan_resource_change", "run_monitoring_check":
+		case "plan_monitoring_patch", "plan_monitoring_update", "plan_admin_action", "plan_retire_project", "plan_resource_change", "run_monitoring_check":
 			tool["execution"] = "Remote administrator access"
 		}
 		tool["availability"] = "Requires the local Harbor app and the selected resource. Inspect get_server_readiness for host prerequisites."
@@ -141,6 +146,7 @@ func capabilities(name string) (object, error) {
 }
 
 func additionalTool(ctx context.Context, name string, a toolArgs) (object, error) {
+	var monitorSummary string
 	switch name {
 	case "get_preferences":
 		prefs, e := models.Defaults(ctx)
@@ -185,6 +191,29 @@ func additionalTool(ctx context.Context, name string, a toolArgs) (object, error
 	case "refresh_inventory":
 		op, e := actions.QueueScan(ctx, s)
 		return object{"operationId": op.ID, "status": op.Status}, e
+	case "get_live_monitoring_config", "compare_monitoring_config", "plan_monitoring_update", "plan_monitoring_patch":
+		live, e := services.From(ctx).Administrator.LiveMonitor(ctx, s)
+		if e != nil {
+			return nil, e
+		}
+		if name == "get_live_monitoring_config" {
+			return object{"live": live}, nil
+		}
+		if name == "plan_monitoring_patch" {
+			a.Configuration, e = live.Patch(a.Configuration)
+			if e != nil {
+				return nil, e
+			}
+		}
+		diff, e := live.Compare(a.Configuration)
+		if e != nil {
+			return nil, e
+		}
+		if name == "compare_monitoring_config" {
+			return object{"revision": live.Revision, "comparison": diff}, nil
+		}
+		a.MonitorRevision = live.Revision
+		monitorSummary = diff.Summary()
 	case "get_monitoring_history", "get_monitoring_config", "get_diagnostics":
 		query := model.Query[models.Observation]().WhereEq("server_id", s.ID)
 		if name == "get_diagnostics" {
@@ -270,6 +299,9 @@ func additionalTool(ctx context.Context, name string, a toolArgs) (object, error
 	summary, e := additionalPreview(ctx, name, s, p, &a)
 	if e != nil {
 		return nil, e
+	}
+	if monitorSummary != "" {
+		summary = monitorSummary + "\n" + summary
 	}
 	if summary == "" || len(summary) > 16000 {
 		return nil, errors.New("Review unavailable or too large. Split the request into smaller changes.")

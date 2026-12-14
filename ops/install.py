@@ -1,14 +1,11 @@
 """Install a local monitor from the packaged, operator-approved Harbor CLI."""
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-
-os.environ.clear()
-os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C", HOME="/root")
-os.umask(0o077)
-
 
 def run(*args, check=True):
     return subprocess.run(args, check=check, timeout=280, stdin=subprocess.DEVNULL)
@@ -30,7 +27,26 @@ def write_file(path, data, mode):
     Path(f.name).replace(path)
 
 
+def check_revision(config, expected):
+    actual = hashlib.sha256(config.read_bytes()).hexdigest() if config.exists() else "absent"
+    if actual != expected:
+        raise RuntimeError("Monitoring changed. Reload live monitoring and review again.")
+
+
 def install(bundle):
+    os.environ.clear()
+    os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C", HOME="/root")
+    os.umask(0o077)
+    # Directory lock survives atomic replacement of the configuration file.
+    fd = os.open("/etc", os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        install_locked(bundle)
+    finally:
+        os.close(fd)
+
+
+def install_locked(bundle):
     if os.geteuid():
         raise PermissionError()
     library = Path("/usr/local/lib/harbor")
@@ -41,6 +57,7 @@ def install(bundle):
     status = Path("/var/lib/harbor-status")
     for directory in [library, config.parent, units, status]:
         secure(directory)
+    check_revision(config, bundle["expected"])
     marker = library / ".local-monitor-v1"
     files = {library / key: (bundle[key].encode(), 0o700) for key in ["control.py", "continuity.py"]}
     for unit in [timer, service]:
@@ -67,6 +84,7 @@ def install(bundle):
     try:
         if not run("systemctl", "is-active", "--quiet", service, check=False).returncode:
             raise RuntimeError("Monitor is busy")
+        check_revision(config, bundle["expected"])
         for path, (data, mode) in files.items():
             write_file(path, data, mode)
         run("systemd-analyze", "verify", str(units/service), str(units/timer))
@@ -79,6 +97,8 @@ def install(bundle):
         if not previous:
             run("systemctl", "disable", "--now", timer, check=False)
         for path in files:
+            if path == config and (not path.exists() or path.read_bytes() != files[path][0]):
+                continue
             if path in previous:
                 write_file(path, *previous[path])
             else:

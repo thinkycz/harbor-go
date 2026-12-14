@@ -43,3 +43,30 @@ func Store(r *web.Request) *web.Response {
 	}
 	return web.JSON(draft).WithHeader("Cache-Control", "no-store")
 }
+
+// Compare always reads the server, including when a draft was saved offline.
+func Compare(r *web.Request) *web.Response {
+	s, err := model.FromRoute[models.Server](r, "server")
+	if err != nil {
+		return web.Fail(err)
+	}
+	form, err := r.Bind[struct {
+		Configuration string `json:"configuration"`
+	}]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	live, err := services.From(r).Administrator.LiveMonitor(r, s)
+	if err != nil {
+		return web.Invalid("configuration", err.Error())
+	}
+	var summary string
+	if form.Configuration != "" {
+		diff, err := live.Compare(form.Configuration)
+		if err != nil {
+			return web.Invalid("configuration", err.Error())
+		}
+		summary = diff.Summary()
+	}
+	return web.JSON(map[string]any{"live": live, "summary": summary}).WithHeader("Cache-Control", "no-store")
+}

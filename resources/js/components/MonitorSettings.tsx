@@ -1,3 +1,4 @@
+import { unlock } from './SudoSession';
 import { administer } from './AdminTasks';
 import { useEffect, useState } from 'react';
 import { postLocal } from './Manage';
@@ -13,7 +14,39 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
     const [drafts, setDrafts] = useState<Draft[]>([]);
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
-    const [config, edit] = useState('');
+    const [config, setConfig] = useState('');
+    const [source, setSource] = useState('');
+    const [review, setReview] = useState<{ revision: string; summary: string; configuration: string }>();
+    const [route, setRoute] = useState('');
+    function edit(value: string) {
+        setConfig(value);
+        setReview(undefined);
+    }
+    async function compare(load: boolean) {
+        setSaving(true);
+        setError('');
+        setReview(undefined);
+        try {
+            await unlock(server.id);
+            const { live, summary } = await postLocal<{
+                live: { revision: string; configuration: unknown };
+                summary: string;
+            }>(endpoint + '/compare', { configuration: load ? '' : config });
+            if (load) {
+                if (live.revision === 'absent') {
+                    setError('No monitor installed. Review a new local version to begin.');
+                    return;
+                }
+                const value = JSON.stringify(live.configuration, null, 2);
+                edit(value);
+                setSource(value);
+            } else setReview({ revision: live.revision, summary, configuration: config });
+        } catch {
+            setError('Could not read live monitoring. Check administrator access and try again.');
+        } finally {
+            setSaving(false);
+        }
+    }
     const selected = drafts.find((d) => d.configuration === config);
     useEffect(() => {
         const controller = new AbortController();
@@ -24,6 +57,8 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                 const { drafts: rows }: { drafts: Draft[] } = await res.json();
                 if (controller.signal.aborted) return;
                 setDrafts(rows);
+                setReview(undefined);
+                setSource('');
                 edit(
                     rows[0]?.configuration ??
                         JSON.stringify(
@@ -153,6 +188,27 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                         Review every URL and expected first HTTP response. Enter percentages from 1 to 100. Use exact
                         worker names and absolute scheduler marker paths. Keep credentials out of this configuration.
                     </p>
+                    <p role="status">
+                        {config === source && source
+                            ? 'Loaded from server'
+                            : selected
+                              ? 'Saved draft · version ' + selected.id
+                              : 'Unsaved changes'}{' '}
+                        · Compare before applying
+                    </p>
+                    <button
+                        disabled={saving}
+                        onClick={() => {
+                            if (
+                                selected ||
+                                source === config ||
+                                window.confirm('Replace unsaved edits with live settings?')
+                            )
+                                void compare(true);
+                        }}
+                    >
+                        Load live configuration
+                    </button>
                     {drafts.length > 0 && (
                         <select
                             aria-label="Configuration history"
@@ -210,6 +266,24 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                                         />
                                     </label>
                                 ))}
+                                <div className="flex gap-2">
+                                    <input
+                                        type="url"
+                                        aria-label="New HTTPS route"
+                                        placeholder="https://example.com/"
+                                        value={route}
+                                        onChange={(e) => setRoute(e.target.value)}
+                                    />
+                                    <button
+                                        disabled={!route.startsWith('https://') || route in draft.routes}
+                                        onClick={() => {
+                                            change('routes', { ...draft?.routes, [route]: 200 });
+                                            setRoute('');
+                                        }}
+                                    >
+                                        Add route
+                                    </button>
+                                </div>
                             </fieldset>
                             <div className="grid gap-3 md:grid-cols-3">
                                 {(['services', 'workers', 'renewals'] as const).map((k) => (
@@ -245,9 +319,31 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                     {error && <p role="alert">{error}</p>}
                     {selected && (
                         <>
-                            <button onClick={async () => setError(await administer(server.id, '', 0, selected.id))}>
-                                Apply to server
+                            <button disabled={saving} onClick={() => compare(false)}>
+                                Compare with live settings
                             </button>
+                            {review && review.configuration === config && (
+                                <section aria-label="Monitoring changes" className="space-y-3">
+                                    <h4>Monitoring changes</h4>
+                                    <p className="whitespace-pre-wrap break-all">{review.summary || 'No changes'}</p>
+                                    <button
+                                        disabled={saving}
+                                        onClick={async () => {
+                                            setSaving(true);
+                                            setReview(undefined);
+                                            try {
+                                                setError(
+                                                    await administer(server.id, '', 0, selected.id, review.revision),
+                                                );
+                                            } finally {
+                                                setSaving(false);
+                                            }
+                                        }}
+                                    >
+                                        Apply to server
+                                    </button>
+                                </section>
+                            )}
                         </>
                     )}
                 </div>

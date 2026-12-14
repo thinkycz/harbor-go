@@ -397,6 +397,9 @@ func Store(r *web.Request) *web.Response {
 
 // Observation and renewal run in parallel. The offline check can only be signed after the interval.
 func BeforeObservation(report Report) error {
+	if report.ForgeRetired {
+		return nil
+	}
 	for _, g := range report.Groups {
 		for _, c := range g.Checks {
 			if !c.Passed && !slices.Contains([]string{"rotation", "observation", "offline", "offline_hour", "terms"}, c.Key) {
