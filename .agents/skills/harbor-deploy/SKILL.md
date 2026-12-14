@@ -88,3 +88,7 @@ For optional external checks use the bundled ops/outage_probe.py with a routes-o
 ## Database permission checks
 
 Use plan_admin_action with task db-verify, serverId and projectId. Harbor resolves the schema from the saved website record. Do not request typed schema names, confirmation phrases or credentials. One native approval covers the read-only check. Harbor validates the saved database identity, both releases, grants and migration lock. An isolated rebuild may intentionally use distinct databases and storage. Check the returned outcome and refresh operation before reporting success. Never change logins, rebuild caches or roll back to work around an incomplete verification.
+
+## Autonomous operations
+
+Use get_attention_items, diagnose_incident and get_maintenance_recommendations with serverId before proposing a change. Use get_verification_progress and get_recovery_coverage to separate ongoing observations from missing evidence. plan_recovery_verification takes serverId and optionally projectId. Review via execute_approved_operation once. Verification covers the newest local archives only. Never infer a full reconstruction from a database restore.

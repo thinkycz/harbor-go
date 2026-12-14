@@ -32,7 +32,7 @@ func (b *Recovery) components(p models.Project, identity, published string, live
 	db := b.Readable && b.Key && b.Verified != "" && b.Scope == "Database"
 	detail = "Restore an encrypted database copy on this Mac and verify its integrity."
 	if db {
-		detail = "Restore verified " + b.Verified
+		detail = "Database restored in isolation on " + b.Verified
 	} else if b.Scope == "Release files" {
 		detail = "The latest archive contains release files. Check whether this site also needs a database."
 	}
@@ -59,4 +59,41 @@ func (b *Recovery) components(p models.Project, identity, published string, live
 		}
 	}
 	b.Components = g.Checks
+	if p.Kind == "Static site" && live["staticOnly"] == "yes" && live["staticTree"] != "" && b.Scope == "Release files" {
+		for i := range b.Components {
+			c := &b.Components[i]
+			switch c.Key {
+			case "databaseRestore", "environmentRestore", "secretRestore", "uploadsRestore", "schedulerRestore", "workerRestore":
+				c.Passed = true
+				c.Manual = false
+				c.Status = "not_applicable"
+				c.Detail = "Self-contained static release. No local application runtime, data directory or associated jobs detected."
+			case "siteRestore":
+				if b.Readable && b.Verified != "" && b.Key && b.staticTree == live["staticTree"] && matches {
+					c.Passed = true
+					c.Manual = false
+					c.Status = "healthy"
+					c.Detail = "Reconstructed locally. The entry page and complete file digest match the live static release."
+				} else if !c.Passed {
+					c.Detail = "Test a current release archive and compare its restored files with the published website."
+				}
+			}
+		}
+	}
+	for i := range b.Components {
+		c := &b.Components[i]
+		if c.Passed {
+			continue
+		}
+		if strings.HasPrefix(c.Detail, "Settings changed") || strings.HasPrefix(c.Detail, "Evidence expired") {
+			c.Status = "outdated"
+		}
+		if b.Failed && (c.Key == "databaseRestore" && b.Scope == "Database" || c.Key == "siteRestore" && b.Scope == "Release files") {
+			c.Status = "failed"
+			c.Detail = "Latest restore failed. Check Activity, the recovery key and local disk space."
+		}
+		if c.Key == "databaseRestore" && (!b.Readable || !b.Key || b.Latest == nil) {
+			c.Status = "unavailable"
+		}
+	}
 }

@@ -25,6 +25,7 @@ type Report = {
               projectId: number;
               latest?: string;
               verified?: string;
+              failed?: boolean;
               scope: string;
               keyAvailable: boolean;
               readable: boolean;
@@ -48,6 +49,7 @@ type Report = {
 };
 
 function label(state: string) {
+    if (state === 'not_applicable') return 'Not applicable';
     return state === 'collecting_evidence' ? 'Collecting evidence' : state.charAt(0).toUpperCase() + state.slice(1);
 }
 function when(stamp: number) {
@@ -153,8 +155,8 @@ function ObservationReview({ report, path, reload }: { report: Report; path: str
                 ) : (
                     <>
                         <p>
-                            Quit Harbor for at least 65 minutes. Reopen it and refresh inventory. Review the sample
-                            times, workers and scheduled jobs before confirming.
+                            Harbor automatically matches clean quits with server samples when you reopen it. Allow about
+                            70 minutes. Only confirm older intervals if you personally verified them.
                         </p>
                         {interval && (
                             <>
@@ -201,6 +203,30 @@ export default function Handover({ server }: { server: number }) {
     const [report, set] = useState<Report>();
     const [failed, fail] = useState(false);
     const [revision, reload] = useState(0);
+    const [recovering, setRecovering] = useState(false);
+    const [feedback, setFeedback] = useState('');
+    async function verify(projectId = 0) {
+        setRecovering(true);
+        setFeedback('Review the local restore in Harbor.');
+        try {
+            const result = await postLocal<{ task: string }>(base + '/backup-checks', { latest: true, projectId });
+            for (;;) {
+                const response = await fetch('/activity/live', { cache: 'no-store' });
+                if (!response.ok) throw Error();
+                const rows: { id: string; finished?: string; events: { stage: string }[] }[] = await response.json();
+                const task = rows.find((t) => t.id === result.task);
+                if (!task) throw Error();
+                setFeedback(task.events.at(-1)?.stage ?? 'Checking recovery…');
+                if (task.finished) break;
+                await new Promise((resolve) => window.setTimeout(resolve, 1500));
+            }
+            refresh();
+        } catch {
+            setFeedback('Check Activity for a running restore and review access to local backups before retrying.');
+        } finally {
+            setRecovering(false);
+        }
+    }
     const base = '/servers/' + server;
     const path = base + '/readiness';
     function refresh() {
@@ -301,15 +327,35 @@ export default function Handover({ server }: { server: number }) {
             <Panel title="Website recovery">
                 <div className="p-5">
                     <p className="mb-3 text-sm">
-                        Verify the matching revision, environment and shared uploads separately before rebuilding a
-                        website.
+                        Test the latest encrypted archives on this Mac. Temporary restores are discarded. A database
+                        test covers only the database.
                     </p>
+                    <button
+                        className="mb-3"
+                        disabled={recovering || !report.recovery?.some((b) => b.latest && b.keyAvailable)}
+                        onClick={() => void verify()}
+                    >
+                        Verify all websites
+                    </button>
+                    {feedback && (
+                        <p role="status" className="mb-3 text-sm">
+                            {feedback}
+                        </p>
+                    )}
                     {report.recovery?.map((b) => (
                         <details key={b.projectId} className="border-t border-slate-100 py-2 wrap-anywhere">
                             <summary className="cursor-pointer">
                                 <Badge
                                     state={
-                                        !b.readable ? 'Unknown' : b.verified && b.keyAvailable ? 'Verified' : 'Review'
+                                        b.failed
+                                            ? 'Restore failed'
+                                            : !b.readable
+                                              ? 'Unknown'
+                                              : b.verified && b.keyAvailable
+                                                ? b.components.every((c) => c.passed)
+                                                    ? 'Verified'
+                                                    : 'Archive verified'
+                                                : 'Review'
                                     }
                                 />{' '}
                                 {b.domain} · {b.scope}
@@ -332,6 +378,15 @@ export default function Handover({ server }: { server: number }) {
                                     ? 'Previous release recorded. Check database compatibility before rollback.'
                                     : 'No previous release recorded for rollback.'}
                             </p>
+                            {b.latest && b.keyAvailable ? (
+                                <button disabled={recovering} onClick={() => void verify(b.projectId)}>
+                                    Verify recovery
+                                </button>
+                            ) : (
+                                <a className="quick" href={base + '/backups'}>
+                                    Review backups →
+                                </a>
+                            )}
                             <Checks
                                 checks={b.components}
                                 review={{

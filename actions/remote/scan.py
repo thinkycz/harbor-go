@@ -274,6 +274,33 @@ def shared_releases(root, live):
         return ""
 
 
+def static_tree(live):
+    # Only a self-contained release can be compared with the recovered archive.
+    try:
+        index = live / "index.html"
+        if not index.is_file() or index.is_symlink() or not index.stat().st_size:
+            return ""
+        digest = hashlib.sha256()
+        total = 0
+        count = 0
+        for folder, dirs, files in os.walk(live, onerror=lambda e: (_ for _ in ()).throw(e)):
+            dirs[:] = sorted(d for d in dirs if d != ".git")
+            if any((Path(folder)/d).is_symlink() or d in ("storage","node_modules") for d in dirs):
+                return ""
+            for name in sorted(files):
+                f = Path(folder)/name
+                if f.is_symlink() or not f.is_file() or name.startswith(".env") or name.endswith((".sqlite",".db",".php")):
+                    return ""
+                count += 1
+                total += f.stat().st_size
+                if count > 10000 or total > 128*1024**2:
+                    return ""
+                digest.update(str(f.relative_to(live)).encode()+bytes(1)+hashlib.sha256(f.read_bytes()).digest())
+        return digest.hexdigest()
+    except (OSError,ValueError):
+        return ""
+
+
 def projects(bases=None):
     if results.get("nginx", {}).get("issue"):
         raise ValueError()
@@ -359,6 +386,8 @@ def projects(bases=None):
             revision=revision if re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", revision) else (live.resolve().name.split("-")[-1] if kind=="Laravel Go" and re.fullmatch(r"[0-9]+-[a-f0-9]{12}", live.resolve().name) else ""),
             branch=branch[16:] if branch.startswith("ref: refs/heads/") else "",
             runtime=runtime_requirement(kind,read),
+            staticTree=static_tree(live) if kind=="Static site" else "",
+            storagePresent="yes" if (live/"storage").is_dir() else "no",
             storage=shared_path(live,"storage"),
             sharedReleases=shared_releases(root,live),
             databaseGeneration=database_generation(live) if kind=="Laravel PHP" else "",
@@ -392,7 +421,7 @@ def systemd():
         "show",
         "--type=service",
         "--all",
-        "--property=Id,ActiveState,UnitFileState,WorkingDirectory,User,ActiveEnterTimestamp",
+        "--property=Id,ActiveState,UnitFileState,WorkingDirectory,User,ActiveEnterTimestamp,NRestarts,Result,ExecMainExitTimestamp",
     )
     for section in text.split("\n\n"):
         fields = dict(line.split("=", 1) for line in section.splitlines() if "=" in line)
@@ -407,6 +436,9 @@ def systemd():
             directory=fields.get("WorkingDirectory", ""),
             owner=fields.get("User") or "root",
             changed=fields.get("ActiveEnterTimestamp", ""),
+            restarts=fields.get("NRestarts", ""),
+            result=fields.get("Result", ""),
+            lastExit=fields.get("ExecMainExitTimestamp", ""),
         )
     for name, enabled in sorted(installed.items()):
         yield dict(name=name,enabled=enabled,state="Installed · unloaded",loaded="no")

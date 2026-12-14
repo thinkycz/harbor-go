@@ -53,7 +53,7 @@ func TestOperationalRouteCoverage(t *testing.T) {
 		}
 	}
 	mapped := map[string]string{
-		"commandreviews.Store": "plan_acknowledge_command", "backups.Check": "plan_verify_backup", "setup.Store": "plan_software_install", "setup.Server": "plan_server_provision", "setup.Service": "plan_service_action",
+		"commandreviews.Store": "plan_acknowledge_command", "backups.Check": "plan_recovery_verification", "setup.Store": "plan_software_install", "setup.Server": "plan_server_provision", "setup.Service": "plan_service_action",
 		"activity.Cancel": "cancel_operation", "activity.Result": "get_operation_events",
 		"provisions.Detect": "detect_project", "provisions.Postgres": "plan_provision",
 		"adminplans.Execute": "execute_approved_operation", "adminplans.Store": "plan_admin_action",

@@ -22,6 +22,21 @@ def restore_static(volume):
                 target.chmod(0o700 if entry.mode&0o111 else 0o600)
                 files+=1
     check_schema(files)
+    # Inspect the entry point without executing any restored website code.
+    index=dest/"index.html"
+    if index.is_file() and index.stat().st_size:
+        import hashlib
+        digest=hashlib.sha256()
+        for folder,dirs,names in os.walk(dest):
+            dirs.sort()
+            for name in sorted(names):
+                f=Path(folder)/name
+                content=hashlib.sha256()
+                with f.open("rb") as stream:
+                    for part in iter(lambda:stream.read(65536),b""):
+                        content.update(part)
+                digest.update(str(f.relative_to(dest)).encode()+bytes(1)+content.digest())
+        print(digest.hexdigest(),flush=True)
     db=dest/"storage/database.sqlite"
     if db.exists():
         import sqlite3

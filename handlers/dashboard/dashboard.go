@@ -6,6 +6,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/handlers/readiness"
 	"app/models"
 	"go.laravel.com/date"
 )
@@ -54,10 +55,17 @@ func Directory(r *web.Request, page string) *web.Response {
 	}
 	props := inertia.Props{"checking": checking, "counts": counts, "servers": servers, "inventory": health, "operations": ops}
 	if page == "Dashboard" {
+		insights := map[int64]readiness.Insights{}
 		issues := map[int64][]actions.Issue{}
 		for _, s := range servers {
+			report, e := readiness.Build(r, s)
+			if e != nil {
+				return web.Fail(e)
+			}
+			insights[s.ID] = report.Insights
 			issues[s.ID] = actions.Attention(grouped[s.ID], date.Now(r))
 		}
+		props["insights"] = insights
 		props["issues"] = issues
 		releases, e := model.Query[models.Deployment]().OrderByDesc("id").Limit(6).Get(r)
 		if e != nil {

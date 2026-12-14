@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -33,6 +34,7 @@ type Group struct {
 	Checks []Check `json:"checks"`
 }
 type Report struct {
+	Insights     Insights    `json:"insights"`
 	Status       string      `json:"status"`
 	NextAction   string      `json:"nextAction"`
 	History      *History    `json:"history,omitempty"`
@@ -201,6 +203,9 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			d = ds[0]
 		}
 		b.PreviousRecorded = d.Status == "success" && d.Previous != ""
+		if d.Status == "failed" || d.Status == "unknown" {
+			out.Insights.Attention = append(out.Insights.Attention, Finding{p.Domain, "Last deployment " + d.Status + ". Check the live revision before retrying.", "Review deployment", fmt.Sprintf("/operations/%d", d.OperationID)})
+		}
 
 		g := Group{Name: p.Name, ID: p.ID, Scope: scope(server.Scope, p.ID, p.Domain, p.Repo, p.Branch, p.Root, live["revision"], live["current"], p.Settings.V["trigger"], p.Settings.V["workflow"])}
 		if key := p.Settings.V["deployKey"]; key != "" {
@@ -229,7 +234,7 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			g.add("serviceCoverage", "Application service monitoring", fresh && len(missing) == 0, message)
 		}
 		if p.Settings.V["trigger"] == "" && p.Settings.V["interactive"] == "postgres" {
-			g.witness("independent", "Confirm this site has no external deployment trigger", records, now)
+			g.review("independent", "Confirm this site has no external deployment trigger", scope(models.RepositoryScope(s, p), p.Settings.V["trigger"], p.Settings.V["workflow"]), records, now)
 		} else {
 			g.add("trigger", "No competing deployments", slices.Contains([]string{"paused", "none"}, p.Settings.V["trigger"]), "Disable external deployment triggers and update website settings.")
 		}
@@ -314,8 +319,23 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			g.add("recovery", "Previous release and shared files available", true, "The recorded rollback target shares storage and environment with the current release. Check database compatibility before rollback.")
 		} else {
 			g.review("recovery", "Rollback and shared files verified", scope(identity, live["current"], d.Previous, live["storage"], live["environment"]), records, now)
+			c := &g.Checks[len(g.Checks)-1]
+			if !c.Passed {
+				switch {
+				case d.Previous == "":
+					c.Detail = "No recorded rollback target. Retain the current release during the next successful deployment."
+				case strings.HasPrefix(path.Base(live["storage"]), "storage-hbnew"):
+					c.Detail = "The previous release uses separate data. Verify how newer writes will be preserved before rollback."
+				default:
+					c.Detail = "Previous release recorded. Verify shared storage and environment before rollback."
+				}
+			}
 		}
 		g.review("resources", "Application data, workers and schedules verified", scope(identity, live["databaseGeneration"], latest[p.ID]["schedule"].State, p.Settings.V["workflow"], live["revision"]), records, now)
+		if staticOnly(p, live, inv) {
+			live["staticOnly"] = "yes"
+		}
+		g.resources(p, live, monitor, inv, latest[p.ID]["schedule"], out.Observation.Active)
 		b.components(p, identity, published, live, records, now)
 		out.Recovery = append(out.Recovery, b)
 		out.Groups = append(out.Groups, g)
@@ -328,6 +348,7 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		}
 	}
 	out.summarize(complete, monitor)
+	out.analyze(s, rows, inv, monitor, now)
 	for _, item := range inv["monitoring"] {
 		if item["severity"] == "critical" {
 			out.Status = "critical"
@@ -368,21 +389,24 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	f, err := r.Bind[struct {
-		ProjectID      int64  `json:"projectId"`
-		Key            string `json:"key"`
-		Scope          string `json:"scope"`
-		Reference      string `json:"reference"`
-		Evidence       string `json:"evidence"`
-		Start          int64  `json:"start"`
-		End            int64  `json:"end"`
-		ConfirmOffline bool   `json:"confirmOffline"`
-		Revoke         bool   `json:"revoke"`
+		ProjectID          int64  `json:"projectId"`
+		Key                string `json:"key"`
+		Scope              string `json:"scope"`
+		Reference          string `json:"reference"`
+		Evidence           string `json:"evidence"`
+		Start              int64  `json:"start"`
+		End                int64  `json:"end"`
+		PersonallyVerified bool   `json:"personallyVerified"`
+		ConfirmOffline     bool   `json:"confirmOffline"`
+		Revoke             bool   `json:"revoke"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
 	}
 	if f.Revoke {
 		f.Reference = ""
+	} else if f.Reference == "" && f.Key != "offline_hour" && f.Key != "observation" && f.PersonallyVerified {
+		f.Reference = "Confirmed by owner on this Mac"
 	} else if f.Key != "offline_hour" && f.Key != "observation" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{2,79}$`).MatchString(f.Reference) {
 		return web.Invalid("reference", "Enter a private record label without credentials.")
 	}

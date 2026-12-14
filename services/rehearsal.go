@@ -2,6 +2,7 @@ package services
 
 import (
 	"app/ops"
+	"bytes"
 	"compress/gzip"
 	"context"
 	_ "embed"
@@ -20,6 +21,7 @@ var rehearsal string
 var errLedgerMismatch = errors.New("Migration history mismatch on the restored backup. Compare the full ledger with deployed files and database/harbor-legacy-migrations.json. Review missing, duplicate or unrecognized entries. Do not edit the database. Live data was unchanged.")
 var errSchemaRehearsal = errors.New("Migration rehearsal failed. Compare columns, indexes and the Laravel ledger for partially applied changes. The backup was kept and live data was unchanged.")
 
+type treeDigest struct{}
 type backupContext struct{}
 type deploymentInfo struct {
 	Operation int64
@@ -69,6 +71,9 @@ func restoreSnapshot(ctx context.Context, home string, server int64, name, manif
 	cmd.Dir = "/"
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/var/empty", "LC_ALL=en_US.UTF-8"}
 	cmd.Stdin = gz
+	if dst, ok := ctx.Value(treeDigest{}).(*bytes.Buffer); ok && engine == "static" {
+		cmd.Stdout = dst
+	}
 	if destination != "" {
 		if len(password) < 12 || len(password) > 512 {
 			return errors.New("Choose a passphrase between 12 and 512 bytes.")

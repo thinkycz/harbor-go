@@ -22,7 +22,14 @@ export default function EvidenceReview({
     async function submit() {
         setSaving(true);
         try {
-            await postLocal(path, { projectId, scope, key: criterion, reference: reference.trim(), revoke: passed });
+            await postLocal(path, {
+                projectId,
+                scope,
+                key: criterion,
+                reference: reference.trim(),
+                personallyVerified: !passed,
+                revoke: passed,
+            });
             reload();
         } catch {
             setFailed(true);
@@ -44,11 +51,10 @@ export default function EvidenceReview({
                     <p>Withdraw this confirmation and keep its history.</p>
                 ) : (
                     <label>
-                        Private reference for evidence you checked personally. Omit credentials.
+                        Confirm only evidence you checked personally. Optional note without credentials.
                         <input
                             className="mt-1 block w-full"
                             value={reference}
-                            required
                             minLength={3}
                             maxLength={80}
                             onChange={(event) => setReference(event.target.value)}

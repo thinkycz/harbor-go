@@ -67,3 +67,12 @@ Run `node scripts/check-ui.mjs` after packaging to compare the screens and MCP v
 ### Saved database verification
 
 Use `plan_admin_action` with `task=db-verify`, serverId and projectId. The Mac owner approves one read-only proposal bound to the saved schema and release pair. No text entry is required for verification. A change to the receipt or deployment invalidates the plan. A successful response includes permissionsVerified and releaseAccessVerified. For isolated rebuilds the verifier checks both recorded database and storage mappings. Separate credential changes, migrations and rollback retain their existing reviews.
+
+## Autonomous operations
+
+Use get_attention_items, diagnose_incident and get_maintenance_recommendations with serverId before proposing a change. Use get_verification_progress and get_recovery_coverage to separate ongoing observations from missing evidence. plan_recovery_verification takes serverId and optionally projectId. Review via execute_approved_operation once. Verification covers the newest local archives only. Never infer a full reconstruction from a database restore.
+
+| Result | Tools | Evidence |
+|---|---|---|
+| Verified | get_attention_items, get_recovery_coverage, get_maintenance_recommendations, diagnose_incident, get_verification_progress | Packaged MCP fixture and shared report tests |
+| Partial | plan_recovery_verification | Fixture proposal and local restore tests. Human Mac approval required. |

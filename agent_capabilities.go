@@ -20,6 +20,12 @@ import (
 )
 
 var extensions = map[string]string{
+	"get_attention_items":             "serverId",
+	"get_recovery_coverage":           "serverId",
+	"get_maintenance_recommendations": "serverId",
+	"diagnose_incident":               "serverId",
+	"get_verification_progress":       "serverId",
+
 	"get_live_monitoring_config": "serverId", "compare_monitoring_config": "serverId configuration", "plan_monitoring_patch": "serverId configuration",
 	"get_operational_health":         "serverId",
 	"get_independence_report":        "serverId",
@@ -53,6 +59,13 @@ func storeProposal(ticket string, q proposal) {
 
 func capabilityDescription(name string) string {
 	help := map[string]string{
+		"get_attention_items":             "Prioritized operator decisions and observed problems.",
+		"get_recovery_coverage":           "Component evidence and outstanding restore tests for each website.",
+		"get_maintenance_recommendations": "Inspect maintenance from saved inventory without opening SSH.",
+		"diagnose_incident":               "Group current findings with possible causes and verification steps.",
+		"get_verification_progress":       "Read unattended monitoring, renewal and restore progress.",
+		"plan_recovery_verification":      "Review the newest encrypted local snapshot per website or supply projectId for one site. No production access.",
+
 		"get_operational_health":         "Read operational checks across sites, recovery, renewal and unattended monitoring. Refresh stale inventory first.",
 		"get_independence_report":        "Inspect independent releases, triggers, ownership and recovery evidence. Owner reviews are recorded on the Mac.",
 		"get_certificate_renewal_report": "Inspect scheduled renewal evidence for each certificate. Pending rotation is normal. Check certificate coverage before changing monitoring.",
@@ -114,7 +127,7 @@ func capabilities(name string) (object, error) {
 		switch n {
 		case "plan_ssh_command":
 			tool["execution"] = "Registered SSH account or separately approved administrator session"
-		case "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
+		case "plan_recovery_verification", "plan_verify_backup", "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
 			tool["execution"] = "Local state"
 		case "plan_monitoring_patch", "plan_monitoring_update", "plan_admin_action", "plan_retire_project", "plan_resource_change", "run_monitoring_check":
 			tool["execution"] = "Remote administrator access"
@@ -254,18 +267,28 @@ func additionalTool(ctx context.Context, name string, a toolArgs) (object, error
 			result["nextAction"] = "Drafts are local versions. Check observed expectations before planning a replacement."
 		}
 		return result, nil
-	case "get_operational_health", "get_independence_report", "get_certificate_renewal_report", "get_recovery_report", "get_observation_status", "get_handover_report", "get_handover_blockers":
+	case "get_attention_items", "get_recovery_coverage", "get_maintenance_recommendations", "diagnose_incident", "get_verification_progress", "get_operational_health", "get_independence_report", "get_certificate_renewal_report", "get_recovery_report", "get_observation_status", "get_handover_report", "get_handover_blockers":
 		report, e := readiness.Build(ctx, s)
 		if e != nil {
 			return nil, unavailable
 		}
 		switch name {
+		case "get_attention_items":
+			return object{"items": report.Insights.Attention, "nextAction": report.NextAction}, nil
+		case "get_maintenance_recommendations":
+			return object{"recommendations": report.Insights.Maintenance, "status": report.Status}, nil
+		case "diagnose_incident":
+			return object{"incidents": report.Insights.Incidents, "status": report.Status, "nextAction": report.NextAction}, nil
+		case "get_verification_progress":
+			return object{"observation": report.Observation, "renewals": report.Renewals, "progress": report.Insights.Progress}, nil
+		case "get_recovery_coverage":
+			return object{"recovery": report.Recovery, "nextAction": "Use plan_recovery_verification to test the newest local archives."}, nil
 		case "get_certificate_renewal_report":
 			return object{"renewals": report.Renewals, "groups": certificateChecks(report.Groups), "nextAction": "Check timer and coverage separately from natural rotation."}, nil
 		case "get_recovery_report":
 			return object{"recovery": report.Recovery, "nextAction": "Use list_backups and plan_verify_backup. Verify shared data separately."}, nil
 		case "get_observation_status":
-			return object{"observation": report.Observation, "nextAction": "Review scoped samples and attest the separate offline interval on the Mac."}, nil
+			return object{"observation": report.Observation, "nextAction": "Harbor matches clean shutdown intervals with server samples. Review missing evidence in Operational health."}, nil
 		case "get_operational_health", "get_independence_report":
 			return object{"status": report.Status, "nextAction": report.NextAction, "report": report}, nil
 		}

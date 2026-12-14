@@ -23,13 +23,54 @@ func Check(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	form, err := r.Validate[struct {
-		File string `json:"file"`
-		All  bool   `json:"all"`
+		Latest    bool   `json:"latest"`
+		ProjectID int64  `json:"projectId"`
+		File      string `json:"file"`
+		All       bool   `json:"all"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	if form.All == (form.File != "") {
+	if form.Latest {
+		if form.File != "" || form.All || form.ProjectID < 0 {
+			return web.Abort(422)
+		}
+		targets, err := services.RecoveryTargets(r, s, form.ProjectID)
+		if err != nil {
+			return web.Invalid("backup", err.Error())
+		}
+		release, ok := services.ReserveServer(s.ID)
+		if !ok {
+			return web.Abort(409)
+		}
+		if _, busy := checking.LoadOrStore(s.ID, true); busy {
+			release()
+			return web.Abort(409)
+		}
+		started := make(chan string, 1)
+		r.Background(func(parent context.Context) error {
+			defer release()
+			defer checking.Delete(s.ID)
+			ctx, cancel := context.WithTimeout(parent, 90*time.Minute)
+			defer cancel()
+			ctx = services.Begin(ctx, s.ID, 0, "Harbor", "Verify recovery · "+s.Name)
+			started <- services.ActivityID(ctx)
+			if _, e := services.Dialog(ctx, "Verify recovery", services.RecoverySummary(s, targets), "approve"); e != nil {
+				services.Milestone(ctx, "cancelled", "Recovery cancelled. No restore started.")
+				return nil
+			}
+			_, err := services.VerifyRecovery(ctx, s, form.ProjectID, targets)
+			services.Finish(ctx, err)
+			return nil
+		})
+		select {
+		case id := <-started:
+			return web.JSON(map[string]string{"task": id})
+		case <-time.After(5 * time.Second):
+			return web.Abort(503)
+		}
+	}
+	if form.ProjectID != 0 || form.All == (form.File != "") {
 		return web.Abort(422)
 	}
 	files, err := services.LocalBackups(s.ID)

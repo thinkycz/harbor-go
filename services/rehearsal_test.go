@@ -84,6 +84,9 @@ func TestRestoreEngines(t *testing.T) {
 			if e != nil || len(rows) != 1 || rows[0].Verified == "" || rows[0].Project != 7 || rows[0].RestoreMS <= 0 {
 				t.Fatal(rows, e)
 			}
+			if engine == "static" && len(rows[0].StaticTree) != 64 {
+				t.Fatal("missing reconstructed tree digest")
+			}
 			dest := filepath.Join(home, "copy.sparseimage")
 			if err := restoreSnapshot(t.Context(), home, 1, name, "", engine, dest, []byte("test-only-passphrase")); err != nil {
 				t.Fatal(err)
@@ -101,6 +104,10 @@ func TestRestoreEngines(t *testing.T) {
 			}
 			if Reverify(t.Context(), 1, damaged[0], 7, engine) == nil {
 				t.Fatal("accepted truncated encrypted snapshot")
+			}
+			failed, err := LocalBackups(1)
+			if err != nil || len(failed) != 1 || !failed[0].Failed || failed[0].Verified != "" {
+				t.Fatal("lost failed restore outcome", err)
 			}
 		})
 	}

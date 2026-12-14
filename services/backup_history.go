@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,18 +10,21 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 type BackupReceipt struct {
-	RestoreMS int64  `json:"restoreMs,omitempty"`
-	Engine    string `json:"engine"`
-	Project   int64  `json:"project"`
-	Operation int64  `json:"operation"`
-	Verified  string `json:"verified"`
-	Modified  int64  `json:"modified"`
-	Bytes     int64  `json:"bytes"`
+	Failed     bool   `json:"failed,omitempty"`
+	StaticTree string `json:"staticTree,omitempty"`
+	RestoreMS  int64  `json:"restoreMs,omitempty"`
+	Engine     string `json:"engine"`
+	Project    int64  `json:"project"`
+	Operation  int64  `json:"operation"`
+	Verified   string `json:"verified"`
+	Modified   int64  `json:"modified"`
+	Bytes      int64  `json:"bytes"`
 }
 
 var snapshotPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-project-([0-9]+)-[a-zA-Z0-9_]+-[A-Za-z0-9]+\.(sql|tar)\.gz\.age$`)
@@ -39,7 +43,9 @@ func rememberBackup(dir, name string, r BackupReceipt) error {
 	if err != nil || !stat.Mode().IsRegular() {
 		return errors.New("missing snapshot")
 	}
-	r.Verified = time.Now().UTC().Format(time.RFC3339)
+	if !r.Failed {
+		r.Verified = time.Now().UTC().Format(time.RFC3339)
+	}
 	r.Modified = stat.ModTime().UnixNano()
 	r.Bytes = stat.Size()
 	raw, err := json.Marshal(r)
@@ -69,12 +75,13 @@ func verifyLocal(ctx context.Context, home string, server int64, name, engine st
 		return errors.New("wrong database engine")
 	}
 	start := time.Now()
-	if err := restoreSnapshot(ctx, home, server, name, info.Manifest, engine, "", nil); err != nil {
+	var digest bytes.Buffer
+	if err := restoreSnapshot(context.WithValue(ctx, treeDigest{}, &digest), home, server, name, info.Manifest, engine, "", nil); err != nil {
 		return err
 	}
 	backupMu.Lock()
 	defer backupMu.Unlock()
-	if err := rememberBackup(backupDir(home, server), name, BackupReceipt{Project: project, Engine: engine, Operation: info.Operation, RestoreMS: time.Since(start).Milliseconds()}); err != nil {
+	if err := rememberBackup(backupDir(home, server), name, BackupReceipt{StaticTree: strings.TrimSpace(digest.String()), Project: project, Engine: engine, Operation: info.Operation, RestoreMS: time.Since(start).Milliseconds()}); err != nil {
 		return err
 	}
 	if info.Operation > 0 {
@@ -217,7 +224,8 @@ func Reverify(ctx context.Context, server int64, row LocalBackup, project int64,
 	}
 	Stage(ctx, "Restoring the encrypted snapshot in isolation")
 	start := time.Now()
-	err = restoreSnapshot(ctx, home, server, row.File, "", engine, "", nil)
+	var digest bytes.Buffer
+	err = restoreSnapshot(context.WithValue(ctx, treeDigest{}, &digest), home, server, row.File, "", engine, "", nil)
 	backupMu.Lock()
 	defer backupMu.Unlock()
 	after, e := os.Lstat(path)
@@ -225,12 +233,13 @@ func Reverify(ctx context.Context, server int64, row LocalBackup, project int64,
 		return errors.New("snapshot changed during verification")
 	}
 	if err != nil {
-		if e := os.Remove(path + ".receipt"); e != nil && !os.IsNotExist(e) {
+		if e := rememberBackup(dir, row.File, BackupReceipt{Project: project, Operation: row.Operation, Engine: engine, Failed: true}); e != nil {
+			_ = os.Remove(path + ".receipt")
 			return e
 		}
 		return err
 	}
-	return rememberBackup(dir, row.File, BackupReceipt{Project: project, Operation: row.Operation, Engine: engine, RestoreMS: time.Since(start).Milliseconds()})
+	return rememberBackup(dir, row.File, BackupReceipt{StaticTree: strings.TrimSpace(digest.String()), Project: project, Operation: row.Operation, Engine: engine, RestoreMS: time.Since(start).Milliseconds()})
 }
 func SnapshotProject(row LocalBackup) int64 {
 	m := snapshotPattern.FindStringSubmatch(row.File)

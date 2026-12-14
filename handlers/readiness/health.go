@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +51,8 @@ type Observation struct {
 	Alerts          int        `json:"alerts"`
 }
 type Recovery struct {
+	Failed           bool `json:"failed,omitempty"`
+	staticTree       string
 	Components       []Check    `json:"components"`
 	RestoreMS        int64      `json:"restoreMs,omitempty"`
 	PreviousRecorded bool       `json:"previousRecorded"`
@@ -73,9 +77,11 @@ func recovery(p models.Project, files []services.LocalBackup, readable bool, now
 		if strings.HasSuffix(f.File, ".tar.gz.age") {
 			r.Scope = "Release files"
 		}
+		r.Failed = f.Failed
+		r.staticTree = f.StaticTree
 		r.Verified = ""
 		r.RestoreMS = 0
-		if t, e := time.Parse(time.RFC3339, f.Verified); e == nil && !t.After(now) && t.Unix() >= f.Created.Unix() && f.Project == p.ID {
+		if t, e := time.Parse(time.RFC3339, f.Verified); !f.Failed && e == nil && !t.After(now) && t.Unix() >= f.Created.Unix() && f.Project == p.ID {
 			r.Verified = f.Verified
 			r.RestoreMS = f.RestoreMS
 		}
@@ -94,7 +100,7 @@ func (r *Report) evidence(s models.Server, records []models.HandoverCheck, now t
 }
 
 // Use only the contiguous tail of successful host samples for an offline review.
-// An operator must separately confirm that the desktop was closed for the interval.
+// Compare these windows with clean desktop exits and subsequent launches.
 func offlineWindows(m models.Resource, checked int64) []Interval {
 	var rows [][]float64
 	since, _ := strconv.ParseInt(m["healthySince"], 10, 64)
@@ -147,7 +153,7 @@ func (r *Report) continuity(g *Group, m models.Resource, records []models.Handov
 		c := Check{Key: key, Manual: true, EvidenceScope: expected, Label: "Seven days of continuous monitoring", Detail: "Collecting server samples. A scope change, incident or gap over 15 minutes resets continuity."}
 		if key == "offline_hour" {
 			c.Label = "Harbor closed for one hour"
-			c.Detail = "Close Harbor for at least 65 minutes, reopen and refresh inventory. Confirm a full hour of successful samples while it was closed."
+			c.Detail = "Harbor automatically matches a clean quit and reopening with an hour of successful server samples."
 		}
 		for _, e := range records {
 			if e.ProjectID != 0 || e.Criterion != key {
@@ -163,9 +169,20 @@ func (r *Report) continuity(g *Group, m models.Resource, records []models.Handov
 			break
 		}
 		if key == "observation" {
-			c.Passed = c.Passed && o.HealthyHours >= 168
+			c.Passed = o.HealthyHours >= 168 && active
+			if c.Passed {
+				c.Manual = false
+				c.Detail = "Seven days verified by the continuous, configuration-bound server monitor."
+			}
 			o.Verified = c.Passed
 		} else {
+			if active && !c.Passed {
+				if w, ok := closedWindow(m, now); ok {
+					c.Passed = true
+					c.Manual = false
+					c.Detail = "Harbor was closed during successful server samples · " + offlineReference(w.Start, w.End)
+				}
+			}
 			o.OfflineVerified = c.Passed
 		}
 		g.Checks = append(g.Checks, c)
@@ -275,4 +292,44 @@ func (r *Report) summarize(fresh bool, monitor models.Resource) {
 
 func offlineReference(start, end int64) string {
 	return fmt.Sprintf("%s – %s UTC", time.Unix(start, 0).UTC().Format("2006-01-02 15:04"), time.Unix(end, 0).UTC().Format("2006-01-02 15:04"))
+}
+
+func closedWindow(m models.Resource, now time.Time) (Interval, bool) {
+	dir := os.Getenv("HARBOR_DATA_DIR")
+	if dir == "" {
+		return Interval{}, false
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "desktop-intervals.json"))
+	var intervals [][]int64
+	var rows [][]float64
+	since, _ := strconv.ParseInt(m["healthySince"], 10, 64)
+	checked, _ := strconv.ParseInt(m["checked"], 10, 64)
+	if err != nil || len(raw) > 16384 || since <= 0 || checked > now.Unix() || json.Unmarshal(raw, &intervals) != nil || json.Unmarshal([]byte(m["history"]), &rows) != nil {
+		return Interval{}, false
+	}
+	for _, span := range intervals {
+		if len(span) != 2 || span[1] > now.Unix() || span[0] <= 0 || span[1]-span[0] < 3600 {
+			continue
+		}
+		var start, last int64
+		for _, row := range rows {
+			if len(row) < 4 || row[3] != 0 || float64(int64(row[0])) != row[0] {
+				start = 0
+				last = 0
+				continue
+			}
+			at := int64(row[0])
+			if at <= span[0] || at >= span[1] || at < since || at > checked {
+				continue
+			}
+			if start == 0 || at <= last || at-last > 900 {
+				start = at
+			}
+			last = at
+			if last-start >= 3600 {
+				return Interval{start, last}, true
+			}
+		}
+	}
+	return Interval{}, false
 }

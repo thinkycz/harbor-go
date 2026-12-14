@@ -135,6 +135,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         }
         env["HARBOR_CREATE_PROFILE"] = "1"
       }
+      recordLifecycle(profile.appendingPathComponent("desktop-intervals.json"), closing: false)
       env["HARBOR_MODE"] = "production"
       env["SSH_AUTH_SOCK"] = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"]
     } else if let dir = ProcessInfo.processInfo.environment["HARBOR_DATA_DIR"] {
@@ -577,6 +578,24 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     tray == nil
   }
+  private var lifecycleURL: URL?
+  private func recordLifecycle(_ url: URL, closing: Bool) {
+    let now = Int(Date().timeIntervalSince1970)
+    var rows = (try? JSONDecoder().decode([[Int]].self, from: Data(contentsOf: url))) ?? []
+    if !closing, let last = rows.last, last.count == 1 {
+      rows.removeLast()
+      if now - last[0] >= 3600 { rows.append([last[0], now]) }
+    }
+    rows = Array(rows.filter { $0.count == 2 && $0[1] > now - 90 * 86400 }.suffix(128))
+    if closing { rows.append([now]) }
+    do {
+      try JSONEncoder().encode(rows).write(to: url, options: .atomic)
+      lifecycleURL = url
+    } catch {
+      try? FileManager.default.removeItem(at: url)
+      lifecycleURL = nil
+    }
+  }
   func applicationWillTerminate(_ notification: Notification) {
     closing = true
     clearPending()
@@ -586,6 +605,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       child.terminate()
       child.waitUntilExit()
     }
+    if let url = lifecycleURL { recordLifecycle(url, closing: true) }
     if smoke && !passed { exit(1) }
   }
   func fail(_ message: String) {

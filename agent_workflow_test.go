@@ -228,6 +228,9 @@ func checkAgentRecovery(t *testing.T, ctx context.Context, p models.Project) {
 	if err = os.Rename(key+".missing", key); err != nil {
 		t.Fatal(err)
 	}
+	if result := b.review("plan_recovery_verification", object{"serverId": p.ServerID, "projectId": p.ID}); result["status"] != "verified" {
+		t.Fatal(result)
+	}
 	if b.review("plan_verify_backup", args)["status"] != "verified" || b.review("plan_restore_backup", args)["status"] != "restored" {
 		t.Fatal("recovery")
 	}
@@ -600,5 +603,33 @@ print(subprocess.check_output(["curl","-fsS","https://rebuild.test/"],text=True)
 	}
 	if b.call("get_recovery_status", site)["verifiedLocalSnapshots"] != float64(2) {
 		t.Fatal("both releases require verified snapshots")
+	}
+}
+
+func TestLatestRecoveryScope(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HARBOR_DESKTOP", "1")
+	ctx := tests.New(t).Context()
+	s := models.Server{Name: "fixture", Host: "fixture"}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	p := models.Project{ServerID: s.ID, Domain: "fixture.test", Name: "fixture", Kind: "Static site", Settings: db.NewJSON(models.Resource{}), Links: db.NewJSON(map[string]string{})}
+	if err := model.Create(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	b := newFixtureBridge(t, ctx)
+	b.request("plan_recovery_verification", object{"serverId": s.ID, "projectId": p.ID + 1}, true)
+	result := b.review("plan_recovery_verification", object{"serverId": s.ID})
+	if result["status"] != "review" || result["archives"].([]any)[0].(object)["status"] != "unavailable" {
+		t.Fatal(result)
+	}
+	targets, err := services.RecoveryTargets(ctx, s, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets[0].Domain = "changed.test"
+	if _, err := services.VerifyRecovery(ctx, s, p.ID, targets); err == nil {
+		t.Fatal("changed approval accepted")
 	}
 }

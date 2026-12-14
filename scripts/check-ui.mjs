@@ -149,6 +149,11 @@ try {
     assert.deepEqual(mcp('get_operational_health').report, report);
     assert.deepEqual(mcp('get_independence_report').report.groups, report.groups);
     assert.deepEqual(mcp('get_observation_status').observation, report.observation);
+    assert.deepEqual(mcp('get_verification_progress').progress, report.insights.progress);
+    assert.deepEqual(mcp('get_recovery_coverage').recovery, report.recovery);
+    assert.deepEqual(mcp('diagnose_incident').incidents, report.insights.incidents);
+    assert.deepEqual(mcp('get_attention_items').items, report.insights.attention);
+    assert.deepEqual(mcp('get_maintenance_recommendations').recommendations, report.insights.maintenance);
     assert.deepEqual(mcp('get_certificate_renewal_report').renewals, report.renewals);
     assert.deepEqual(mcp('get_recovery_report').recovery, report.recovery);
     assert.equal(report.recovery[0].domain, 'app.test');
@@ -199,6 +204,7 @@ try {
                     await summary.focus();
                     await page.keyboard.press('Enter');
                     await page.getByText('No local backup found.').waitFor();
+                    assert.equal(await page.getByRole('button', { name: 'Verify all websites' }).isDisabled(), true);
                 }
                 if (path.endsWith('tab=monitoring'))
                     await page.getByText('Confirm redirect', { exact: true }).first().waitFor();

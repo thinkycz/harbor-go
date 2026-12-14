@@ -67,6 +67,7 @@ type proposal struct {
 	Setup                actions.ServerSetup
 	Tool, Scope, Summary string
 	Backup               services.LocalBackup
+	Targets              []services.RestoreTarget
 	BackupReviewID       int64
 	Args                 toolArgs
 	Release              actions.ReleasePlan
@@ -79,7 +80,7 @@ var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify th
 var toolsList = map[string]string{
 	"plan_restore_backup":   "projectId snapshot",
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "get_server_readiness": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
-	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
+	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
 	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
@@ -400,6 +401,15 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		if err != nil {
 			return nil, err
 		}
+	case "plan_recovery_verification":
+		if a != (toolArgs{Server: a.Server, Project: a.Project}) || a.Project < 0 {
+			return nil, unavailable
+		}
+		q.Targets, err = services.RecoveryTargets(ctx, s, a.Project)
+		if err != nil {
+			return nil, err
+		}
+		q.Summary = services.RecoverySummary(s, q.Targets)
 	case "plan_verify_backup", "plan_restore_backup":
 		files, e := services.LocalBackups(s.ID)
 		if e != nil {
@@ -668,6 +678,18 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		return nil, unavailable
 	}
 	switch q.Tool {
+	case "plan_recovery_verification":
+		rows, err := services.VerifyRecovery(ctx, s, a.Project, q.Targets)
+		if err != nil {
+			return nil, err
+		}
+		state := "verified"
+		for _, row := range rows {
+			if row.Status != "verified" {
+				state = "review"
+			}
+		}
+		return object{"status": state, "archives": rows, "nextAction": "Read get_recovery_coverage for components outside each archive."}, nil
 	case "plan_server_provision", "plan_software_install":
 		message, e := actions.ApplySetup(ctx, s, q.Setup)
 		if e != nil {
@@ -861,7 +883,7 @@ func releaseBlocked(ctx context.Context, tool string, a toolArgs, err error) (ob
 }
 
 func serverTool(name string) bool {
-	return name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status" || name == "get_server_readiness"
+	return name == "plan_recovery_verification" || name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status" || name == "get_server_readiness"
 }
 func agentSite(ctx context.Context, a toolArgs, s models.Server) (actions.Detection, error) {
 	d, e := actions.DetectCompatible(ctx, a.Path, s, a.Domain, a.Environment)
