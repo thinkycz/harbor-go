@@ -45,7 +45,7 @@ Each row covers base provisioning, PHP-FPM, MySQL or MariaDB, Redis, Node, separ
 
 ## Local build evidence
 
-The tested app source is `78d0c12d95d38c1774e61e5d8139c478532dcafb`. Later changes concern the emulator and this record. The disk images were mounted read-only and the apps copied to a temporary Applications directory. Each was launched twice in lab mode and verified again with codesign. No production profile was opened. The following SHA-256 values identify the locally tested disk images. A rebuild may have different checksums.
+The tested app source is `78d0c12d95d38c1774e61e5d8139c478532dcafb`. Later changes cover the emulator, distribution checks and documentation. The disk images were mounted read-only and the apps copied to a temporary Applications directory. Each was launched twice in lab mode and verified again with codesign. No production profile was opened. The following SHA-256 values identify the locally tested disk images. A rebuild may have different checksums.
 
 | Image | SHA-256 |
 | --- | --- |
@@ -59,3 +59,15 @@ The tested app source is `78d0c12d95d38c1774e61e5d8139c478532dcafb`. Later chang
 3. Use a disposable public domain and test VPS for DNS, public HTTPS issuance, renewal and independent verification. Check the provider firewall and emergency console before access changes. Confirm existing production behavior with an authorized pilot.
 4. Sign the release with a valid Developer ID Application identity, notarize and staple the distribution, verify Gatekeeper on a clean Mac and test the actual release upgrade with synthetic data. Ad hoc builds stay local. Keep signing credentials outside source control and automation logs.
 5. Record the approved commit, version, release notes, checksums and rollback procedure before tagging or publishing. Keep the prior app and a matching pre-upgrade profile backup. Restore a profile only with Harbor closed. App rollback does not undo remote changes.
+
+## Distribution verification
+
+Review the [preview release notes](ssh-release-notes.md) before choosing a release version. On a clean Mac, check the finished, signed and stapled image using the independently approved version and Apple team identifier.
+
+```sh
+bash scripts/verify-distribution.sh /path/to/Harbor.dmg "$RELEASE_VERSION" "$APPLE_TEAM_ID"
+```
+
+The check verifies the disk image, signatures, team, timestamps, hardened runtime, stapled ticket, Gatekeeper assessment, bundle identity, version and ARM64 executables. It mounts a private copy read-only and prints the SHA-256 digest after checking that the original file still matches. It never launches Harbor or submits the image for notarization. Verify a clean launch and profile upgrade separately.
+
+The local preview image passed disk integrity verification and was rejected by the distribution check because its container is unsigned. Its enclosed app has an ad hoc signature. Successful verification of a Developer ID release is still pending.
