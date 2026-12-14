@@ -16,20 +16,21 @@ case "$1" in
 esac
 export HARBOR_MODE=lab
 dir=$(mktemp -d /tmp/harbor-check.XXXXXXXX)
+image=$(mktemp -d /var/tmp/harbor-disk.XXXXXXXX)
 cleanup(){
     if [[ -n ${pid:-} ]]; then
         kill "$pid" 2>/dev/null || true
         wait "$pid" || true
     fi
-    rm -rf -- "$dir"
+    rm -rf -- "$dir" "$image"
 }
 trap cleanup EXIT
 export LIMA_HOME=$dir/vms
 export TEST_VM=harbor-test
 mkdir -p "$LIMA_HOME/$TEST_VM"
-curl -fsSL --proto '=https' --retry 2 -o "$dir/disk" "$url"
-printf '%s  %s\n' "$hash" "$dir/disk" | "$verify" -c -
-qemu-img resize "$dir/disk" 9G
+curl -fsSL --proto '=https' --retry 2 -o "$image/disk" "$url"
+printf '%s  %s\n' "$hash" "$image/disk" | "$verify" -c -
+qemu-img resize "$image/disk" 9G
 ssh-keygen -q -N '' -t ed25519 -f "$dir/key"
 ssh-keygen -q -N '' -t ed25519 -f "$dir/host"
 echo "fixture $(cat "$dir/host.pub")" > "$dir/known"
@@ -63,8 +64,8 @@ Host lima-harbor-test
  BatchMode yes
  ConnectTimeout 5
 SSH
-qemu-system-x86_64 -machine q35 -cpu max -accel tcg,thread=multi -smp 2 -m 1088 -display none -serial "file:$dir/serial" -nodefaults \
-    -drive "file=$dir/disk,if=virtio,format=qcow2" -drive "file=$dir/seed,if=virtio,format=raw" \
+qemu-system-x86_64 -machine q35 -cpu max -accel tcg,thread=multi -smp 2 -m 1824 -display none -serial "file:$dir/serial" -nodefaults \
+    -drive "file=$image/disk,if=virtio,format=qcow2" -drive "file=$dir/seed,if=virtio,format=raw" \
     -netdev user,id=network,hostfwd=tcp:127.0.0.1:30222-:22 -device virtio-net-pci,netdev=network &
 pid=$!
 guest(){ ssh -F "$config" lima-harbor-test "$@"; }

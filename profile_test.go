@@ -65,3 +65,40 @@ func TestLiveProfileRequiresExistingHarbor(t *testing.T) {
 		t.Fatal("smoke isolation", err)
 	}
 }
+
+func TestNewLiveProfileRequiresDesktopConsentAndAbsentDirectory(t *testing.T) {
+	previous := distribution
+	distribution = "production"
+	defer func() { distribution = previous }()
+	root := t.TempDir()
+	t.Setenv("HARBOR_MODE", "production")
+	t.Setenv("HARBOR_DATA_DIR", "")
+	t.Setenv("HARBOR_DESKTOP", "")
+	t.Setenv("HARBOR_CREATE_PROFILE", "1")
+	if _, err := runtimeDirectory(root); err == nil {
+		t.Fatal("non-desktop creation")
+	}
+	t.Setenv("HARBOR_DESKTOP", "1")
+	dir, err := runtimeDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+		t.Fatal(st, err)
+	}
+	if _, err = runtimeDirectory(root); err == nil {
+		t.Fatal("replaced existing directory")
+	}
+	t.Setenv("HARBOR_CREATE_PROFILE", "")
+	if _, err = runtimeDirectory(root); err == nil {
+		t.Fatal("partial profile")
+	}
+	alias := t.TempDir()
+	if err = os.Symlink(dir, filepath.Join(alias, "Harbor")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HARBOR_CREATE_PROFILE", "1")
+	if _, err = runtimeDirectory(alias); err == nil {
+		t.Fatal("redirected profile")
+	}
+}

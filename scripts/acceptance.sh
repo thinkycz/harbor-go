@@ -1,0 +1,80 @@
+#!/bin/bash
+# Keep all registry, keys and guest disks under a fresh private directory.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+    all|app|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
+    *) echo 'Choose app, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
+esac
+[[ $(uname -sm) == 'Darwin arm64' ]]
+command -v limactl >/dev/null
+umask 077
+scratch=$(mktemp -d /tmp/harbor-check.XXXXXXXX)
+export LIMA_HOME="$scratch/vms" HARBOR_DATA_DIR="$scratch/profile" HARBOR_MODE=lab HARBOR_SIGN_IDENTITY=-
+unset HARBOR_SSH_CONFIG HARBOR_TEST_NESTED HARBOR_SMOKE_SERVER
+mkdir "$LIMA_HOME" "$HARBOR_DATA_DIR"
+remove_guest() {
+    if [[ -d "$LIMA_HOME/$1" ]]; then
+        limactl stop -f "$1" || true
+        limactl delete "$1"
+    fi
+}
+cleanup() {
+    for name in harbor-lab-{primary,secondary,recovery} harbor-bootstrap harbor-debian; do
+        remove_guest "$name" || { echo "Inspect isolated lab at $scratch" >&2; return 1; }
+    done
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+start_guest() {
+    limactl start -y --name "$1" --mount-none --containerd=none --cpus=2 --memory="$3" --disk=14 \
+        --set='.portForwards = [{"guestPortRange":[1,65535],"ignore":true}]' "template:$2"
+    [[ $(limactl shell "$1" -- hostname) == "lima-$1" ]]
+}
+check_release() {
+    local vm=harbor-debian node=22 php
+    case "$1" in
+        ubuntu-22.04) php=8.1 ;;
+        ubuntu-24.04) php=8.3; vm=harbor-bootstrap ;;
+        debian-12) php=8.2 ;;
+        debian-13) php=8.4; node=24 ;;
+        *) exit 2 ;;
+    esac
+    start_guest "$vm" "$1" 2
+    export TEST_VM="$vm"
+    if [[ $vm == harbor-bootstrap ]]; then
+        limactl shell "$vm" -- sh -ec 'sudo install -d -m 700 /root/.ssh; sudo install -m 600 -o root -g root "$HOME"/.ssh/authorized_keys /root/.ssh/authorized_keys'
+        HARBOR_MODE= HARBOR_FRESH_VM=1 go test -timeout=25m -count=1 -run '^TestDisposableFreshServer$' -v ./tests/feature
+    else
+        python3 -B scripts/test-server-setup.py refresh base
+    fi
+    python3 -B scripts/test-server-setup.py "php$php" mysql redis "node-$node"
+    if [[ $vm == harbor-bootstrap ]]; then bash scripts/laravel-fixture.sh; fi
+    python3 -B scripts/test-server-setup.py services website occupied
+    limactl stop "$vm"
+    limactl start -y "$vm"
+    limactl shell "$vm" -- bash -ec 'for unit in nginx mysql redis-server harbor-site{1,2}-{mailpit,meilisearch}; do systemctl is-active "$unit"; done'
+    remove_guest "$vm"
+}
+if [[ $1 == all || $1 == app ]]; then
+    bash scripts/desktop.sh
+    bash scripts/check-lab.sh
+    bash scripts/password-fixture.sh
+    limactl shell harbor-lab-primary -- sudo apt-get install -y php8.5-cli
+    bash scripts/admin-fixture.sh
+    bash scripts/prepare-rehearsals.sh
+    bash scripts/check-families.sh
+    HARBOR_TEST_RESTORE=1 go test -count=1 -timeout=15m ./services -run 'Restore|Rehears|Ledger' -v
+    for vm in harbor-lab-{primary,secondary,recovery}; do remove_guest "$vm"; done
+fi
+if [[ $1 == all ]]; then
+    for release in ubuntu-24.04 debian-13 ubuntu-22.04 debian-12; do check_release "$release"; done
+elif [[ $1 != app && $1 != amd64 ]]; then
+    check_release "$1"
+fi
+if [[ $1 == all || $1 == amd64 ]]; then
+    start_guest harbor-lab-primary ubuntu-24.04 4
+    limactl shell harbor-lab-primary -- sudo bash -ec 'apt-get update -qq; apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils'
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - scripts/{amd64-lab.sh,site-fixture.py,test-server-setup.py} actions/remote ops/retention.py |
+        limactl shell harbor-lab-primary -- bash -ec 'cd "$(mktemp -d)"; tar xf -; for release in debian-12 ubuntu-22.04 debian-13 ubuntu-24.04; do bash scripts/amd64-lab.sh "$release"; done'
+fi

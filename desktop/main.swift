@@ -120,6 +120,20 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       "HARBOR_DESKTOP": "1", "HARBOR_PORT": String(origin.port!),
     ]
     if live {
+      let profile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Harbor", isDirectory: true)
+      if !FileManager.default.fileExists(atPath: profile.path) {
+        let prompt = NSAlert()
+        prompt.messageText = "Create a Harbor profile on this Mac?"
+        prompt.informativeText = "Harbor will save server connections and activity in ~/Library/Application Support/Harbor. If you already used Harbor on this Mac, quit and restore your missing profile first."
+        prompt.addButton(withTitle: "Quit")
+        prompt.addButton(withTitle: "Create profile")
+        guard prompt.runModal() == .alertSecondButtonReturn else {
+          NSApp.terminate(nil)
+          return
+        }
+        env["HARBOR_CREATE_PROFILE"] = "1"
+      }
       env["HARBOR_MODE"] = "production"
       env["SSH_AUTH_SOCK"] = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"]
     } else if let dir = ProcessInfo.processInfo.environment["HARBOR_DATA_DIR"] {

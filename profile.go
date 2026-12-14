@@ -19,12 +19,21 @@ func runtimeDirectory(config string) (string, error) {
 			return "", errors.New("live Harbor requires the existing production profile")
 		}
 		dir = expected
+		if os.Getenv("HARBOR_DESKTOP") == "1" && os.Getenv("HARBOR_CREATE_PROFILE") == "1" {
+			if err := os.Mkdir(dir, 0700); err != nil {
+				return "", errors.New("cannot create a new live profile here")
+			}
+			return dir, nil
+		}
+		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+			return "", errors.New("existing Harbor directory required")
+		}
 		if _, err := os.Lstat(filepath.Join(dir, ".harbor-lab")); !os.IsNotExist(err) {
 			return "", errors.New("refusing lab profile in live mode")
 		}
 		for _, name := range []string{"harbor.sqlite", "app.key"} {
 			info, err := os.Lstat(filepath.Join(dir, name))
-			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Size() == 0 {
 				return "", errors.New("existing Harbor profile required")
 			}
 		}
