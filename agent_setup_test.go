@@ -36,3 +36,23 @@ func TestManagedServicePlanScope(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReadinessReportsMissingEvidenceWithoutSSH(t *testing.T) {
+	ctx := tests.New(t).Context()
+	s := models.Server{Name: "fixture", Host: "alias", CheckedAt: date.Now(ctx)}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"get_server_readiness", "get_server_provision_status"} {
+		out, err := callAgent(ctx, name, toolArgs{Server: s.ID})
+		if err != nil || out["status"] != "verification_required" || out["nextAction"] == nil || out["ticket"] != nil {
+			t.Fatal(out, err)
+		}
+		if _, ok := out["history"]; ok != (name == "get_server_provision_status") {
+			t.Fatal(out)
+		}
+		if _, err = callAgent(ctx, name, toolArgs{Server: s.ID + 100}); err == nil {
+			t.Fatal("unknown server")
+		}
+	}
+}

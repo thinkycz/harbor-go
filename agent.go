@@ -63,7 +63,7 @@ type proposal struct {
 var proposals sync.Map
 var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
 var toolsList = map[string]string{
-	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
+	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "get_server_readiness": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
 	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
 	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
@@ -259,7 +259,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		if e != nil {
 			return nil, e
 		}
-		return object{"serverId": s.ID, "status": d.CompatibilityStatus(), "detection": d}, nil
+		return object{"serverId": s.ID, "status": d.CompatibilityStatus(), "nextAction": compatibilityAdvice(d.CompatibilityStatus()), "detection": d}, nil
 	case "detect_project":
 		d, e := actions.Detect(a.Path, 0, "")
 		if e != nil {
@@ -332,14 +332,16 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	}
 	q := proposal{Tool: name, Args: a, Scope: models.PlanDigest(s, p, name), Expires: time.Now().Add(10 * time.Minute)}
 	switch name {
-	case "get_server_provision_status":
-		h, e := actions.ServerHistory(ctx, s.ID)
-		return object{"history": h}, e
+	case "get_server_provision_status", "get_server_readiness":
+		return setupStatus(ctx, s.ID, name == "get_server_provision_status")
 	case "plan_server_provision", "plan_software_install":
 		if (name == "plan_software_install") != (a.Software != "") {
 			return nil, unavailable
 		}
 		q.Setup, err = actions.PlanSetup(ctx, s, a.Software, a.Timezone)
+		if errors.Is(err, services.ErrLocked) {
+			return setupLocked(a), nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -397,8 +399,8 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		if err != nil || !actions.ValidSite(q.Site.Spec) {
 			return nil, errors.New("Check the repository, domain and runtime in Add Website.")
 		}
-		if status := q.Site.CompatibilityStatus(); status == "blocked" || status == "requires_configuration" {
-			return object{"status": status, "requirements": q.Site.Compatibility, "nextAction": "Review missing software with plan_software_install. Refresh inventory and check compatibility again."}, nil
+		if status := q.Site.CompatibilityStatus(); status != "ready" {
+			return object{"status": status, "requirements": q.Site.Compatibility, "nextAction": compatibilityAdvice(status)}, nil
 		}
 		if a.Provision != 0 {
 			draft, e := model.Find[models.Provision](ctx, a.Provision)
@@ -487,6 +489,12 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 			}
 		}
 		out["services"] = managed
+		out["status"] = "inspected"
+		out["nextAction"] = "Use verify_project to check the live release."
+		if !servicesHealthy {
+			out["status"] = "verification_required"
+			out["nextAction"] = "Unlock administrator access and check managed service health."
+		}
 	}
 	if verify {
 		route := actions.VerifyRoute(ctx, p)
@@ -496,6 +504,13 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 		rev, _ := out["revision"].(string)
 		matches := rev == d.Revision || p.Settings.V["interactive"] == "postgres" && len(rev) == 12 && strings.HasPrefix(d.Revision, rev)
 		out["latestReleaseVerified"] = servicesHealthy && e == nil && d.Status == "success" && rev != "" && matches && route["state"] == "Healthy"
+		if out["latestReleaseVerified"] == true {
+			out["status"] = "verified"
+			out["nextAction"] = "No further action required for this release."
+		} else if servicesHealthy {
+			out["status"] = "verification_required"
+			out["nextAction"] = "Refresh inventory and compare the current revision, latest deployment and public route."
+		}
 		if e != nil && p.Settings.V["interactive"] == "postgres" {
 			out["nextAction"] = "Compare the running release with the published commit in Deployments. No Harbor deployment record yet."
 		}
@@ -516,6 +531,18 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 	ctx = services.Begin(ctx, a.Server, 0, "Codex", "Review "+strings.ReplaceAll(strings.TrimPrefix(q.Tool, "plan_"), "_", " "))
 	defer func() { services.Finish(ctx, failure) }()
 
+	if q.Tool == "plan_provision" || q.Tool == "plan_service_action" || q.Tool == "plan_software_install" || (q.Tool == "plan_server_provision" && q.Setup.Software != "bootstrap") {
+		server, err := model.Find[models.Server](ctx, a.Server)
+		if err != nil {
+			return nil, unavailable
+		}
+		if err = waitForAccess(ctx, server); err != nil {
+			return setupLocked(a), nil
+		}
+		if time.Now().After(q.Expires) {
+			return nil, unavailable
+		}
+	}
 	if q.Tool == "plan_deployment" || q.Tool == "plan_rebuild" {
 		server, err := model.Find[models.Server](ctx, a.Server)
 		if err != nil {
@@ -555,10 +582,13 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 	switch q.Tool {
 	case "plan_server_provision", "plan_software_install":
 		message, e := actions.ApplySetup(ctx, s, q.Setup)
-		return object{"message": message}, e
+		if e != nil {
+			return nil, e
+		}
+		return object{"message": message, "status": "success", "stage": q.Setup.Software, "serverId": s.ID, "nextAction": "Check get_server_provision_status and wait for inventory before requesting another plan."}, nil
 	case "plan_service_action":
 		result, e := actions.ServiceAction(ctx, s, p, a.Service, a.Action, a.Class)
-		return object{"service": result}, e
+		return object{"service": result, "status": "success", "nextAction": "Check managed service health with inspect_project."}, e
 	case "plan_verify_backup":
 		engine := "mysql"
 		if strings.HasSuffix(q.Backup.File, ".tar.gz.age") {
@@ -588,7 +618,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		return object{"status": "queued", "operationId": id}, nil
 	case "plan_provision":
 		d, e := agentSite(ctx, a, s)
-		if e != nil || d.Revision != q.Site.Revision || d.Spec != q.Site.Spec || services.From(ctx).Administrator.Status(s) != "unlocked" {
+		if e != nil || d.CompatibilityStatus() != "ready" || d.Revision != q.Site.Revision || d.Spec != q.Site.Spec || services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return nil, unavailable
 		}
 		if d.Spec.Kind == "Laravel Go + PostgreSQL" {
@@ -606,7 +636,13 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		if e != nil {
 			return nil, unavailable
 		}
-		return object{"deployKeysURL": d.DeployKeysURL, "operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}, nil
+		status, next := "success", "Verify the website with verify_project."
+		if !result.OK {
+			status, next = "review_required", "Check the operation in Activity before resuming."
+		} else if phase == "prepare" {
+			status, next = "requires_configuration", "Register the read-only public deploy key, then call plan_provision with the same selections and provisionId."
+		}
+		return object{"status": status, "nextAction": next, "deployKeysURL": d.DeployKeysURL, "operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}, nil
 	case "plan_fix":
 		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
 			name, err := services.SaveBackup(ctx, s, p, 0)
@@ -727,7 +763,7 @@ func releaseBlocked(ctx context.Context, tool string, a toolArgs, err error) (ob
 }
 
 func serverTool(name string) bool {
-	return name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status"
+	return name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status" || name == "get_server_readiness"
 }
 func agentSite(ctx context.Context, a toolArgs, s models.Server) (actions.Detection, error) {
 	d, e := actions.DetectCompatible(ctx, a.Path, s, a.Domain, a.Environment)

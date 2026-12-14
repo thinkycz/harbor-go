@@ -56,7 +56,9 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 	}
 	fresh := o.CheckedAt != nil && time.Since(*o.CheckedAt) < 15*time.Minute && o.Issue == ""
 	response := object{"serverId": s.ID, "os": s.OS, "checkedAt": o.CheckedAt, "fresh": fresh}
+	response["status"] = "ready"
 	if !fresh {
+		response["status"] = "verification_required"
 		response["nextAction"] = "Refresh the server inventory in Harbor."
 	}
 	if kind == "projects" {
