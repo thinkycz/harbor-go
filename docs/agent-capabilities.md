@@ -13,7 +13,8 @@ Harbor serves local MCP requests over the private desktop bridge. Restart the re
 | Releases | preview_deployment, get_deployment_script, compare_revisions, get_deployment_history, verify_project | plan_provision, plan_script_update, plan_deployment, plan_rebuild, plan_rollback, plan_retire_project |
 | Recovery | list_backups, get_recovery_status | plan_backup, plan_verify_backup, plan_restore_backup, plan_backup_retention |
 | Activity | list_active_operations, list_operations, get_operation_events, get_operation, get_logs | cancel_operation |
-| Handover | get_handover_report, get_handover_blockers | Owner attestation in Harbor |
+| Operational health | get_operational_health, get_independence_report, get_certificate_renewal_report, get_recovery_report, get_observation_status | Offline and evidence review on the Mac |
+| Historical compatibility | get_handover_report, get_handover_blockers | Owner attestation in Harbor |
 | Custom SSH | get_command_result | plan_ssh_command, plan_acknowledge_command |
 
 ## Review and verification
@@ -28,12 +29,13 @@ TestOperationalRouteCoverage checks web write handlers against the registered to
 
 ## Daily-use verification · 14 December 2026
 
-All 67 tools have at least one asserted behavior. The packaged desktop bridge received 67 separate tool calls against an isolated Ubuntu fixture. It returned 36 structured responses, 15 review proposals and 16 blocked results. A response can describe an unmet prerequisite. Additional tests exercise successful and rejected workflows independently.
+The packaged desktop bridge received all 72 tool calls against an isolated Ubuntu fixture. It returned 41 structured responses, 15 review proposals and 16 blocked results. A response can describe an unmet prerequisite. Additional tests exercise successful and rejected workflows independently.
 
 **Verified** means the named behavior was asserted. **Partial** means the transport, planning stage or a subset of the workflow passed. **Blocked** means only an unavailable or ineligible fixture was exercised. **Human-only** identifies an intentional boundary. No production mutation is implied.
 
 | Result | Tools | Evidence and limits |
 | --- | --- | --- |
+| Verified | get_operational_health, get_independence_report, get_certificate_renewal_report, get_recovery_report, get_observation_status | Five read-only tools exercised via packaged MCP. WebKit compared their fields to the shared report. Evidence import, retirement history and offline confirmation belong to the owner. |
 | Verified | list_capabilities, describe_capability, list_servers, list_projects | Compared the catalog against tools/list and loaded the server and project used for subsequent calls. |
 | Verified | plan_ssh_command, get_command_result, execute_approved_operation | Ubuntu exercised user and administrator identities, separate denial, output review, expired or reused ticket rejection and lost acknowledgement. Approval responses came from an isolated test renderer. |
 | Verified | get_monitoring_config, plan_monitoring_update, refresh_inventory | Applied two reviewed configurations on the disposable host. Compared the exact 302 mismatch with desktop observations, then verified the changed expectation after a fresh scan. |

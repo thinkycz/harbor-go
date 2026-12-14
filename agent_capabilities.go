@@ -19,6 +19,12 @@ import (
 )
 
 var extensions = map[string]string{
+	"get_operational_health":         "serverId",
+	"get_independence_report":        "serverId",
+	"get_certificate_renewal_report": "serverId",
+	"get_recovery_report":            "serverId",
+	"get_observation_status":         "serverId",
+
 	"get_preferences": "", "plan_preferences_update": "configuration", "plan_remove_mapping": "projectId",
 	"list_capabilities": "", "describe_capability": "capability",
 	"test_connection": "configuration", "plan_add_server": "configuration", "plan_update_server": "serverId configuration", "refresh_inventory": "serverId",
@@ -45,6 +51,12 @@ func storeProposal(ticket string, q proposal) {
 
 func capabilityDescription(name string) string {
 	help := map[string]string{
+		"get_operational_health":         "Read operational checks across sites, recovery, renewal and unattended monitoring. Refresh stale inventory first.",
+		"get_independence_report":        "Inspect independent releases, triggers, ownership and recovery evidence. Owner reviews are recorded on the Mac.",
+		"get_certificate_renewal_report": "Inspect scheduled renewal evidence for each certificate. Pending rotation is normal. Check certificate coverage before changing monitoring.",
+		"get_recovery_report":            "Check the latest snapshot scope, key availability and restore verification. Verify environment and uploads separately.",
+		"get_observation_status":         "Read seven-day monitoring progress and the separate one-hour Harbor-offline review.",
+
 		"plan_provision":             "Prepare a deploy key, then resume with the same arguments and provisionId after repository access is available. Follow a queued deployment with get_operation and verify_project.",
 		"plan_verify_backup":         "Use a snapshot from list_backups for this project with keyAvailable true. A successful test discards the temporary restore.",
 		"plan_fix":                   "Review certificate renewal testing or a due renewal. Check the operation and refreshed certificate inventory. local_backups_only requires a PostgreSQL website and changes its backup timer.",
@@ -212,10 +224,20 @@ func additionalTool(ctx context.Context, name string, a toolArgs) (object, error
 			result["nextAction"] = "Drafts are local versions. Check observed expectations before planning a replacement."
 		}
 		return result, nil
-	case "get_handover_report", "get_handover_blockers":
+	case "get_operational_health", "get_independence_report", "get_certificate_renewal_report", "get_recovery_report", "get_observation_status", "get_handover_report", "get_handover_blockers":
 		report, e := readiness.Build(ctx, s)
 		if e != nil {
 			return nil, unavailable
+		}
+		switch name {
+		case "get_certificate_renewal_report":
+			return object{"renewals": report.Renewals, "groups": certificateChecks(report.Groups), "nextAction": "Check timer and coverage separately from natural rotation."}, nil
+		case "get_recovery_report":
+			return object{"recovery": report.Recovery, "nextAction": "Use list_backups and plan_verify_backup. Verify shared data separately."}, nil
+		case "get_observation_status":
+			return object{"observation": report.Observation, "nextAction": "Review scoped samples and attest the separate offline interval on the Mac."}, nil
+		case "get_operational_health", "get_independence_report":
+			return object{"status": report.Status, "nextAction": report.NextAction, "report": report}, nil
 		}
 		if name == "get_handover_blockers" {
 			for i := range report.Groups {
@@ -287,4 +309,13 @@ func parseToolArguments(name string, data json.RawMessage) (toolArgs, error) {
 		}
 	}
 	return args, nil
+}
+
+func certificateChecks(groups []readiness.Group) []readiness.Group {
+	for i := range groups {
+		groups[i].Checks = slices.DeleteFunc(groups[i].Checks, func(c readiness.Check) bool {
+			return !slices.Contains([]string{"tls", "monitor", "rehearsal"}, c.Key) && !strings.HasPrefix(c.Key, "alias-")
+		})
+	}
+	return groups
 }
