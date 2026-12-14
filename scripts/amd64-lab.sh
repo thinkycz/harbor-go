@@ -64,7 +64,7 @@ Host lima-harbor-test
  BatchMode yes
  ConnectTimeout 5
 SSH
-qemu-system-x86_64 -machine q35 -cpu max -accel tcg,thread=multi -smp 2 -m 1824 -display none -serial "file:$dir/serial" -nodefaults \
+qemu-system-x86_64 -machine q35 -cpu Haswell-noTSX -accel tcg,thread=multi -smp 2 -m 1824 -display none -serial "file:$dir/serial" -nodefaults \
     -drive "file=$image/disk,if=virtio,format=qcow2" -drive "file=$dir/seed,if=virtio,format=raw" \
     -netdev user,id=network,hostfwd=tcp:127.0.0.1:30222-:22 -device virtio-net-pci,netdev=network &
 pid=$!

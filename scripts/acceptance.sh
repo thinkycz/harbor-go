@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-    all|app|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
-    *) echo 'Choose app, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
+    all|app|bootstrap|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
+    *) echo 'Choose app, bootstrap, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
 esac
 [[ $(uname -sm) == 'Darwin arm64' ]]
 command -v limactl >/dev/null
@@ -56,6 +56,22 @@ check_release() {
     limactl shell "$vm" -- bash -ec 'for unit in nginx mysql redis-server harbor-site{1,2}-{mailpit,meilisearch}; do systemctl is-active "$unit"; done'
     remove_guest "$vm"
 }
+if [[ $1 == bootstrap || $1 == all ]]; then
+    start_guest harbor-bootstrap debian-12 2
+    limactl shell harbor-bootstrap -- sh -ec 'sudo install -d -m 700 /root/.ssh; sudo install -m 600 -o root -g root "$HOME"/.ssh/authorized_keys /root/.ssh/authorized_keys'
+    # Verify a separate root channel before simulating a minimal image in this throwaway VM.
+    ssh -F "$LIMA_HOME/harbor-bootstrap/ssh.config" -oControlPath=none -oControlMaster=no -l root lima-harbor-bootstrap sh -se <<'VM'
+test "$(hostname)" = lima-harbor-bootstrap
+test "$(id -u)" = 0
+export SUDO_FORCE_REMOVE=yes DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=180 remove -y python3 python3-minimal sudo
+test ! -x /usr/bin/python3
+test ! -x /usr/bin/sudo
+VM
+    HARBOR_MODE= HARBOR_FRESH_VM=1 go test -timeout=25m -count=1 -run '^TestDisposableFreshServer$' -v ./tests/feature
+    remove_guest harbor-bootstrap
+    if [[ $1 == bootstrap ]]; then exit 0; fi
+fi
 if [[ $1 == all || $1 == app ]]; then
     bash scripts/desktop.sh
     bash scripts/check-lab.sh
