@@ -56,6 +56,16 @@ export interface Project {
 export function time(value: string | null) {
     return value ? new Date(value).toLocaleString() : 'Never';
 }
+export function IssueBadge({ severity }: { severity: string }) {
+    const labels: Record<string, string> = {
+        critical: 'Critical',
+        warning: 'Warning',
+        needs_confirmation: 'Needs confirmation',
+        unknown: 'Unknown',
+        waiting: 'Waiting',
+    };
+    return <Badge state={labels[severity] ?? 'Information'} />;
+}
 export function Badge({ state }: { state: string }) {
     const [tone, Icon] = statusStyle(state);
     return (

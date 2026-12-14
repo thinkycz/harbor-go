@@ -26,6 +26,8 @@ jobs:
                   cache: npm
             - run: npm ci
             - run: bash scripts/verify.sh
+            - run: node_modules/.bin/playwright-core install webkit
+            - run: node scripts/check-ui.mjs
 
     disposable:
         if: >-

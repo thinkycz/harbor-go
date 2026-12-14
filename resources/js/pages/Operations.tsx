@@ -29,6 +29,7 @@ export default function Operations({
         <Shell title="Activity" subtitle="Deployment history, server scans and management actions">
             <div className="grid gap-3 sm:grid-cols-[1fr_auto_auto]">
                 <input
+                    aria-label="Search activity"
                     placeholder="Search action, server or project"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}

@@ -524,7 +524,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
           HTTPCookiePropertyKey("HttpOnly"): "TRUE",
         ])!
         self.view.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) {
-          var url = self.origin.appendingPathComponent("servers")
+          var url = self.origin.appendingPathComponent(self.smokeServer == nil ? "dashboard" : "servers")
           if self.smoke, let id = self.smokeServer {
             url.appendPathComponent(String(id))
             if self.smokeWebsite { url.appendPathComponent("projects") }

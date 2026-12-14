@@ -14,6 +14,7 @@ import { Link, router } from '@inertiajs/react';
 import Shell, { useSection } from '../layouts/Shell';
 import {
     Panel,
+    IssueBadge,
     Metrics,
     Scan,
     History,
@@ -40,7 +41,7 @@ const sections: Record<string, [string, string[]]> = {
     settings: ['Server settings', []],
 };
 
-type Issue = { check: string; detail: string; tab: string; nextAction: string };
+type Issue = { severity: string; check: string; detail: string; tab: string; nextAction: string };
 export default function Server({
     readiness,
     dependencies = {},
@@ -274,7 +275,8 @@ function Attention({ attention, server, routes }: { attention: Issue[]; server: 
     const down = routes?.items.filter((r) => r.state !== 'Healthy') ?? [];
     const issues = attention
         .filter((i) => i.check !== 'administrator')
-        .map((i) => [i.check, i.detail, i.tab, i.nextAction]);
+        .map((i) => [i.check, i.detail, i.tab, i.nextAction, i.severity]);
+    if (!issues.length && !routes?.items.length) return null;
     return (
         <Panel
             title={issues.length ? 'Checks to review' : 'Website health'}
@@ -284,13 +286,13 @@ function Attention({ attention, server, routes }: { attention: Issue[]; server: 
                 </Link>
             }
         >
-            {issues.map(([label, info, tab, action], index) => (
+            {issues.map(([label, info, tab, action, severity], index) => (
                 <div
                     key={label + index}
                     className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 p-4"
                 >
-                    <div>
-                        <strong>{label}</strong>
+                    <div className="min-w-0 flex-1 basis-52 break-words">
+                        <strong>{label}</strong> <IssueBadge severity={severity} />
                         <p className="text-sm text-slate-500">{info}</p>
                     </div>
                     {tab === 'overview' ? (

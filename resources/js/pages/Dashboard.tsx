@@ -1,6 +1,6 @@
 import { Link } from '@inertiajs/react';
 import Inventory, { type InventoryProps } from '../components/Inventory';
-import { Badge, Metrics, Panel, time } from '../components/Resources';
+import { Badge, IssueBadge, Metrics, Panel, time } from '../components/Resources';
 
 type Issue = { check: string; detail: string; severity: string; tab: string; nextAction: string };
 type Release = {
@@ -45,14 +45,14 @@ export default function Dashboard({
                                         <Link
                                             key={index}
                                             href={'/servers/' + i.server.id + '?tab=' + i.tab}
-                                            className="flex items-center justify-between gap-4 border-t border-slate-100 px-5 py-4 hover:bg-slate-50"
+                                            className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 px-5 py-4 hover:bg-slate-50"
                                         >
-                                            <div className="min-w-0 break-words">
+                                            <div className="min-w-0 flex-1 basis-52 break-words">
                                                 <strong>
                                                     {i.server.name} ·{' '}
                                                     {i.check === 'administrator' ? 'Administrator access' : i.check}
                                                 </strong>{' '}
-                                                {i.severity === 'critical' && <Badge state="Critical" />}
+                                                <IssueBadge severity={i.severity} />
                                                 <p className="text-sm text-slate-500">{i.detail}</p>
                                             </div>
                                             <span className="quick">{i.nextAction} →</span>
