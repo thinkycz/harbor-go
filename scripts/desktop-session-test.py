@@ -269,6 +269,7 @@ try:
         if expected==200:
             pending=mcp('plan_monitoring_patch',serverId=sid,configuration=json.dumps({'services':['cron.service']}))
             assert '2 routes preserved' in pending['summary']
+    drafts=json.loads(send(target+'/monitoring'))['drafts']
     assert execute_monitor(pending,'',stale=True)['status']=='blocked'
     reduced=json.loads(config)
     del reduced['routes'][account]
@@ -278,7 +279,19 @@ try:
     removal=mcp('plan_monitoring_update',serverId=sid,configuration=proposed)
     assert execute_monitor(removal,proposed,reject=True)['status']=='blocked'
     assert mcp('get_live_monitoring_config',serverId=sid)['live']==live
-    print('PASS: rejected removal, stale patch and live comparison')
+    assert json.loads(send(target+'/monitoring'))['drafts']==drafts
+    patch=mcp('plan_monitoring_patch',serverId=sid,configuration=json.dumps({'services':['cron.service']}))
+    applied=execute_monitor(patch,patch['summary'].splitlines()[-1])
+    assert applied['status']=='success'
+    for _ in range(90):
+        status=mcp('get_operation',operationId=applied['refreshOperationId'])['status']
+        if status not in ('running','queued'):break
+        time.sleep(.2)
+    assert status in ('success','warning'),status
+    updated=mcp('get_live_monitoring_config',serverId=sid)['live']
+    assert updated['revision']!=live['revision']
+    assert updated['configuration']==dict(live['configuration'],services=['cron.service'])
+    print('PASS: rejected removal, stale patch, live comparison and additive service installation')
     print('PASS: reviewed MCP monitor install, desktop 302 confirmation and fresh verification')
     state('unlocked')
     proc.stdin.write(bytes(12))

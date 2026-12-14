@@ -293,45 +293,11 @@ func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID in
 		return "", services.ErrLocked
 	}
 	if draftID != 0 {
-		ctx = services.Begin(ctx, s.ID, 0, "Harbor", "Update monitoring · "+s.Name)
-		defer func() { services.Finish(ctx, failure) }()
 		draft, err := model.Query[models.MonitorDraft]().WhereEq("server_id", s.ID).Find(ctx, draftID)
 		if err != nil {
 			return "", err
 		}
-		var cfg services.MonitorConfig
-		if err = json.Unmarshal([]byte(draft.Configuration), &cfg); err != nil {
-			return "", err
-		}
-		if cfg.ObservationEnabled {
-			report, e := readiness.Build(ctx, s)
-			if e != nil {
-				return "", e
-			}
-			if e = readiness.BeforeObservation(report); e != nil {
-				return "", e
-			}
-		}
-		live, err := admin.LiveMonitor(ctx, s)
-		if err != nil {
-			return "", err
-		}
-		if revision == "" || live.Revision != revision {
-			return "", errors.New("Monitoring changed. Load live settings and compare again.")
-		}
-		diff, err := live.Compare(draft.Configuration)
-		if err != nil {
-			return "", err
-		}
-		if len(diff.Removed) > 0 {
-			if _, err = services.Dialog(ctx, "Remove monitoring checks on "+s.Name+"?", "These checks will stop running.\n"+strings.Join(diff.Removed, "\n"), "approve"); err != nil {
-				return "", err
-			}
-		}
-		if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, diff.Summary()+"\nVersion "+strconv.FormatInt(draftID, 10)+"\n"+draft.Configuration, "approve"); err != nil {
-			return "", err
-		}
-		return "", recordJob(ctx, s, "Apply monitoring", nil, admin.ApplyMonitor(ctx, s, []byte(draft.Configuration), revision))
+		return ApplyReviewedMonitor(ctx, s, draft, revision)
 	}
 	plan, err := model.Query[models.OperationPlan]().WhereEq("server_id", s.ID).WhereEq("ticket", ticket).First(ctx)
 	if err != nil || plan.Task == "deploy" {
@@ -407,4 +373,56 @@ func RecheckDatabase(ctx context.Context, p models.Project) error {
 	}
 	task := AdminTask{task: "db-verify", server: s.ID, project: p.ID, prompt: ask}
 	return task.database(services.WithDatabaseSession(ctx, s, ask), s, p)
+}
+
+func ApplyReviewedMonitor(ctx context.Context, s models.Server, draft models.MonitorDraft, revision string) (result string, failure error) {
+	if draft.ServerID != s.ID {
+		return "", errors.New("monitoring server mismatch")
+	}
+	admin := services.From(ctx).Administrator
+	ctx = services.Begin(ctx, s.ID, 0, "Harbor", "Update monitoring · "+s.Name)
+	defer func() { services.Finish(ctx, failure) }()
+	var cfg services.MonitorConfig
+	if err := json.Unmarshal([]byte(draft.Configuration), &cfg); err != nil {
+		return "", err
+	}
+	if cfg.ObservationEnabled {
+		report, e := readiness.Build(ctx, s)
+		if e != nil {
+			return "", e
+		}
+		if e = readiness.BeforeObservation(report); e != nil {
+			return "", e
+		}
+	}
+	live, err := admin.LiveMonitor(ctx, s)
+	if err != nil {
+		return "", err
+	}
+	if revision == "" || live.Revision != revision {
+		return "", errors.New("Monitoring changed. Load live settings and compare again.")
+	}
+	diff, err := live.Compare(draft.Configuration)
+	if err != nil {
+		return "", err
+	}
+	if len(diff.Removed) > 0 {
+		if _, err = services.Dialog(ctx, "Remove monitoring checks on "+s.Name+"?", "These checks will stop running.\n"+strings.Join(diff.Removed, "\n"), "approve"); err != nil {
+			return "", err
+		}
+	}
+	version := "Proposed by agent"
+	if draft.ID != 0 {
+		version = "Version " + strconv.FormatInt(draft.ID, 10)
+	}
+	if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, diff.Summary()+"\n"+version+"\n"+draft.Configuration, "approve"); err != nil {
+		return "", err
+	}
+
+	if draft.ID == 0 {
+		if err = model.Create(ctx, &draft); err != nil {
+			return "", err
+		}
+	}
+	return "", recordJob(ctx, s, "Apply monitoring", nil, admin.ApplyMonitor(ctx, s, []byte(draft.Configuration), revision))
 }

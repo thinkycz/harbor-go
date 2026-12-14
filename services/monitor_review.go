@@ -27,6 +27,8 @@ else:
  assert marker.is_file() and p.is_file() and p.stat().st_uid==0 and not p.stat().st_mode & 0o022 and p.stat().st_size<=16384
  raw=p.read_bytes()
  c=json.loads(raw)
+ assert isinstance(c.get("routes"),dict) and isinstance(c.get("schedulers"),dict)
+ assert all(isinstance(c.get(k),list) for k in ("workers","services","renewals"))
  assert c.get("mode")=="local" and set(c)==set("mode routes workers services schedulers renewals diskWarning diskCritical memoryWarning observationEnabled".split())
  print(json.dumps(dict(revision=hashlib.sha256(raw).hexdigest(),configuration=c)))
 `
@@ -61,7 +63,7 @@ func (live MonitorSnapshot) Patch(input string) (string, error) {
 	var p additions
 	decoder := json.NewDecoder(strings.NewReader(input))
 	decoder.DisallowUnknownFields()
-	if live.Revision == "absent" || !json.Valid([]byte(input)) || decoder.Decode(&p) != nil || len(p.Routes)+len(p.Schedulers)+len(p.Workers)+len(p.Services)+len(p.Renewals) == 0 {
+	if live.Configuration.Routes == nil || live.Configuration.Schedulers == nil || live.Revision == "absent" || !json.Valid([]byte(input)) || decoder.Decode(&p) != nil || len(p.Routes)+len(p.Schedulers)+len(p.Workers)+len(p.Services)+len(p.Renewals) == 0 {
 		return "", errors.New("provide additions to an installed monitor")
 	}
 	var c MonitorConfig

@@ -82,3 +82,5 @@ Use get_recovery_report for the latest snapshot per website. A verified database
 ## Monitoring changes
 
 After Mac administrator unlock use get_live_monitoring_config. Start from live.configuration and preserve exact first responses. Use plan_monitoring_patch for additive checks only. Pass configuration as a JSON string containing only new routes, services, workers, schedulers or renewals. For edits compare the complete configuration with compare_monitoring_config before plan_monitoring_update. Check every removal with the owner. The proposal pins the installed revision. If it changes or execution is uncertain, read live configuration again before planning. Verify with a fresh inventory and monitoring history.
+
+For optional external checks use the bundled ops/outage_probe.py with a routes-only JSON object selected from get_live_monitoring_config. The Mac owner can download both files in Monitoring. Do not copy private URLs, deploy a probe, enable a schedule or contact another provider without separate permission. Use get_recovery_report for component evidence per website. Operator reviews stay on the Mac.

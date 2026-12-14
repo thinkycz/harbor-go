@@ -152,6 +152,8 @@ try {
     assert.deepEqual(mcp('get_certificate_renewal_report').renewals, report.renewals);
     assert.deepEqual(mcp('get_recovery_report').recovery, report.recovery);
     assert.equal(report.recovery[0].domain, 'app.test');
+    assert.equal(report.recovery[0].components.length, 8);
+    assert.equal(report.recovery[0].components.find((c) => c.key === 'siteRestore').passed, false);
     assert.equal(report.observation.requiredHours, 168);
     assert.equal(report.observation.offlineVerified, false);
     const blockers = mcp('get_handover_blockers').report;
@@ -250,6 +252,8 @@ try {
     await panel.waitFor({ state: 'detached' });
     await page.unroute('**/activity/live');
     await page.goto(origin + '/servers/1?tab=monitoring');
+    await page.getByText('Optional external outage checks').click();
+    assert.ok(await page.getByRole('button', { name: /Download selected routes/ }).isDisabled());
     await page.getByRole('button', { name: 'Confirm redirect' }).click();
     await page.getByRole('button', { name: 'Save local version' }).click();
     await page.getByRole('button', { name: 'Compare with live settings' }).waitFor();

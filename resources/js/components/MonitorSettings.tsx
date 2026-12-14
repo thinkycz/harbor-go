@@ -1,3 +1,4 @@
+import OutageProbe from './OutageProbe';
 import { unlock } from './SudoSession';
 import { administer } from './AdminTasks';
 import { useEffect, useState } from 'react';
@@ -218,7 +219,7 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                             }
                         >
                             <option value="" disabled>
-                                Unsaved changes
+                                {source && source === config ? 'Loaded from server' : 'Unsaved changes'}
                             </option>
                             {drafts.map((d) => (
                                 <option key={d.id} value={d.id}>
@@ -249,6 +250,19 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                                     </label>
                                 ))}
                             </div>
+                            <label className="flex gap-2 items-center">
+                                <input
+                                    className="w-auto"
+                                    type="checkbox"
+                                    checked={!!draft.observationEnabled}
+                                    onChange={(e) => change('observationEnabled', e.target.checked)}
+                                />
+                                Track continuous monitoring
+                            </label>
+                            <p className="text-sm">
+                                Changing coverage or thresholds starts a new observation period. Previous measurements
+                                remain available.
+                            </p>
                             <fieldset className="space-y-2">
                                 <legend>Expected HTTP responses</legend>
                                 {Object.entries(draft.routes).map(([url, status]) => (
@@ -348,6 +362,7 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                     )}
                 </div>
             </details>
+            <OutageProbe key={source} live={source} />
         </>
     );
 }

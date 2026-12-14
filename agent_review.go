@@ -45,6 +45,9 @@ func additionalPreview(ctx context.Context, name string, s models.Server, p mode
 		if err := services.ValidateMonitor([]byte(a.Configuration)); err != nil {
 			return "", err
 		}
+		if name == "plan_monitoring_patch" {
+			return "Add checks to the installed configuration. Existing checks stay in place.\n" + a.Configuration, nil
+		}
 		return "Replace local monitoring on the server. Review all routes, services and observation settings.\n" + a.Configuration, nil
 	case "run_monitoring_check":
 		a.Task = "monitor"
@@ -212,24 +215,17 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 		if services.From(ctx).Administrator.Status(s) == "locked" {
 			return nil, services.ErrLocked
 		}
-		var ticket string
-		var draftID int64
 		if q.Tool == "plan_monitoring_update" || q.Tool == "plan_monitoring_patch" {
-			d := models.MonitorDraft{ServerID: s.ID, Configuration: a.Configuration}
-			if err := model.Create(ctx, &d); err != nil {
-				return nil, unavailable
+			_, e = commands.ApplyReviewedMonitor(ctx, s, models.MonitorDraft{ServerID: s.ID, Configuration: a.Configuration}, a.MonitorRevision)
+			if e != nil {
+				return nil, errors.New("Monitoring update unconfirmed. Read get_live_monitoring_config and compare_monitoring_config before requesting a fresh review.")
 			}
-			draftID = d.ID
 		} else {
 			plan := actions.AdminPlan(s, p, a.Task)
 			if err := model.Create(ctx, &plan); err != nil {
 				return nil, unavailable
 			}
-			ticket = plan.Ticket
-		}
-		_, e = commands.DesktopTask(ctx, s, ticket, draftID, a.MonitorRevision)
-		if e != nil && draftID != 0 {
-			return nil, errors.New("Monitoring update unconfirmed. Read get_live_monitoring_config and compare_monitoring_config before requesting a fresh review.")
+			_, e = commands.DesktopTask(ctx, s, plan.Ticket, 0, "")
 		}
 		if e == nil {
 			op, err := actions.QueueScan(ctx, s)
