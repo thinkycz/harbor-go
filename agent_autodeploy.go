@@ -109,9 +109,9 @@ func planAutodeploy(ctx context.Context, a toolArgs) (object, error) {
 	if a.Server < 0 {
 		return nil, unavailable
 	}
-	d, err := actions.Detect(a.Path, a.Server, a.Domain)
-	if err != nil {
-		return nil, err
+	d, detectionErr := actions.Detect(a.Path, a.Server, a.Domain)
+	if detectionErr != nil && detectionErr != actions.ErrPackageManagerConflict {
+		return nil, detectionErr
 	}
 	projects, err := model.Query[models.Project]().Get(ctx)
 	if err != nil {
@@ -142,6 +142,9 @@ func planAutodeploy(ctx context.Context, a toolArgs) (object, error) {
 			out["serverId"] = target.server
 		}
 		return out, e
+	}
+	if detectionErr != nil {
+		return nil, detectionErr
 	}
 	if target.domain == "" {
 		return autoBlocked("No domain in the request, saved websites, pending setups or harbor.yaml. Supply the intended hostname."), nil

@@ -3,7 +3,9 @@ package main
 import (
 	"app/actions"
 	"app/models"
+	"app/services"
 	"app/tests"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -149,5 +151,68 @@ func TestPreviewMonitoring(t *testing.T) {
 	patch := previewMonitoring(p, false)["arguments"].(object)["configuration"].(string)
 	if patch != `{"renewals":["billing.test"],"services":["harbor-billing-redis.service","harbor-billing-worker-0.service"]}` {
 		t.Fatal(patch)
+	}
+}
+
+func TestAutodeployConflictingLockfiles(t *testing.T) {
+	ctx := tests.New(t).Context()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "Developer", "site")
+	revision := strings.Repeat("a", 40)
+	for name, value := range map[string]string{
+		".git/config": "[remote \"origin\"]\n url = https://github.com/example/site.git\n",
+		".git/HEAD":   "ref: refs/heads/master", ".git/refs/heads/master": revision,
+		"index.html": "site", "package.json": "{}", "package-lock.json": "{}", "yarn.lock": "# yarn lockfile v1",
+		"harbor.yaml": "version: 1\ndomain: site.test\n",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := models.Server{Name: "fixture", Host: "fixture.test", RemoteUser: "forge", CheckedAt: date.Now(ctx)}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	a := toolArgs{Path: root}
+	if out, err := callAgent(ctx, "plan_autodeploy", a); err != actions.ErrPackageManagerConflict {
+		t.Fatal(out, err)
+	}
+	cfg := models.Resource{"current": "/srv/web/releases/1", "scheme": "https", "health": "/", "workflow": "static-release", "trigger": "none", "instances": "1"}
+	p := models.Project{Name: "site", Kind: "Static site", Domain: "site.test", Owner: "forge", Root: "/srv/web", Repo: "git@github.com:example/site.git", Branch: "master", ServerID: s.ID, Settings: db.NewJSON(cfg)}
+	if err := model.Create(ctx, &p); err != nil {
+		t.Fatal(err)
+	}
+	match, err := callAgent(ctx, "match_project", toolArgs{Path: root, Server: s.ID})
+	if err != nil || len(match["matches"].([]object)) != 1 {
+		t.Fatal(match, err)
+	}
+	op := models.Operation{ServerID: s.ID, Status: "success", Kind: "Deploy", Target: p.Domain}
+	if err := model.Create(ctx, &op); err != nil {
+		t.Fatal(err)
+	}
+	dep := models.Deployment{ProjectID: p.ID, OperationID: op.ID, RequestID: "initial", Candidate: cfg["current"], Status: "success", Settings: db.NewJSON(cfg)}
+	if err := model.Create(ctx, &dep); err != nil {
+		t.Fatal(err)
+	}
+	remote := revision
+	services.From(ctx).Remote = func(context.Context, models.Server, string, any) ([]byte, error) {
+		return []byte(`{"text":"` + remote + `"}`), nil
+	}
+	out, err := callAgent(ctx, "plan_autodeploy", a)
+	if err != nil || out["projectId"] != p.ID || out["ticket"] == nil {
+		t.Fatal(out, err)
+	}
+	raw, ok := proposals.LoadAndDelete(out["ticket"])
+	if !ok || raw.(proposal).Tool != "plan_deployment" || raw.(proposal).Release.Revision != revision {
+		t.Fatal("missing saved deployment plan")
+	}
+	remote = strings.Repeat("b", 40)
+	if out, err := callAgent(ctx, "plan_autodeploy", a); err != nil || out["status"] != "blocked" || out["ticket"] != nil || !strings.Contains(out["nextAction"].(string), "published revision") {
+		t.Fatal("accepted remote drift")
 	}
 }

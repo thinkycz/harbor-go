@@ -220,6 +220,12 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 		d.Requirements = append(d.Requirements, "Composer 2", "Node.js >=22.12", "MySQL 8", "Dedicated persistent Redis", "HTTPS preview", "SMTP")
 	}
 	if err := runtimeRequirements(&d, &p, read); err != nil {
+		if err == ErrPackageManagerConflict {
+			// Keep only the checkout identity for matching an existing deployment.
+			return Detection{Revision: d.Revision, Spec: models.Plan{
+				Repo: p.Repo, Branch: p.Branch, Domain: p.Domain, Root: p.Root,
+			}}, err
+		}
 		return Detection{}, err
 	}
 	if !d.fixedPHP && p.Kind == "Laravel PHP" {

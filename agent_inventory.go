@@ -31,7 +31,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 	}
 	if name == "match_project" {
 		d, e := actions.Detect(a.Path, 0, "")
-		if e != nil || d.Spec.Repo == "" {
+		if (e != nil && e != actions.ErrPackageManagerConflict) || d.Spec.Repo == "" {
 			return nil, unavailable
 		}
 		projects, e := model.Query[models.Project]().WhereEq("server_id", s.ID).Get(ctx)

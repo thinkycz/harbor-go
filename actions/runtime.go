@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+var ErrPackageManagerConflict = errors.New("Conflicting package manager and lockfiles")
+
 var major = regexp.MustCompile(`^v?([1-9][0-9])(?:\.[0-9]+){0,2}$`)
 var managerName = regexp.MustCompile(`^(npm|pnpm|yarn)(?:@([0-9]+)\.[0-9]+\.[0-9]+(?:\+sha[0-9]+\.[a-f0-9]+)?)?$`)
 var extensionName = regexp.MustCompile(`^ext-[a-z0-9_]{1,32}$`)
@@ -42,7 +44,7 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 		for _, pair := range [][2]string{{"pnpm-lock.yaml", "pnpm"}, {"yarn.lock", "yarn"}, {"package-lock.json", "npm"}, {"npm-shrinkwrap.json", "npm"}} {
 			if raw := read(pair[0]); raw != "" {
 				if pm != "" && pm != pair[1] {
-					return errors.New("Conflicting package manager and lockfiles")
+					return ErrPackageManagerConflict
 				}
 				pm = pair[1]
 				if pm == "yarn" && strings.Contains(raw, "__metadata:") {
