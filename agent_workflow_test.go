@@ -590,6 +590,14 @@ print(subprocess.check_output(["curl","-fsS","https://rebuild.test/"],text=True)
 			if source != recipe.Live {
 				t.Fatal("missing source revision")
 			}
+			originalSchema := deployment.Settings.V["sourceSchema"]
+			deployment.Settings.V["sourceSchema"] = "unrelated"
+			must(model.Save(ctx, &deployment))
+			mismatch := b.reviewOutcome("plan_admin_action", verify, true)
+			if mismatch["code"] != "database_check_previous_mapping" {
+				t.Fatal(mismatch)
+			}
+			deployment.Settings.V["sourceSchema"] = originalSchema
 			deployment.Settings.V["sourceRevision"] = strings.Repeat("0", 40)
 			must(model.Save(ctx, &deployment))
 			denied := b.reviewOutcome("plan_admin_action", verify, true)

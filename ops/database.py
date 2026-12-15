@@ -224,16 +224,21 @@ def database(task, project, program, schema=None, diagnostics=False):
         require(re.fullmatch("hbnew[a-f0-9]{16}", schema) and record["state"] == "verified",
                 "Review rebuilt schema")
         require(record["runtime"][0] == key and record["migration"][0] == key+"_ddl", "Wrong account")
+        checking("previous_mapping")
         old_key = identity(root, previous)
         if previous != schema:
             require(previous == record["previousSchema"], "Wrong previous schema")
+            checking("previous_receipt")
             old_file = VAULT / (old_key+".json")
             require(old_file.resolve(strict=True) == old_file and old_file.is_file()
                     and not old_file.stat().st_uid and not old_file.stat().st_mode & 0o077, "Unsafe previous receipt")
             old = json.loads(old_file.read_text())
+            checking("previous_identity")
             require((old["root"],old["owner"],old["schema"],old["runtime"][0],old["migration"][0])
-                    == (root,owner,previous,old_key,old_key+"_ddl") and old["state"]=="verified",
+                    == (root,owner,previous,old_key,old_key+"_ddl"),
                     "Review retained accounts")
+            checking("previous_state")
+            require(old.get("state")=="verified", "Review retained account status")
             checking("previous_accounts")
             verify_accounts(old)
         checking("release_pair")

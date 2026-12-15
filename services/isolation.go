@@ -132,12 +132,12 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 			}
 			if rebuilt := target.Project.Settings.V["rebuildSchema"]; rebuilt != "" {
 				if rebuilt != target.Schema || target.Project.Settings.V["runtimeSchema"] != rebuilt || !regexp.MustCompile("^hbnew[0-9a-f]{16}$").MatchString(rebuilt) {
-					return nil, DatabaseStage("pair")
+					return nil, DatabaseStage("saved_rebuild")
 				}
 				prev := rebuilt
 				if from := target.Deployment.Settings.V["sourceSchema"]; from != "" {
 					if target.Deployment.Settings.V["switchSchema"] != rebuilt {
-						return nil, DatabaseStage("pair")
+						return nil, DatabaseStage("saved_switch")
 					}
 					prev = from
 					spec["previousRevision"] = target.Deployment.Settings.V["sourceRevision"]
@@ -231,7 +231,13 @@ var databaseGuidance = map[DatabaseStage]string{
 	"workers":             "Check linked workers and their Supervisor configuration.",
 	"current_accounts":    "Check the current runtime grants and migration account lock.",
 	"previous_accounts":   "Check the previous runtime grants and migration account lock.",
-	"pair":                "Compare the rebuilt database record with the retained release and its account record.",
+	"saved_rebuild":       "Compare the saved runtime database with the selected rebuild before verification.",
+	"saved_switch":        "The recorded release switch does not match the saved rebuilt database. Review deployment history.",
+	"pair":                "Check the rebuilt database record and its runtime and migration account identities.",
+	"previous_mapping":    "Check whether the rebuild recorded the same source database as the deployment.",
+	"previous_receipt":    "Check availability, ownership and permissions of the retained database account record.",
+	"previous_identity":   "Check that the retained account record matches the site, database and both account identities.",
+	"previous_state":      "The retained account record lacks verified status. Review its history before rollback.",
 	"release_pair":        "Check ownership, active release and isolated storage links.",
 	"release":             "Check the shared environment, cached configuration and local health endpoint.",
 	"current_revision":    "Compare the current checkout and owner with the recorded release.",
