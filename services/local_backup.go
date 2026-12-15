@@ -21,6 +21,9 @@ import (
 	"filippo.io/age"
 )
 
+//go:embed provision_database.py
+var provisionDatabase string
+
 //go:embed local_backup.py
 var localExport string
 
@@ -89,7 +92,7 @@ func BackupReview(ctx context.Context, s models.Server, p models.Project) (model
 		}
 	}
 	r, err := models.LatestReview(ctx, p, "database")
-	if err != nil || s.ID != p.ServerID || p.Kind != "Laravel PHP" || r.State != "verified" || r.Scope != models.ReviewScope(s, p) || !regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]{0,63}$").MatchString(r.DatabaseName) {
+	if err != nil || ProvisionedMySQL(p) && !MatchesDatabase(s, p, r) || s.ID != p.ServerID || p.Kind != "Laravel PHP" || r.State != "verified" || r.Scope != models.ReviewScope(s, p) || !regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]{0,63}$").MatchString(r.DatabaseName) {
 		return r, errors.New("Verify the site's isolated MySQL account in Harbor first.")
 	}
 	return r, nil
@@ -109,8 +112,11 @@ func SaveBackup(ctx context.Context, s models.Server, p models.Project, reviewID
 	} else if p.Settings.V["interactive"] == "postgres" {
 		fn, params = "postgres", []string{p.Owner, p.Domain}
 	}
+	if ProvisionedMySQL(p) {
+		params = append(params, p.Settings.V["provision"], p.Settings.V["current"], p.Domain, p.Repo, p.Branch, p.Settings.V["php"])
+	}
 	args, _ := json.Marshal(params)
-	code := []byte(localExport + "\n" + fn + "(*" + string(args) + ")\n")
+	code := []byte(provisionDatabase + "\n" + localExport + "\n" + fn + "(*" + string(args) + ")\n")
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

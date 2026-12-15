@@ -151,11 +151,38 @@ def verify_pair(data, root, current, previous):
     return hashlib.sha256(str((data["storage"],cache.st_ino,cache.st_mtime_ns)).encode()).hexdigest()
 
 
+def verify_provision(p, root, current, previous):
+    env = root/"shared/.env"
+    def generation():
+        check((root/"current").resolve(strict=True) == current)
+        stats = [path.stat() for path in (env, current/"bootstrap/cache/config.php")]
+        return hashlib.sha256(str([(s.st_ino,s.st_mtime_ns) for s in stats]).encode()).hexdigest()
+    before = generation()
+    for release in ([current, previous] if p["previous"] else [current]):
+        side = "current" if release == current else "previous"
+        with verification_step(side+"_revision"):
+            check(release.parent == root/"releases" and release.resolve(strict=True) == release
+                  and release.owner() == p["owner"] and (release/".env").resolve(strict=True) == env)
+            if release == current:
+                check(run("git","rev-parse","HEAD",cwd=release) == p["revision"])
+        with verification_step(side+"_cache"):
+            cache = release/"bootstrap/cache/config.php"
+            check(cache.resolve(strict=True) == cache and cache.is_file())
+        with verification_step(side+"_connection"):
+            check(run("php"+p["php"],"-r",INSPECT,str(cache),p["owner"],cwd=release,
+                      env=dict(os.environ,HARBOR_EXPECT_RUNTIME=p["owner"])) == "verified")
+    with verification_step("generation"):
+        check(generation() == before)
+    return before
+
+
 def operate(data):
     p, mode, schema = data["project"], data["mode"], data["schema"]
     root=Path(p["root"])
     current, previous=Path(p["current"]),Path(p["previous"])
     check(os.getuid()!=0 and root.resolve()==root and root.owner()==p["owner"])
+    if mode == "verify_provision":
+        return verify_provision(p,root,current,previous)
     if mode == "verify_pair":
         return verify_pair(data,root,current,previous)
     lockdir=Path.home()/".local/state/harbor/jobs"

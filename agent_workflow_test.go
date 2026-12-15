@@ -666,3 +666,58 @@ func TestLatestRecoveryScope(t *testing.T) {
 		t.Fatal("changed approval accepted")
 	}
 }
+
+func TestDatabaseVerificationBindsProvisionAndRebuildHistory(t *testing.T) {
+	ctx := tests.New(t).Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := models.Server{Name: "fixture", Host: "fixture.test", RemoteUser: "forge"}
+	must(model.Create(ctx, &s))
+	token := strings.Repeat("c", 32)
+	root := "/var/www/app/app"
+	p := models.Project{Name: "site", Kind: "Laravel PHP", Domain: "site.test", Owner: "app", Root: root, Repo: "git@github.com:example/app.git", Branch: "main", ServerID: s.ID,
+		Settings: db.NewJSON(models.Resource{"current": root + "/releases/one", "profile": actions.ProductionProfile, "provision": token, "php": "8.5"}),
+		Links:    db.NewJSON(map[string]string{"mysql:app": "exclusive"})}
+	must(model.Create(ctx, &p))
+	op := models.Operation{ServerID: s.ID, Status: "success", Kind: "Deploy", Target: p.Name}
+	must(model.Create(ctx, &op))
+	first := models.Deployment{ProjectID: p.ID, OperationID: op.ID, RequestID: token, Revision: strings.Repeat("a", 40), Candidate: p.Settings.V["current"], Status: "success", Settings: p.Settings}
+	must(model.Create(ctx, &first))
+	check, err := commands.PrepareDatabaseCheck(ctx, s, p)
+	must(err)
+	if !strings.Contains(check.Summary, "provisioning record") || check.Digest == "" {
+		t.Fatal("no initial verification")
+	}
+	first.RequestID = "subsequent"
+	must(model.Save(ctx, &first))
+	if _, err := commands.PrepareDatabaseCheck(ctx, s, p); err == nil {
+		t.Fatal("missing rollback release accepted")
+	}
+	p.Owner = s.RemoteUser
+	schema := "hbnew0123456789abcdef"
+	p.Settings.V = models.Resource{"current": root + "/releases/two", "legacyAnchor": first.Candidate, "rebuildSchema": schema, "runtimeSchema": schema}
+	must(model.Save(ctx, &p))
+	key := fmt.Sprintf("hb_%x", sha256.Sum256([]byte(root+"\n"+schema)))[:19]
+	must(model.Create(ctx, &models.ProjectReview{ProjectID: p.ID, ServerID: s.ID, Area: "database", State: "review", DatabaseName: schema, Runtime: key, Migration: key + "_ddl"}))
+	op.ID = 0
+	op.Steps = db.NewJSON([]models.Step{{Name: "Verify runtime database identity", Status: "success"}})
+	must(model.Create(ctx, &op))
+	d := models.Deployment{ProjectID: p.ID, OperationID: op.ID, RequestID: "rebuilt", Revision: strings.Repeat("b", 40), Previous: first.Candidate, Candidate: p.Settings.V["current"], Status: "success", Settings: db.NewJSON(models.Resource{"sourceSchema": "legacy", "runtimeSchema": "legacy", "sourceRevision": first.Revision, "switchSchema": schema})}
+	must(model.Create(ctx, &d))
+	check, err = commands.PrepareDatabaseCheck(ctx, s, p)
+	must(err)
+	if !strings.Contains(check.Summary, "older receipts") {
+		t.Fatal("missing legacy history")
+	}
+	first.Revision = strings.Repeat("f", 40)
+	must(model.Save(ctx, &first))
+	changed, err := commands.PrepareDatabaseCheck(ctx, s, p)
+	must(err)
+	if changed.Digest == check.Digest || strings.Contains(changed.Summary, "older receipts") {
+		t.Fatal("source revision mismatch accepted")
+	}
+}

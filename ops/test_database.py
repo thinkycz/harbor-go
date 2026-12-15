@@ -95,3 +95,28 @@ class VerificationDiagnostics(unittest.TestCase):
                 raise ValueError("private application error")
         self.assertEqual(result.exception.code, 43)
         self.assertEqual(output.getvalue(), "previous_connection\n")
+
+
+class RebuildStorageTests(unittest.TestCase):
+    def test_legacy_requires_matching_history_and_distinct_canonical_storage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project = dict(root=str(root), owner=root.owner(), revision="a"*40, previousRevision="b"*40)
+            schema = "hbnew0123456789abcdef"
+            new, old = root/("storage-"+schema), root/"storage"
+            new.mkdir()
+            old.mkdir()
+            def verify(record):
+                return database.verified_storage_pair(record, project, schema, "original", lambda _: None)
+            with self.assertRaises(ValueError):
+                verify({})
+            project["legacyRebuild"] = True
+            first, second = verify({})
+            self.assertEqual([first[0], second[0]], [str(new), str(old)])
+            for record in (dict(previousSchema="unrelated"), dict(storage=second), dict(previousStorage=first)):
+                with self.assertRaises(ValueError):
+                    verify(record)
+            old.rmdir()
+            old.symlink_to(new)
+            with self.assertRaises(ValueError):
+                verify({})

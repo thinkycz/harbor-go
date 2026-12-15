@@ -174,8 +174,10 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 		return 0, err
 	}
 	if review.ID != 0 {
-		settings["runtimeAccount"] = review.Runtime
-		settings["runtimeSchema"] = review.DatabaseName
+		if !services.ProvisionedMySQL(p) {
+			settings["runtimeAccount"] = review.Runtime
+			settings["runtimeSchema"] = review.DatabaseName
+		}
 	}
 	if plan.SwitchSummary() != "" {
 		if review.ID == 0 || runtimeFor(p.Root, review.DatabaseName) != review.Runtime {

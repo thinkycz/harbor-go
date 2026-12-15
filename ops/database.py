@@ -119,6 +119,31 @@ def stage(file, record):
         raise
 
 
+def verified_storage_pair(record, project, schema, previous, checking):
+    if "previousSchema" in record:
+        checking("previous_mapping")
+        require(record["previousSchema"] == previous, "Wrong previous schema")
+        return record["storage"], record["previousStorage"]
+
+    checking("previous_binding")
+    require(project.get("legacyRebuild") is True and previous != schema
+            and re.fullmatch("[a-f0-9]{40}", project["previousRevision"])
+            and re.fullmatch("[a-f0-9]{40}", project["revision"]), "Missing source binding")
+    root = Path(project["root"])
+    pair = []
+    for field, directory, stage in (("storage",root/("storage-"+schema),"current_storage"),
+                                     ("previousStorage",root/"storage","previous_storage")):
+        checking(stage)
+        st = directory.stat()
+        require(directory.resolve(strict=True) == directory and directory.is_dir()
+                and directory.owner() == project["owner"], "Unexpected storage directory")
+        identity = [str(directory), st.st_dev, st.st_ino]
+        require(field not in record or record[field] == identity, "Storage record mismatch")
+        pair.append(identity)
+    require(pair[0][1:] != pair[1][1:], "Shared storage")
+    return pair
+
+
 def database(task, project, program, schema=None, diagnostics=False):
     def checking(stage):
         if diagnostics and task == "db-verify":
@@ -149,7 +174,8 @@ def database(task, project, program, schema=None, diagnostics=False):
     lock = open(VAULT / "admin.lock", "a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     paired = saved_check and bool(project.get("previousSchema"))
-    if paired:
+    managed = saved_check and bool(project.get("provision"))
+    if paired or managed:
         # Rebuilt releases are dispatched as administrator jobs, even on a
         # site that has never run a deployment through the owner account.
         checking("deployment_lock")
@@ -175,7 +201,7 @@ def database(task, project, program, schema=None, diagnostics=False):
             "--regid="+str(account.pw_gid), "--init-groups", "--", "/usr/bin/python3", "-IB", "-c", program],
             input=json.dumps(payload), text=True, capture_output=True, timeout=600,
             env=dict(HOME=account.pw_dir, USER=owner, PATH="/usr/local/bin:/usr/bin:/bin", LC_ALL="C.UTF-8"))
-        if mode == "verify_pair" and result.returncode == 43:
+        if mode in ("verify_pair", "verify_provision") and result.returncode == 43:
             step = result.stdout.strip()
             if re.fullmatch(r"generation|health|(current|previous)_(revision|storage|cache|connection)", step):
                 checking(step)
@@ -183,6 +209,14 @@ def database(task, project, program, schema=None, diagnostics=False):
             print("HARBOR_DB_ENVIRONMENT_MISMATCH", flush=True)
         require(result.returncode == 0, "Owner check failed at "+mode+". Inspect shared files, cache and health.")
         return json.loads(result.stdout)
+    if managed:
+        require(schema == owner and not paired, "Unexpected managed schema")
+        provision_database(project, checking)
+        checking("release")
+        stamp = child("verify_provision")
+        require(re.fullmatch("[a-f0-9]{64}", stamp), "Invalid verification timestamp")
+        print("\n\x1eHARBOR_DB_1 "+schema+" "+owner+" verified "+stamp)
+        return
     checking("workers")
     if task!="db-recover": supervisor(project)
     print("Linked processes",project.get("workers", []))
@@ -224,10 +258,10 @@ def database(task, project, program, schema=None, diagnostics=False):
         require(re.fullmatch("hbnew[a-f0-9]{16}", schema) and record["state"] == "verified",
                 "Review rebuilt schema")
         require(record["runtime"][0] == key and record["migration"][0] == key+"_ddl", "Wrong account")
-        checking("previous_mapping")
+        checking("previous_schema")
         old_key = identity(root, previous)
         if previous != schema:
-            require(previous == record["previousSchema"], "Wrong previous schema")
+            storage, previous_storage = verified_storage_pair(record, project, schema, previous, checking)
             checking("previous_receipt")
             old_file = VAULT / (old_key+".json")
             require(old_file.resolve(strict=True) == old_file and old_file.is_file()
@@ -241,9 +275,10 @@ def database(task, project, program, schema=None, diagnostics=False):
             require(old.get("state")=="verified", "Review retained account status")
             checking("previous_accounts")
             verify_accounts(old)
+        else:
+            storage = previous_storage = record["storage"]
         checking("release_pair")
-        stamp = child("verify_pair", storage=record["storage"],
-                      previousStorage=record["previousStorage"] if previous!=schema else record["storage"],
+        stamp = child("verify_pair", storage=storage, previousStorage=previous_storage,
                       currentUser=key, previousUser=old_key)
     elif task in ("db-stage","db-isolate"):
         stage(file, record)

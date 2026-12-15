@@ -17,6 +17,17 @@ import (
 
 var ErrDatabaseLayout = errors.New("Database grants and migration lock verified. The current and previous releases lack a common environment file. Check their database and storage paths before rollback or clearing cached settings.")
 
+// Provisioning creates one localhost account scoped to the owner's schema.
+// This is separate from the two-account isolation workflow for adopted sites.
+func ProvisionedMySQL(p models.Project) bool {
+	cfg := p.Settings.V
+	return p.Kind == "Laravel PHP" && cfg["profile"] == "laravel-production-v1" &&
+		regexp.MustCompile("^[a-f0-9]{32}$").MatchString(cfg["provision"]) &&
+		regexp.MustCompile("^[a-z][a-z0-9_]{1,25}$").MatchString(p.Owner) &&
+		p.Root == "/var/www/"+p.Owner+"/"+p.Owner && p.Links.V["mysql:"+p.Owner] == "exclusive" &&
+		cfg["rebuildSchema"] == "" && cfg["runtimeSchema"] == "" && cfg["runtimeAccount"] == ""
+}
+
 func MatchesDatabase(s models.Server, p models.Project, last models.ProjectReview) bool {
 	if last.ID == 0 || last.ServerID != s.ID || p.ServerID != s.ID || last.ProjectID != p.ID || last.Area != "database" || p.Kind != "Laravel PHP" || !regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]{0,63}$").MatchString(last.DatabaseName) {
 		return false
@@ -26,6 +37,9 @@ func MatchesDatabase(s models.Server, p models.Project, last models.ProjectRevie
 	}
 	if account := p.Settings.V["runtimeAccount"]; account != "" && account != last.Runtime {
 		return false
+	}
+	if ProvisionedMySQL(p) {
+		return last.DatabaseName == p.Owner && last.Runtime == p.Owner && last.Migration == p.Owner
 	}
 	key := databaseIdentity(p, last.DatabaseName)
 	return last.Runtime == key && last.Migration == key+"_ddl"
@@ -42,6 +56,13 @@ func databaseResult(p models.Project, task, raw string) (models.ProjectReview, e
 		parts[3] != states[task] || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(parts[4]) {
 		return review, errors.New("invalid database receipt")
 	}
+	if task == "db-verify" && ProvisionedMySQL(p) {
+		if parts[1] != p.Owner || parts[2] != p.Owner {
+			return review, errors.New("provisioned database identity changed")
+		}
+		review.DatabaseName, review.Runtime, review.Migration, review.State, review.Generation = p.Owner, p.Owner, p.Owner, parts[3], parts[4]
+		return review, nil
+	}
 	key := databaseIdentity(p, parts[1])
 	if parts[2] != key {
 		return review, errors.New("database identity does not match project")
@@ -51,10 +72,15 @@ func databaseResult(p models.Project, task, raw string) (models.ProjectReview, e
 }
 
 func databaseSpec(c Connection, p models.Project, d models.Deployment, verify bool) (map[string]any, error) {
-	if p.Kind != "Laravel PHP" || p.Owner != c.Username || p.Owner == "root" || (p.Settings.V["trigger"] != "paused" && !(verify && p.Settings.V["trigger"] == "none")) ||
+	managed := verify && ProvisionedMySQL(p)
+	allowed := p.Owner == c.Username && (p.Settings.V["trigger"] == "paused" || verify && p.Settings.V["trigger"] == "none")
+	if managed {
+		allowed = p.Owner != c.Username && (p.Settings.V["trigger"] == "" || p.Settings.V["trigger"] == "none" || p.Settings.V["trigger"] == "paused") && regexp.MustCompile("^[0-9a-f]{40}$").MatchString(d.Revision)
+	}
+	if p.Kind != "Laravel PHP" || !allowed || p.Owner == "root" ||
 		!regexp.MustCompile("^8[.][0-9]$").MatchString(p.Settings.V["php"]) ||
 		d.Status != "success" || d.ProjectID != p.ID || d.Candidate != p.Settings.V["current"] || d.Candidate == d.Previous ||
-		path.Dir(d.Candidate) != p.Root+"/releases" || path.Dir(d.Previous) != p.Root+"/releases" {
+		path.Dir(d.Candidate) != p.Root+"/releases" || (!(managed && d.Previous == "") && path.Dir(d.Previous) != p.Root+"/releases") {
 		return nil, errors.New("require a paused PHP application with current and previous Harbor targets")
 	}
 	workers := []string{}
@@ -71,6 +97,10 @@ func databaseSpec(c Connection, p models.Project, d models.Deployment, verify bo
 		health = "/"
 	}
 	spec := map[string]any{"owner": p.Owner, "domain": p.Domain, "root": p.Root, "current": d.Candidate, "previous": d.Previous, "revision": d.Revision, "health": health, "php": p.Settings.V["php"], "workers": workers}
+	if managed {
+		spec["provision"] = p.Settings.V["provision"]
+		spec["repo"], spec["branch"] = p.Repo, p.Branch
+	}
 	if legacy := p.Settings.V["legacyRoot"]; legacy != "" {
 		revision := p.Settings.V["legacyRevision"]
 		if !path.IsAbs(legacy) || path.Clean(legacy) != legacy || legacy == p.Root || path.Dir(legacy) != path.Dir(p.Root) || !regexp.MustCompile("^[a-f0-9]{40}([a-f0-9]{24})?$").MatchString(revision) {
@@ -82,9 +112,10 @@ func databaseSpec(c Connection, p models.Project, d models.Deployment, verify bo
 }
 
 type DatabaseTarget struct {
-	Project    models.Project
-	Deployment models.Deployment
-	Schema     string
+	LegacyRebuild bool
+	Project       models.Project
+	Deployment    models.Deployment
+	Schema        string
 }
 
 func IsolateDatabase(ctx context.Context, c Connection, task string, p models.Project, d models.Deployment) (models.ProjectReview, error) {
@@ -127,7 +158,7 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 			schema = target.Schema
 		}
 		if task == "db-verify" {
-			if target.Schema == "" || len(targets) != 1 {
+			if target.Schema == "" || len(targets) != 1 || ProvisionedMySQL(target.Project) && target.Schema != target.Project.Owner {
 				return nil, errors.New("verification requires a saved database")
 			}
 			if rebuilt := target.Project.Settings.V["rebuildSchema"]; rebuilt != "" {
@@ -141,6 +172,7 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 					}
 					prev = from
 					spec["previousRevision"] = target.Deployment.Settings.V["sourceRevision"]
+					spec["legacyRebuild"] = target.LegacyRebuild
 				}
 				spec["previousSchema"] = prev
 			}
@@ -164,7 +196,7 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 	if desktop {
 		diagnostics = "True"
 	}
-	program := string(code) + "\ntask, targets, owner = json.loads(base64.b64decode('" + base64.StdEncoding.EncodeToString(data) + "'))\nfor spec, schema in targets:\n    database(task, spec, owner, schema, diagnostics=" + diagnostics + ")\n"
+	program := provisionDatabase + "\n" + string(code) + "\ntask, targets, owner = json.loads(base64.b64decode('" + base64.StdEncoding.EncodeToString(data) + "'))\nfor spec, schema in targets:\n    database(task, spec, owner, schema, diagnostics=" + diagnostics + ")\n"
 	command := `cd / && exec sudo -k -- /usr/bin/python3 -IB -c 'import base64;exec(base64.b64decode("` + base64.StdEncoding.EncodeToString([]byte(program)) + `"))'`
 	output := &auditOutput{}
 	if desktop {
@@ -234,6 +266,10 @@ var databaseGuidance = map[DatabaseStage]string{
 	"saved_rebuild":       "Compare the saved runtime database with the selected rebuild before verification.",
 	"saved_switch":        "The recorded release switch does not match the saved rebuilt database. Review deployment history.",
 	"pair":                "Check the rebuilt database record and its runtime and migration account identities.",
+	"provision_plan":      "Check the original provision, website owner and saved repository.",
+	"provision_grants":    "Check the dedicated localhost login and its exact MySQL schema grants.",
+	"previous_schema":     "Check the retained database identifier saved by the original deployment.",
+	"previous_binding":    "The administrator receipt lacks the original source database binding.",
 	"previous_mapping":    "Check whether the rebuild recorded the same source database as the deployment.",
 	"previous_receipt":    "Check availability, ownership and permissions of the retained database account record.",
 	"previous_identity":   "Check that the retained account record matches the site, database and both account identities.",

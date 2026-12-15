@@ -79,3 +79,39 @@ func TestDatabaseVerificationStagesAreSafe(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisionedDatabaseReceipt(t *testing.T) {
+	p := models.Project{ID: 1, ServerID: 2, Root: "/var/www/app/app", Owner: "app", Kind: "Laravel PHP", Domain: "app.test"}
+	p.Settings.V = models.Resource{"provision": strings.Repeat("a", 32), "profile": "laravel-production-v1", "php": "8.5", "current": p.Root + "/releases/one"}
+	p.Links.V = map[string]string{"mysql:app": "exclusive"}
+	d := models.Deployment{ProjectID: p.ID, Status: "success", Candidate: p.Settings.V["current"], Revision: strings.Repeat("b", 40)}
+	c := Connection{Username: "forge"}
+	if _, err := databaseSpec(c, p, d, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := databaseSpec(c, p, d, false); err == nil {
+		t.Fatal("managed account accepted for isolation")
+	}
+	raw := "HARBOR_DB_1 app app verified " + strings.Repeat("c", 64)
+	r, err := databaseResult(p, "db-verify", raw)
+	if err != nil || r.Runtime != "app" || r.Migration != "app" {
+		t.Fatal(r, err)
+	}
+	for _, bad := range []string{"HARBOR_DB_1 other app verified ", "HARBOR_DB_1 app other verified "} {
+		if _, err := databaseResult(p, "db-verify", bad+strings.Repeat("c", 64)); err == nil {
+			t.Fatal("wrong owner or schema")
+		}
+	}
+	d.Previous = p.Root + "/releases/zero"
+	if _, err := databaseSpec(c, p, d, true); err != nil {
+		t.Fatal(err)
+	}
+	d.Previous = "/other/releases/zero"
+	if _, err := databaseSpec(c, p, d, true); err == nil {
+		t.Fatal("unrelated release")
+	}
+	p.Links.V["mysql:app"] = "shared"
+	if _, err := databaseResult(p, "db-verify", raw); err == nil {
+		t.Fatal("shared database")
+	}
+}

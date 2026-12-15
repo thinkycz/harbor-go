@@ -132,8 +132,10 @@ func Start(r *web.Request, rollback bool) *web.Response {
 				return web.Invalid("migrate", "Use Deploy Now to review supported schema additions. Other database changes need a separate migration review.")
 			}
 		}
-		settings["runtimeAccount"] = review.Runtime
-		settings["runtimeSchema"] = review.DatabaseName
+		if !services.ProvisionedMySQL(p) {
+			settings["runtimeAccount"] = review.Runtime
+			settings["runtimeSchema"] = review.DatabaseName
+		}
 	}
 	if !rollback {
 		s, err := model.Find[models.Server](r, p.ServerID)

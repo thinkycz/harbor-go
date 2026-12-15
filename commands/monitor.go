@@ -392,7 +392,7 @@ func RecheckDatabase(ctx context.Context, p models.Project) error {
 	if err != nil {
 		return err
 	}
-	if last.ID == 0 || last.State != "verified" || last.Scope == models.ReviewScope(s, p) {
+	if !(last.ID == 0 && services.ProvisionedMySQL(p)) && (last.ID == 0 || last.State != "verified" || last.Scope == models.ReviewScope(s, p)) {
 		return nil
 	}
 	check, err := PrepareDatabaseCheck(ctx, s, p)

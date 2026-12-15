@@ -6,13 +6,20 @@ import re
 import subprocess
 import zlib
 
-def export(schema, account, root):
+def export(schema, account, root, token=None, current=None, domain=None, repo=None, branch=None, php=None):
     key = "hb_" + hashlib.sha256((root + "\n" + schema).encode()).hexdigest()[:16]
-    if not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,63}", schema) or account != key:
-        raise ValueError()
-    receipt = pathlib.Path("/etc/harbor/database", key + ".json")
-    if receipt.resolve() != receipt or receipt.stat().st_uid or receipt.stat().st_mode & 0o077:
-        raise ValueError()
+    if token is not None:
+        if account != schema:
+            raise ValueError()
+        provision_database(dict(owner=account, root=root, provision=token, current=current,
+                                domain=domain, repo=repo, branch=branch, php=php), lambda _: None)
+        key = account
+    else:
+        if not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,63}", schema) or account != key:
+            raise ValueError()
+        receipt = pathlib.Path("/etc/harbor/database", key + ".json")
+        if receipt.resolve() != receipt or receipt.stat().st_uid or receipt.stat().st_mode & 0o077:
+            raise ValueError()
     query = f"""SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='{schema}'
         AND table_type='BASE TABLE' AND engine <> 'InnoDB';
         SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='{schema}' AND table_type='BASE TABLE';
