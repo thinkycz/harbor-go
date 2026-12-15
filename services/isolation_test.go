@@ -64,3 +64,18 @@ func TestSavedPermissionCheckBindsAccounts(t *testing.T) {
 		t.Fatal("accepted changed site root")
 	}
 }
+
+func TestDatabaseVerificationStagesAreSafe(t *testing.T) {
+	for _, name := range []string{"deployment_lock", "previous_accounts", "current_storage", "previous_connection", "health"} {
+		stage := DatabaseStage(name)
+		if !stage.Valid() || stage.Error() == "" || stage.Error() == name {
+			t.Fatal(name)
+		}
+	}
+	for _, s := range []string{"", "unknown", "current_storage secret", "previous_accounts\nprivate"} {
+		stage := DatabaseStage(s)
+		if stage.Valid() || strings.Contains(stage.Error(), "private") || strings.Contains(stage.Error(), "secret") {
+			t.Fatal("untrusted step accepted")
+		}
+	}
+}

@@ -1,4 +1,5 @@
 """Runs without sudo privileges. Never return credentials to the local application."""
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -108,6 +109,15 @@ def retained_checkout(p, root, env):
     return legacy
 
 
+@contextmanager
+def verification_step(stage):
+    try:
+        yield
+    except Exception:
+        print(stage, flush=True)
+        raise SystemExit(43) from None
+
+
 def verify_pair(data, root, current, previous):
     project, schema = data["project"], data["schema"]
     check((root/"current").resolve(strict=True)==current and current!=previous)
@@ -115,23 +125,29 @@ def verify_pair(data, root, current, previous):
     for release, database, account, expected in (
             (current, schema, data["currentUser"], data["storage"]),
             (previous, project["previousSchema"], data["previousUser"], data["previousStorage"])):
-        check(release.parent==root/"releases" and release.resolve(strict=True)==release
-              and release.owner()==project["owner"])
-        revision = project["revision"] if release==current else project.get("previousRevision")
-        if revision or database!=schema:
-            check(run("git","rev-parse","HEAD",cwd=release)==revision)
-        directory = (release/"storage").resolve(strict=True)
-        st = directory.stat()
-        check(directory.is_relative_to(root) and directory.is_dir()
-              and [str(directory),st.st_dev,st.st_ino]==expected)
-        cache = release/"bootstrap/cache/config.php"
-        check(cache.resolve(strict=True)==cache and cache.is_file())
-        # The PHP child connects with its own cached settings. Return only a boolean.
-        check(run("php"+project["php"],"-r",INSPECT,str(cache),database,cwd=release,
-                  env=dict(os.environ,HARBOR_EXPECT_RUNTIME=account))=="verified")
-    health(project)
-    check((root/"current").resolve(strict=True)==current)
-    cache = (current/"bootstrap/cache/config.php").stat()
+        side = "current" if release == current else "previous"
+        with verification_step(side + "_revision"):
+            check(release.parent==root/"releases" and release.resolve(strict=True)==release
+                  and release.owner()==project["owner"])
+            revision = project["revision"] if release==current else project.get("previousRevision")
+            if revision or database!=schema:
+                check(run("git","rev-parse","HEAD",cwd=release)==revision)
+        with verification_step(side + "_storage"):
+            directory = (release/"storage").resolve(strict=True)
+            st = directory.stat()
+            check(directory.is_relative_to(root) and directory.is_dir()
+                  and [str(directory),st.st_dev,st.st_ino]==expected)
+        with verification_step(side + "_cache"):
+            cache = release/"bootstrap/cache/config.php"
+            check(cache.resolve(strict=True)==cache and cache.is_file())
+        with verification_step(side + "_connection"):
+            check(run("php"+project["php"],"-r",INSPECT,str(cache),database,cwd=release,
+                      env=dict(os.environ,HARBOR_EXPECT_RUNTIME=account))=="verified")
+    with verification_step("health"):
+        health(project)
+    with verification_step("generation"):
+        check((root/"current").resolve(strict=True)==current)
+        cache = (current/"bootstrap/cache/config.php").stat()
     return hashlib.sha256(str((data["storage"],cache.st_ino,cache.st_mtime_ns)).encode()).hexdigest()
 
 

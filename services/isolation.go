@@ -112,6 +112,9 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 	roots, schemas := map[string]bool{}, map[string]bool{}
 	for _, target := range targets {
 		spec, err := databaseSpec(c, target.Project, target.Deployment, task == "db-verify")
+		if err != nil && task == "db-verify" {
+			return nil, DatabaseStage("mapping")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -129,12 +132,12 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 			}
 			if rebuilt := target.Project.Settings.V["rebuildSchema"]; rebuilt != "" {
 				if rebuilt != target.Schema || target.Project.Settings.V["runtimeSchema"] != rebuilt || !regexp.MustCompile("^hbnew[0-9a-f]{16}$").MatchString(rebuilt) {
-					return nil, errors.New("review the rebuilt database binding")
+					return nil, DatabaseStage("pair")
 				}
 				prev := rebuilt
 				if from := target.Deployment.Settings.V["sourceSchema"]; from != "" {
 					if target.Deployment.Settings.V["switchSchema"] != rebuilt {
-						return nil, errors.New("review the previous schema binding")
+						return nil, DatabaseStage("pair")
 					}
 					prev = from
 					spec["previousRevision"] = target.Deployment.Settings.V["sourceRevision"]
@@ -156,12 +159,22 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 	if err != nil {
 		return nil, err
 	}
-	program := string(code) + "\ntask, targets, owner = json.loads(base64.b64decode('" + base64.StdEncoding.EncodeToString(data) + "'))\nfor spec, schema in targets:\n    database(task, spec, owner, schema)\n"
+	d, desktop := ctx.Value(dbSessionKey{}).(dbSession)
+	diagnostics := "False"
+	if desktop {
+		diagnostics = "True"
+	}
+	program := string(code) + "\ntask, targets, owner = json.loads(base64.b64decode('" + base64.StdEncoding.EncodeToString(data) + "'))\nfor spec, schema in targets:\n    database(task, spec, owner, schema, diagnostics=" + diagnostics + ")\n"
 	command := `cd / && exec sudo -k -- /usr/bin/python3 -IB -c 'import base64;exec(base64.b64decode("` + base64.StdEncoding.EncodeToString([]byte(program)) + `"))'`
 	output := &auditOutput{}
-	if d, ok := ctx.Value(dbSessionKey{}).(dbSession); ok {
+	if desktop {
 		layoutIssue := false
+		var stage DatabaseStage
 		_, err = From(ctx).Administrator.Run(ctx, d.s, []byte(program), func(text string, question, secret bool) ([]byte, error) {
+			if !question && task == "db-verify" && strings.HasPrefix(text, "HARBOR_DB_CHECK ") {
+				stage = DatabaseStage(strings.TrimSuffix(strings.TrimPrefix(text, "HARBOR_DB_CHECK "), "\n"))
+				return nil, nil
+			}
 			if !question && task == "db-verify" && strings.TrimSpace(text) == "HARBOR_DB_ENVIRONMENT_MISMATCH" {
 				layoutIssue = true
 				return nil, nil
@@ -172,8 +185,13 @@ func RunDatabaseTasks(ctx context.Context, c Connection, task string, targets []
 			}
 			return d.ask(text, question, secret)
 		})
-		if layoutIssue && err != nil {
-			return nil, ErrDatabaseLayout
+		if errors.Is(err, errAdminTaskFailed) {
+			if layoutIssue {
+				return nil, ErrDatabaseLayout
+			}
+			if stage.Valid() {
+				return nil, stage
+			}
 		}
 	} else {
 		err = interactive(ctx, c, 20*time.Minute, command, output)
@@ -199,4 +217,40 @@ func databaseReceipts(targets []DatabaseTarget, task, raw string, runErr error) 
 		return reviews, errors.Join(runErr, errors.New("incomplete database session. Check the last project before retrying"))
 	}
 	return reviews, runErr
+}
+
+// DatabaseStage exposes only known checkpoints, never the owner's subprocess output.
+type DatabaseStage string
+
+var databaseGuidance = map[DatabaseStage]string{
+	"mapping":             "Review the saved PHP version, release paths, deployment trigger and worker ownership before checking permissions.",
+	"schema":              "Check the saved database mapping and local MySQL availability.",
+	"vault":               "Check the private account store and whether another database task is running.",
+	"deployment_lock":     "Check the deployment lock and wait for any active release to finish.",
+	"receipt":             "Compare the saved database identity with the administrator account record.",
+	"workers":             "Check linked workers and their Supervisor configuration.",
+	"current_accounts":    "Check the current runtime grants and migration account lock.",
+	"previous_accounts":   "Check the previous runtime grants and migration account lock.",
+	"pair":                "Compare the rebuilt database record with the retained release and its account record.",
+	"release_pair":        "Check ownership, active release and isolated storage links.",
+	"release":             "Check the shared environment, cached configuration and local health endpoint.",
+	"current_revision":    "Compare the current checkout and owner with the recorded release.",
+	"previous_revision":   "Compare the previous checkout and owner with the recorded rollback target.",
+	"current_storage":     "Compare current storage with the original rebuild record.",
+	"previous_storage":    "Compare retained storage with the original rebuild record before rollback.",
+	"current_cache":       "Check whether the current release has a readable configuration cache.",
+	"previous_cache":      "Check whether the previous release has a readable configuration cache before rollback.",
+	"current_connection":  "Check the current release’s cached database settings and runtime access.",
+	"previous_connection": "Check the previous release’s cached database settings and runtime access before rollback.",
+	"health":              "Check the configured HTTPS path from the server.",
+	"generation":          "Check that the current release and its cached configuration stayed in place.",
+}
+
+func (s DatabaseStage) Valid() bool { return databaseGuidance[s] != "" }
+
+func (s DatabaseStage) Error() string {
+	if !s.Valid() {
+		return "Database verification incomplete."
+	}
+	return "Database verification incomplete. " + databaseGuidance[s]
 }

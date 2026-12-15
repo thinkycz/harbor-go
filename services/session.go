@@ -184,6 +184,8 @@ func (a *AdminSession) Unlock(parent context.Context, s models.Server, password 
 	return nil
 }
 
+var errAdminTaskFailed = errors.New("administrator task did not confirm success")
+
 // Run only receives programs embedded by Harbor. No HTTP or Terminal endpoint accepts source.
 func (a *AdminSession) Run(ctx context.Context, s models.Server, program []byte, prompt Prompt) ([]byte, error) {
 	a.mu.Lock()
@@ -228,7 +230,7 @@ func (a *AdminSession) Run(ctx context.Context, s models.Server, program []byte,
 		case f.State == "ok" || f.State == "failed":
 			complete = true
 			if f.State == "failed" {
-				return nil, errors.New("administrator task did not confirm success")
+				return nil, errAdminTaskFailed
 			}
 			return output.Bytes(), nil
 		case f.State == "expired":

@@ -71,6 +71,11 @@ func (b fixtureBridge) call(name string, args object) object {
 
 // This renderer exists only in the test binary, with a temporary home and fixture database.
 func (b fixtureBridge) review(name string, args object) object {
+	b.t.Helper()
+	return b.reviewOutcome(name, args, false)
+}
+
+func (b fixtureBridge) reviewOutcome(name string, args object, blocked bool) object {
 	t := b.t
 	t.Helper()
 	plan := b.call(name, args)
@@ -136,7 +141,7 @@ func (b fixtureBridge) review(name string, args object) object {
 		}
 	}()
 	ticket := object{"ticket": plan["ticket"]}
-	result := b.call("execute_approved_operation", ticket)
+	result := b.request("execute_approved_operation", ticket, blocked)
 	b.request("execute_approved_operation", ticket, true)
 	return result
 }
@@ -579,6 +584,26 @@ print(subprocess.check_output(["curl","-fsS","https://rebuild.test/"],text=True)
 		}
 		if tool == "plan_rebuild" {
 			verify := object{"serverId": s.ID, "projectId": p.ID, "task": "db-verify"}
+			deployment, e := model.Query[models.Deployment]().WhereEq("project_id", p.ID).OrderByDesc("id").First(ctx)
+			must(e)
+			source := deployment.Settings.V["sourceRevision"]
+			if source != recipe.Live {
+				t.Fatal("missing source revision")
+			}
+			deployment.Settings.V["sourceRevision"] = strings.Repeat("0", 40)
+			must(model.Save(ctx, &deployment))
+			denied := b.reviewOutcome("plan_admin_action", verify, true)
+			if denied["code"] != "database_check_previous_revision" || !strings.Contains(fmt.Sprint(denied["nextAction"]), "previous checkout") {
+				t.Fatal(denied)
+			}
+			failure, e := model.Query[models.Operation]().WhereEq("server_id", s.ID).WhereEq("kind", "Database db-verify "+p.Domain).OrderByDesc("id").First(ctx)
+			must(e)
+			if failure.Status != "failed" || failure.Summary != denied["nextAction"] {
+				t.Fatal("desktop diagnosis does not match MCP")
+			}
+			deployment.Settings.V["sourceRevision"] = source
+			must(model.Save(ctx, &deployment))
+			t.Log("verified scoped previous-release mismatch in Activity and MCP")
 			stale := b.call("plan_admin_action", verify)
 			if !strings.Contains(fmt.Sprint(stale["summary"]), review.DatabaseName) {
 				t.Fatal("missing database preview")

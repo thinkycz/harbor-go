@@ -44,6 +44,11 @@ func recordJob(ctx context.Context, s models.Server, kind string, rows []models.
 	if result != nil {
 		op.Status = "failed"
 		op.Summary = "Operation did not confirm success. Check the server before retrying."
+		var stage services.DatabaseStage
+		if errors.As(result, &stage) && stage.Valid() {
+			op.Summary = stage.Error()
+			op.Steps = db.NewJSON([]models.Step{{Name: "Database check · " + strings.ReplaceAll(string(stage), "_", " "), Status: "failed", Detail: op.Summary, At: now}})
+		}
 	}
 	if err := model.Create(ctx, &op); err != nil {
 		return errors.Join(result, err)

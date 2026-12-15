@@ -353,6 +353,10 @@ func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID in
 		if err == nil {
 			return "Database grants, migration lock and release access verified.", nil
 		}
+		var stage services.DatabaseStage
+		if errors.As(err, &stage) && stage.Valid() {
+			return stage.Error(), stage
+		}
 		if errors.Is(err, services.ErrDatabaseLayout) || errors.Is(err, ErrDatabaseChanged) {
 			return err.Error(), err
 		}

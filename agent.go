@@ -215,7 +215,11 @@ func serveAgent(ctx context.Context, c net.Conn, key string) {
 			}
 			if e != nil {
 				code := "request_blocked"
+				var stage services.DatabaseStage
 				switch {
+				case errors.As(e, &stage) && stage.Valid():
+					code = "database_check_" + string(stage)
+					e = stage
 				case errors.Is(e, services.ErrDatabaseLayout):
 					code = "release_environment_mismatch"
 				case errors.Is(e, commands.ErrDatabaseChanged):

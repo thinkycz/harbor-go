@@ -119,7 +119,12 @@ def stage(file, record):
         raise
 
 
-def database(task, project, program, schema=None):
+def database(task, project, program, schema=None, diagnostics=False):
+    def checking(stage):
+        if diagnostics and task == "db-verify":
+            print("HARBOR_DB_CHECK " + stage, flush=True)
+
+    checking("schema")
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(HOME="/root", PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C")
@@ -135,6 +140,7 @@ def database(task, project, program, schema=None):
     key = identity(root, schema)
     require(sql(f"SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE BINARY SCHEMA_NAME='{schema}'") == schema,
             "Missing schema")
+    checking("vault")
     for folder in (VAULT.parent, VAULT):
         folder.mkdir(exist_ok=True, mode=0o700)
         require(folder.resolve() == folder and folder.stat().st_uid == 0 and not folder.stat().st_mode & 0o022,
@@ -146,12 +152,14 @@ def database(task, project, program, schema=None):
     if paired:
         # Rebuilt releases are dispatched as administrator jobs, even on a
         # site that has never run a deployment through the owner account.
+        checking("deployment_lock")
         name = hashlib.sha256(root.encode()).hexdigest()[:16] + ".lock"
         path = Path("/var/lib/harbor/jobs") / name
         require(path.resolve(strict=True) == path and path.is_file() and not path.stat().st_uid
                 and not path.stat().st_mode & 0o022, "Check the deployment lock")
         deployment_lock = path.open("rb")
         fcntl.flock(deployment_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    checking("receipt")
     file = VAULT / (key + ".json")
     record = dict(schema=schema, root=root, owner=owner, runtime=[key, secrets.token_hex(24)+"aA9!"],
                   migration=[key+"_ddl", secrets.token_hex(24)+"aA9!"])
@@ -167,10 +175,15 @@ def database(task, project, program, schema=None):
             "--regid="+str(account.pw_gid), "--init-groups", "--", "/usr/bin/python3", "-IB", "-c", program],
             input=json.dumps(payload), text=True, capture_output=True, timeout=600,
             env=dict(HOME=account.pw_dir, USER=owner, PATH="/usr/local/bin:/usr/bin:/bin", LC_ALL="C.UTF-8"))
+        if mode == "verify_pair" and result.returncode == 43:
+            step = result.stdout.strip()
+            if re.fullmatch(r"generation|health|(current|previous)_(revision|storage|cache|connection)", step):
+                checking(step)
         if task == "db-verify" and mode == "verify" and result.returncode == 42:
             print("HARBOR_DB_ENVIRONMENT_MISMATCH", flush=True)
         require(result.returncode == 0, "Owner check failed at "+mode+". Inspect shared files, cache and health.")
         return json.loads(result.stdout)
+    checking("workers")
     if task!="db-recover": supervisor(project)
     print("Linked processes",project.get("workers", []))
     print("Commit",project["revision"])
@@ -187,6 +200,7 @@ def database(task, project, program, schema=None):
         else:
             print("No application edits.")
     else:
+        checking("current_accounts")
         require(file.exists(), "Stage first")
         if task != "db-recover":
             verify_accounts(record)
@@ -205,6 +219,7 @@ def database(task, project, program, schema=None):
         confirmation = task+" "+schema
         require(input("Type "+confirmation+" to continue · ") == confirmation, "Cancelled")
     if paired:
+        checking("pair")
         previous = project["previousSchema"]
         require(re.fullmatch("hbnew[a-f0-9]{16}", schema) and record["state"] == "verified",
                 "Review rebuilt schema")
@@ -219,7 +234,9 @@ def database(task, project, program, schema=None):
             require((old["root"],old["owner"],old["schema"],old["runtime"][0],old["migration"][0])
                     == (root,owner,previous,old_key,old_key+"_ddl") and old["state"]=="verified",
                     "Review retained accounts")
+            checking("previous_accounts")
             verify_accounts(old)
+        checking("release_pair")
         stamp = child("verify_pair", storage=record["storage"],
                       previousStorage=record["previousStorage"] if previous!=schema else record["storage"],
                       currentUser=key, previousUser=old_key)
@@ -245,6 +262,7 @@ def database(task, project, program, schema=None):
         record["state"] = "recovered"
     elif task == "db-verify":
         if not paired:
+            checking("release")
             child("verify", credentials=record["runtime"])
         record["state"] = "verified"
     elif task=="db-migrate":

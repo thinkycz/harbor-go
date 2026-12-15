@@ -225,6 +225,10 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 		}
 		if q.Tool == "plan_admin_action" && a.Task == "db-verify" {
 			e = commands.VerifyDatabase(ctx, s.ID, p.ID, a.DatabaseCheckDigest)
+			var stage services.DatabaseStage
+			if errors.As(e, &stage) && stage.Valid() {
+				return nil, stage
+			}
 			if errors.Is(e, services.ErrDatabaseLayout) || errors.Is(e, commands.ErrDatabaseChanged) || errors.Is(e, actions.ErrBusy) || errors.Is(e, services.ErrLocked) {
 				return nil, e
 			}

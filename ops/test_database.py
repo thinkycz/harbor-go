@@ -84,3 +84,14 @@ class AccountTests(unittest.TestCase):
                 p["legacyRevision"]="drift"
                 with self.assertRaises(ValueError):
                     database_owner.retained_checkout(p,root,legacy/".env")
+
+class VerificationDiagnostics(unittest.TestCase):
+    def test_owner_failure_only_reports_stage(self):
+        import io
+        from contextlib import redirect_stdout
+        output=io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+            with database_owner.verification_step("previous_connection"):
+                raise ValueError("private application error")
+        self.assertEqual(result.exception.code, 43)
+        self.assertEqual(output.getvalue(), "previous_connection\n")
