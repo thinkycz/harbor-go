@@ -181,7 +181,14 @@ def validate():
                 "Database already exists.",
             )
     else:
-        require(json.loads((metadata / "plan.json").read_text()) == spec, "The original plan changed.")
+        saved = json.loads((metadata / "plan.json").read_text())
+        if saved != spec:
+            require(phase == "finish" and spec.get("profile") == "laravel-production-v1"
+                    and spec.get("mailpit") is True and saved.get("mailpit", False) is False
+                    and dict(saved, mailpit=True) == spec
+                    and not any(os.path.lexists(x) for x in (metadata / "environment", metadata / "preview.curl",
+                                                            root / "shared/.env", root / "current", site, enabled)),
+                    "The original plan changed.")
     reply["message"] = "Dependencies and paths checked."
 
 
@@ -266,8 +273,16 @@ def setup():
     service_env=""
     preview = ""
     if spec.get("profile"):
-        values = args["values"]
-        extra = production_values(values, spec.get("invoiceBackup"))
+        if spec.get("mailpit"):
+            extra = mailpit_defaults(spec, args.get("backup", ""))
+            plan = metadata / "plan.json"
+            if json.loads(plan.read_text()) != spec:
+                write_once(metadata / "plan.before-mailpit.json", plan.read_text())
+                with tempfile.NamedTemporaryFile("w", dir=metadata, delete=False) as updated:
+                    json.dump(spec, updated)
+                os.replace(updated.name, plan)
+        else:
+            extra = production_values(args["values"], spec.get("invoiceBackup"))
         if (metadata / "preview.curl").exists():
             require(json.loads((metadata / "preview.curl").read_text().split("=",1)[1]) == "preview:"+args["preview"],
                     "Resume with the original preview password.")
@@ -290,8 +305,12 @@ def setup():
         fcntl.flock(install_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     for name in ("mailpit","meilisearch"):
         if spec.get(name):
-            require(kind=="Laravel PHP" and spec.get("environment") in ("development","staging"),"Check site environment.")
-            service_env+=install_service(metadata,owner,name)
+            require(kind == "Laravel PHP" and (spec.get("environment") in ("development", "staging") or
+                    (name == "mailpit" and preview and spec.get("profile") == "laravel-production-v1")), "Check site environment.")
+            addon_env = install_service(metadata,owner,name)
+            if name == "mailpit" and preview:
+                addon_env = addon_env.removeprefix("MAIL_MAILER=smtp\n")
+            service_env += addon_env
             completed.append(name+" verified")
     if kind.startswith("Laravel"):
         for sub in ["app/public", "framework/cache/data", "framework/sessions", "framework/views", "logs"]:
@@ -437,7 +456,12 @@ def setup():
             (metadata / "site.sha256").write_text(hashlib.sha256(site.read_bytes()).hexdigest())
         write_once(metadata / "tls", "ready")
     if spec["tls"]:
+        try:
+            enroll_certificate(domain, renewal_hook)
+        except Exception:
+            raise Problem("TLS issued. Review Certbot enrollment and the served certificate before resuming.")
         completed.append("TLS setup recorded")
+        completed.append("Certificate enrolled and verified")
     if spec["workers"]:
         binary = (
             "/usr/bin/php" + spec["php"] + " artisan queue:work"

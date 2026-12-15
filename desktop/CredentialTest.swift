@@ -25,6 +25,12 @@ struct CredentialTest {
     defer { context.invalidate() }
     guard try item.read(context: context) == first, try other.read() == nil else { fatalError("Incorrect scope") }
     guard try item.readSilently() == first else { fatalError("Noninteractive read failed") }
+    let site = SudoCredential(site: true, account: item.account, store: keychain)
+    let secret = try site.siteSecret()
+    try site.save(second)
+    guard secret.count == 64, try site.siteSecret() == secret, try item.read() == first else {
+      fatalError("Site secrets must be isolated and stable")
+    }
     try item.save(second)
     guard try item.read() == second else { fatalError("Update failed") }
     try item.forget()

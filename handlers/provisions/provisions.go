@@ -90,11 +90,17 @@ func Detect(r *web.Request) *web.Response {
 		Environment string `json:"environment"`
 		PHP         string `json:"php"`
 		Profile     string `json:"profile"`
+		Automatic   bool   `json:"automatic"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	d, err := actions.DetectSelected(r, form.Path, s, "", form.Environment, form.PHP, form.Profile)
+	var d actions.Detection
+	if form.Automatic {
+		d, err = actions.DetectDefaults(r, form.Path, s, "")
+	} else {
+		d, err = actions.DetectSelected(r, form.Path, s, "", form.Environment, form.PHP, form.Profile)
+	}
 	if err != nil {
 		return web.Abort(422)
 	}

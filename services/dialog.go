@@ -33,7 +33,9 @@ func Dialog(ctx context.Context, title, body, kind string) ([]byte, error) {
 	if os.Getenv("HARBOR_DESKTOP") != "1" {
 		return nil, ErrLocked
 	}
-	if kind == "credential" {
+	if kind == "siteSecret" {
+		Stage(ctx, "Preparing private credentials in Keychain")
+	} else if kind == "credential" {
 		Stage(ctx, "Connecting with saved administrator access")
 	} else if kind == "secret" {
 		Milestone(ctx, "authentication", "Waiting for secure input on this Mac")
@@ -57,6 +59,9 @@ func Dialog(ctx context.Context, title, body, kind string) ([]byte, error) {
 		return nil, errors.New("review expired")
 	case reply := <-ch:
 		if len(reply) == 0 {
+			if kind == "siteSecret" {
+				return nil, errors.New("Site credential unavailable. Check Keychain access on this Mac.")
+			}
 			if kind == "credential" {
 				return nil, ErrLocked
 			}

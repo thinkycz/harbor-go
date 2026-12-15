@@ -84,6 +84,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                 compatibility?: Requirement[];
             }>('/servers/' + spec.serverId + '/detect', {
                 path: directory,
+                automatic: !refresh,
                 environment: refresh ? spec.environment : '',
                 php: refresh && spec.kind === 'Laravel PHP' ? spec.php : '',
                 profile: refresh ? spec.profile : '',
@@ -477,6 +478,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                                         set({
                                                             ...spec,
                                                             profile: e.target.checked ? 'laravel-production-v1' : '',
+                                                            mailpit: e.target.checked,
                                                             database: true,
                                                             tls: true,
                                                             scheduler: e.target.checked,
@@ -490,12 +492,13 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                                 Stage privately before public launch
                                             </span>
                                             <small>
-                                                Requires MySQL 8, dedicated Redis, SMTP, npm, a queue worker and a
-                                                scheduler. Choose PHP 8.3 for EasyInvoice. Credentials stay in native
-                                                dialogs.
+                                                Harbor sets up MySQL, dedicated Redis, a queue worker and a scheduler.
+                                                You can change these settings later.
                                             </small>
                                         </label>
                                     )}
+                                    {spec.profile &&
+                                        toggle('mailpit', 'Capture preview mail in Mailpit and generate credentials')}
                                     {['development', 'staging'].includes(spec.environment) && (
                                         <>
                                             {toggle('mailpit', 'Capture outgoing mail with Mailpit')}
@@ -619,9 +622,13 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                 )}
                                 {spec.profile && (
                                     <p>
-                                        Harbor will request SMTP settings and a password for the preview user on this
-                                        Mac.{' '}
-                                        {spec.invoiceBackup && 'Prepare your backup encryption key and mounted mirror.'}{' '}
+                                        {spec.mailpit
+                                            ? 'Mail stays in the private inbox. Harbor saves generated credentials on this Mac. Configure external delivery before public launch.'
+                                            : 'Enter SMTP settings and a preview password privately on this Mac.'}{' '}
+                                        {spec.invoiceBackup &&
+                                            (spec.mailpit
+                                                ? 'Off-site recovery still needs a verified mirror.'
+                                                : 'Prepare your backup encryption key and mounted mirror.')}{' '}
                                         {spec.workerScript && 'Worker uses provision/supervisor/default.sh.'}{' '}
                                         {spec.schedulerScript && 'Scheduler uses provision/crontab/scheduler.sh.'}
                                     </p>

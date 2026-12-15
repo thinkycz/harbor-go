@@ -198,7 +198,7 @@ def verify(port=None):
         key = project["settings"]["provision"]
         if not re.fullmatch("[0-9a-f]{32}", key):
             raise ValueError()
-        if (Path("/etc/nginx/harbor") / (owner+".access")).read_text():
+        if (Path("/etc/nginx/harbor") / (owner+".access")).read_text().startswith("auth_basic "):
             args[2:2] = ["--config", "/var/lib/harbor/projects/"+key+"/preview.curl"]
     for _ in range(10):
         check = subprocess.run(args, capture_output=True, text=True)
@@ -400,6 +400,21 @@ try:
                     supervisor_command(link.split(":", 1)[1], preflight=True)
     result["previous"] = str(prior or "")
     step(stage, "Verified enabled site and linked workers")
+    provision = project["settings"].get("provision", "")
+    if not owner_mode and cfg.get("scheme") == "https" and re.fullmatch("[0-9a-f]{32}", provision) and not args.get("rollback"):
+        metadata = Path("/var/lib/harbor/projects") / provision
+        if (metadata / "tls").is_file():
+            stage = "Verify certificate enrollment"
+            saved = json.loads((metadata / "plan.json").read_text())
+            if not saved.get("tls") or any(saved[k] != project[k] for k in ("owner", "domain", "root")):
+                raise ValueError()
+            write("running", "Running · " + stage)
+            with open("../nginx.lock", "a") as enrollment_lock:
+                fcntl.flock(enrollment_lock, fcntl.LOCK_EX)
+                if review_site() != mapping:
+                    raise ValueError()
+                enroll_certificate(domain, renewal_hook)
+            step(stage)
     if switch_schema or rebuilt:
         stage = "Check retained database and release pairing"
         if (owner_mode or not prior or proxy or project["kind"]!="Laravel PHP" or cfg.get("migrate")

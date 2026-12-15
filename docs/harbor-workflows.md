@@ -184,20 +184,33 @@ Site files are retained as manual backups. Use Backups to restore a separate enc
 
 Use an existing, connected administrator account. Ubuntu 26.04 supports reviewed software installation on amd64 and arm64. Fresh bootstrap remains limited to the versions in the SSH hosting guide. To install PHP 8.5 alongside 8.4, first verify that `update-alternatives --query php` reports `Status: manual` and `Value: /usr/bin/php8.4`. Review `php8.5` for the full runtime or `php8.5-fpm` for just the pool and its dependencies. Harbor checks the selected CLI before and after installation. If `/run/php/php-fpm.sock` points to another running pool in automatic mode, the review includes switching that socket to manual selection at its existing path. Harbor leaves the CLI selection mode alone. For each simulation and install, Harbor uses temporary APT preferences to exclude Apache and other PHP 8 minors and keep installed `php-common` and `php-json` versions. If no compatible packages exist, the plan stops without changing repository settings. Plans can include forward updates to matching PHP builds for the secondary runtime while its FPM service is inactive. Removals, unrelated upgrades and changes to other PHP versions remain blocked.
 
-In Add Website detect the published checkout, choose Production, specify the PHP minor and select **Stage privately before public launch**. The equivalent repository defaults are optional.
+In Add Website, detect the published checkout. Harbor preselects compatible private preview settings for eligible production projects. To pin choices in the repository, use the optional settings below.
 
 ```yaml
 version: 1
 profile: laravel-production-v1
 environment: production
-php: 8.3
+php: 8.5
+mailpit: true
 workers: 1
 scheduler: true
 ```
 
-For MCP pass the same `php` and `profile` to `check_project_compatibility` and `plan_provision`. Review the returned blockers individually. Use `plan_runtime_action` with `action=start` for an installed inactive FPM unit, and `plan_software_install` for missing packages. Refresh inventory and check again. Register the public deploy key after approval and resume with the original options and provisionId. Inspect `get_provision_status` for the deployment operation and project ID. Never repeat an uncertain operation.
+For manual MCP plans pass the same `php` and `profile` to `check_project_compatibility` and `plan_provision`. Review the returned blockers individually. Use `plan_runtime_action` with `action=start` for an installed inactive FPM unit, and `plan_software_install` for missing packages. Refresh inventory and check again. Register the public deploy key after approval and resume with the original options and provisionId. Inspect `get_provision_status` for the deployment operation and project ID. Never repeat an uncertain operation.
 
 The profile requires Composer 2, both Composer and npm lockfiles, Node 22.12 or later, MySQL 8 and Redis. Harbor creates an authenticated loopback Redis instance with append-only persistence, a dedicated database and a private shared environment. The build uses npm ci with development dependencies and install-links, validates the configuration and leaves migrations to the release runner. Harbor recognizes provision/supervisor/default.sh and provision/crontab/scheduler.sh. Inspect these scripts and dependency hooks before approval. The worker timeout is 300 seconds and the Redis retry interval must exceed it.
+
+## Deploy with defaults
+
+Use `plan_autodeploy` with a checkout `path` and optional `domain` and `serverId`. Harbor matches repository and branch against saved sites and unfinished provisions. For new domains it can match DNS to a registered server. Ambiguous matches, missing hostnames and uncertain outcomes stop planning. Existing sites keep their configuration. An already deployed revision goes to verification.
+
+For new production Laravel PHP sites with Composer and npm locks, Harbor selects the private profile, compatible PHP, MySQL, persistent Redis, a worker, a scheduler and authenticated Mailpit. Explicit repository choices take priority. The Desktop Detect action uses the same starter settings. Mail stays on the server. Find the preview user’s generated password and supported backup key in macOS Keychain under Harbor and the domain. Retain the backup key independently. Local encrypted account backups do not establish off-site recovery.
+
+Execute one ticket at a time using the server’s trust policy. Wait for fresh inventory after installing software and call the planner again. After registering a read-only deploy key, reuse the same request to finish. Follow the deployment operation and check authenticated health and revision through `get_launch_readiness`. Public launch remains separate.
+
+Use `plan_project_configuration` while restricted with `group` set to `mail` for SMTP, `identity` for application and sender names and sender address, or `mirror` for a mounted backup destination. Only the chosen group changes. Omitting the group keeps the full manual update flow.
+
+### Manual setup
 
 Enter SMTP and application settings only in Harbor's native dialogs. Save the preview password in your password manager and use the username **preview** over HTTPS. Applications declaring INVOICE_BACKUP_PASSWORD in config/filesystems.php require the independently retained encryption password and a writable mounted mirror directory with an empty .easyinvoice-backup-volume marker. Provision the mount separately. A mounted directory alone cannot prove off-site replication.
 
@@ -207,4 +220,4 @@ Test registration and queued mail, guest invoices, PDF access from a second brow
 
 ### Disposable verification
 
-Run `bash scripts/acceptance.sh ubuntu-26.04` for the existing-host probe, PHP-FPM installation and startup, dedicated Redis persistence and preview authentication. Run `bash scripts/invoice-lab.sh /absolute/path/to/easyinvoice` with the original EasyInvoice v1 checkout on an ARM64 Mac for the PHP 8.3 release. This uses a local Git bundle, synthetic secrets, a temporary mirror, local SMTP capture and an isolated test certificate. Real DNS, provider deploy-key registration, public certificate issuance and an off-site restore remain owner checks.
+Run `bash scripts/acceptance.sh ubuntu-26.04` for the existing-host probe, PHP-FPM installation and startup, dedicated Redis persistence and preview authentication. Run `bash scripts/invoice-lab.sh /absolute/path/to/easyinvoice` with the original EasyInvoice v1 checkout on an ARM64 Mac for the PHP 8.5 release. The default fixture verifies Mailpit, a local encrypted backup and an identity-only update. Set `HARBOR_INVOICE_CAPTURE=0` for the manual SMTP, mirrored backup and launch fixture. Both use a local Git bundle, synthetic secrets and an isolated test certificate. Real DNS, provider deploy-key registration, public certificate issuance and an off-site restore remain owner checks.

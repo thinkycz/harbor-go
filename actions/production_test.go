@@ -3,6 +3,7 @@ package actions
 import (
 	"app/models"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,12 +105,16 @@ func TestDisposableProductionRelease(t *testing.T) {
 	if path == "" || !strings.HasPrefix(os.Getenv("LIMA_HOME"), "/tmp/harbor-invoice.") {
 		t.Skip("requires isolated production guest")
 	}
-	d, err := detectSite(path, models.Server{ID: 1}, "invoice.test", "production", "8.3", ProductionProfile)
-	if err != nil || !ValidSite(d.Spec) || d.Revision != "5531664ba038d40ec89fdf59db8b3fcb60b3fc82" || !d.Spec.InvoiceBackup {
+	d, err := detectSite(path, models.Server{ID: 1}, "invoice.test", "production", "8.5", ProductionProfile)
+	if err != nil || !ValidSite(d.Spec) || d.Revision != "8dca1305de4e634039d75b4a1185a0c5327ba33b" || !d.Spec.InvoiceBackup {
 		t.Fatal(d, err)
 	}
 	spec := d.Spec
 	spec.Node = "22"
+	spec.Mailpit = os.Getenv("HARBOR_INVOICE_CAPTURE") == "1"
+	if spec.Mailpit {
+		spec.Name = d.appName
+	}
 	spec.Repo = "/tmp/invoice.git"
 	token := strings.Repeat("b", 32)
 	vm := func(source string) string {
@@ -130,7 +135,11 @@ func TestDisposableProductionRelease(t *testing.T) {
 	}
 	for _, phase := range []string{"prepare", "finish"} {
 		data := map[string]any{"phase": phase, "token": token, "revision": d.Revision, "spec": spec, "preview": "private-preview-password", "values": map[string]string{"APP_NAME": "EasyInvoice", "MAIL_HOST": "127.0.0.1", "MAIL_PORT": "1025", "MAIL_USERNAME": "fixture", "MAIL_PASSWORD": "test", "MAIL_FROM_ADDRESS": "billing@example.test", "MAIL_FROM_NAME": "Billing", "INVOICE_BACKUP_PASSWORD": strings.Repeat("x", 40), "INVOICE_BACKUP_MIRROR": "/mnt/mirror"}}
-		out := vm(encode(data) + nginxHelper + "\n" + mysqlHelper + "\n" + productionScript + "\n" + provisionScript)
+		if spec.Mailpit {
+			delete(data, "values")
+			data["backup"] = strings.Repeat("a", 64)
+		}
+		out := vm(encode(data) + nginxHelper + "\n" + mysqlHelper + "\n" + addonScript + "\n" + productionScript + "\n" + provisionScript)
 		var res Preparation
 		if json.Unmarshal([]byte(out), &res) != nil || !res.OK {
 			t.Fatal(phase, out)
@@ -153,6 +162,64 @@ Path('input.json').write_text(json.dumps(args))
 	var result outcome
 	if json.Unmarshal([]byte(out), &result) != nil || result.Status != "success" || result.Revision != d.Revision {
 		t.Fatal(out)
+	}
+	if spec.Mailpit {
+		data := map[string]any{"action": "status", "owner": spec.Owner, "token": token, "root": spec.Root, "current": result.Candidate, "domain": spec.Domain, "revision": d.Revision, "keys": configurationKeys(true)}
+		out = vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
+		var state ProductionStatus
+		if json.Unmarshal([]byte(out), &state) != nil || !state.PreviewVerified || state.Access != "private" || state.Revision != d.Revision || !strings.Contains(out, "Mailpit captures") || !strings.Contains(out, "off-site mount") || strings.Contains(out, "Verify HTTPS") {
+			t.Fatal(out)
+		}
+		vm(`
+import subprocess,time,base64,urllib.request,zipfile
+from pathlib import Path
+info=json.loads((Path('/var/lib/harbor/projects')/('b'*32)/'mailpit.json').read_text())
+req=urllib.request.Request('http://127.0.0.1:%s/api/v1/messages'%info['port'])
+req.add_header('Authorization','Basic '+base64.b64encode(('harbor:'+info['key']).encode()).decode())
+def send():
+    php = r"""
+require 'vendor/autoload.php';
+$app = require 'bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+Illuminate\Support\Facades\Mail::raw("fixture",function($mail){ $mail->to('guest@example.test')->subject('Fixture'); });
+dispatch(new App\Jobs\AccountBackupJob());
+"""
+    subprocess.run(['runuser','-u','easyinvoice','--','php8.5','-r',php],cwd='/var/www/easyinvoice/easyinvoice/current',check=True,timeout=30)
+send()
+for _ in range(30):
+    archives=list(Path('/var/www/easyinvoice/easyinvoice/shared/storage/backups').glob('accounts-*.zip'))
+    if archives and json.load(urllib.request.urlopen(req,timeout=3))['total']>0:
+        with zipfile.ZipFile(archives[0]) as z:
+            assert z.infolist() and all(item.flag_bits&1 for item in z.infolist())
+        break
+    time.sleep(1)
+else:
+    raise RuntimeError("Missing captured mail or encrypted local backup")
+`)
+		data["action"] = "configure"
+		data["group"] = "identity"
+		data["values"] = map[string]string{"APP_NAME": "Billing Suite", "MAIL_FROM_NAME": "Billing Team", "MAIL_FROM_ADDRESS": "billing@example.test"}
+		out = vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
+		if json.Unmarshal([]byte(out), &state) != nil || state.Access != "private" || !strings.Contains(out, "Mailpit captures") {
+			t.Fatal(out)
+		}
+		vm(`
+from pathlib import Path
+env=Path("/var/www/easyinvoice/easyinvoice/shared/.env").read_text()
+assert 'APP_NAME="Billing Suite"' in env
+assert 'INVOICE_BACKUP_PASSWORD="'+'a'*64+'"' in env
+assert 'MAIL_HOST=127.0.0.1' in env and 'LOG_CHANNEL="daily"' in env
+`)
+		for _, action := range []string{"launch", "open_preview", "status", "restrict"} {
+			data["action"] = action
+			out = vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
+			var access ProductionStatus
+			public := action == "open_preview" || action == "status"
+			if json.Unmarshal([]byte(out), &access) != nil || access.Attested || !access.PreviewVerified || !access.CapturedMail || access.PublicPreview != public || (access.Access == "public") != public || len(access.Blockers) == 0 {
+				t.Fatal(action, out)
+			}
+		}
+		return
 	}
 	vm(`
 import socketserver, threading, subprocess
@@ -188,7 +255,7 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 Illuminate\Support\Facades\Mail::raw("fixture",function($mail){ $mail->to('guest@example.test')->subject('Fixture'); });
 dispatch(new App\Jobs\AccountBackupJob());
 """
-    subprocess.run(['runuser','-u','easyinvoice','--','php8.3','-r',php],cwd='/var/www/easyinvoice/easyinvoice/current',check=True,timeout=30)
+    subprocess.run(['runuser','-u','easyinvoice','--','php8.5','-r',php],cwd='/var/www/easyinvoice/easyinvoice/current',check=True,timeout=30)
     assert delivered.wait(3)
 import time
 for _ in range(25):
@@ -216,6 +283,102 @@ else:
 		var state ProductionStatus
 		if json.Unmarshal([]byte(out), &state) != nil || strings.Contains(out, "private-value-after-update") || (len(state.Blockers) > 0) != (action == "blocked" || action == "failedProbe") || state.Revision != d.Revision || (state.Access == "public") != (action == "launch") {
 			t.Fatal(action, out)
+		}
+	}
+}
+
+func TestMailpitPrivatePreview(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	spec := models.Plan{Kind: "Laravel PHP", Profile: ProductionProfile, Environment: "production", Domain: "billing.test", Owner: "billing", Root: "/var/www/billing/billing", Repo: "git@github.com:example/billing.git", Branch: "main", Revision: strings.Repeat("a", 40), Name: "billing", PHP: "8.5", Database: true, TLS: true, Scheduler: true, Workers: 1, Instances: 1, PackageManager: "npm"}
+	captured := spec
+	captured.Mailpit = true
+	if !ValidSite(captured) || !MatchesPreparedSite(spec, captured) || MatchesPreparedSite(captured, spec) {
+		t.Fatal("mail capture review")
+	}
+	changed := captured
+	changed.Revision = strings.Repeat("b", 40)
+	if MatchesPreparedSite(spec, changed) {
+		t.Fatal("revision change")
+	}
+	python(t, productionScript+`
+spec = dict(name="EasyInvoice", owner="easyinvoice", domain="invoice.test", environment="production",profile="laravel-production-v1",invoiceBackup=True)
+env = mailpit_defaults(spec,"a"*64)
+assert 'APP_NAME="EasyInvoice"' in env and 'MAIL_FROM_ADDRESS="noreply@invoice.test"' in env
+assert "INVOICE_BACKUP_PASSWORD=" in env and "INVOICE_BACKUP_MIRROR" not in env
+assert "MAIL_PASSWORD" not in env and 'LOG_CHANNEL="daily"' in env
+assert production_values(dict(INVOICE_BACKUP_MIRROR="/mnt/site"),True,"mirror") == 'INVOICE_BACKUP_MIRROR="/mnt/site"\n'
+for patch in (dict(INVOICE_BACKUP_PASSWORD="x"*40), dict(APP_KEY="x")):
+    try:
+        production_values(patch,True,"mirror")
+        raise AssertionError()
+    except ValueError:
+        pass
+try:
+    mailpit_defaults(spec,"")
+    raise AssertionError()
+except ValueError:
+    pass
+`)
+}
+
+func TestPreparedMailpitTransition(t *testing.T) {
+	saved, err := jsonv2.Marshal(models.Plan{Profile: ProductionProfile, Revision: strings.Repeat("a", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, validation, ok := strings.Cut(provisionScript, "        saved = json.loads((metadata / \"plan.json\").read_text())")
+	if !ok {
+		t.Fatal("missing saved plan check")
+	}
+	validation, _, _ = strings.Cut(validation, "    reply[\"message\"]")
+	python(t, `
+import json, os, tempfile
+from pathlib import Path
+saved = json.loads('`+string(saved)+`')
+def require(test, message):
+    assert test, message
+def validate(spec, phase="finish"):
+    if True:
+`+validation+`
+with tempfile.TemporaryDirectory() as work:
+    metadata = root = Path(work)
+    site, enabled = root/"nginx",root/"enabled"
+    target = dict(saved, mailpit=True)
+    validate(target)
+    def reject(spec):
+        try:
+            validate(spec)
+        except AssertionError:
+            return
+        raise AssertionError("unsafe transition")
+    reject(dict(target, revision="b"*40))
+    saved.pop("mailpit",None)
+    validate(target)
+    (root/"current").symlink_to("missing")
+    reject(target)
+`)
+}
+
+func TestPublicPreviewReview(t *testing.T) {
+	p := models.Project{Domain: "invoice.test"}
+	state := ProductionStatus{Access: "private", Revision: strings.Repeat("a", 40), CapturedMail: true, PreviewVerified: true, Blockers: []string{"Off-site backup missing"}, Checks: []string{"Registration"}}
+	if summary, err := ProductionReview(p, "open_preview", state); err != nil || !strings.Contains(summary, "Anyone") || !strings.Contains(summary, state.Blockers[0]) {
+		t.Fatal(summary, err)
+	}
+	if _, err := ProductionReview(p, "launch", state); err == nil {
+		t.Fatal("Production launch must still be blocked")
+	}
+	for _, change := range []func(*ProductionStatus){
+		func(s *ProductionStatus) { s.PreviewVerified = false },
+		func(s *ProductionStatus) { s.CapturedMail = false },
+		func(s *ProductionStatus) { s.Revision = "" },
+		func(s *ProductionStatus) { s.Access = "public" },
+	} {
+		invalid := state
+		change(&invalid)
+		if _, err := ProductionReview(p, "open_preview", invalid); err == nil {
+			t.Fatal(invalid)
 		}
 	}
 }

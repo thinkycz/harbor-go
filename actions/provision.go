@@ -18,11 +18,18 @@ import (
 	"go.laravel.com/model"
 
 	"app/models"
+	"app/ops"
 	"app/services"
 )
 
 //go:embed remote/provision.py
-var provisionScript string
+var provisionBody string
+
+//go:embed remote/enroll.py
+var enrollment string
+
+var enrollmentScript = enrollment + "\nrenewal_hook = " + strconv.Quote(ops.RenewalHook) + "\n"
+var provisionScript = enrollmentScript + provisionBody
 
 type Preparation struct {
 	Completed   []string `json:"completed,omitempty"`
@@ -60,6 +67,14 @@ func validPlan(p models.Plan) bool {
 	return false
 }
 
+// Only mail capture can be added between key preparation and private staging.
+func MatchesPreparedSite(saved, requested models.Plan) bool {
+	if requested.Profile == ProductionProfile && requested.Mailpit && validPlan(requested) {
+		saved.Mailpit = true
+	}
+	return saved == requested
+}
+
 func Provision(ctx context.Context, s models.Server, spec models.Plan, id int64, phase string) (Preparation, error) {
 	return ProvisionPinned(ctx, s, spec, id, phase, "", GitHost{})
 }
@@ -78,9 +93,12 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 			return Preparation{Message: "Already provisioned."}, nil
 		}
 		if revision != "" && spec != attempt.Spec.V {
-			return Preparation{Message: "Plan changed"}, nil
+			if phase != "finish" || !MatchesPreparedSite(attempt.Spec.V, spec) {
+				return Preparation{Message: "Plan changed"}, nil
+			}
+		} else {
+			spec = attempt.Spec.V
 		}
-		spec = attempt.Spec.V
 		op, err = model.Find[models.Operation](ctx, attempt.OperationID)
 		if err != nil {
 			return Preparation{}, err
@@ -144,20 +162,35 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 		if services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return res, services.ErrLocked
 		}
-		values, e := privateValues(ctx, spec.Domain, spec.InvoiceBackup)
-		if e != nil {
-			return res, e
+		if spec.Mailpit {
+			preview, e := previewSecret(ctx, attempt, "preview")
+			if e != nil {
+				return res, e
+			}
+			payload["preview"] = preview
+			if spec.InvoiceBackup {
+				key, e := previewSecret(ctx, attempt, "backup")
+				if e != nil {
+					return res, e
+				}
+				payload["backup"] = key
+			}
+		} else {
+			values, e := privateValues(ctx, spec.Domain, configurationKeys(spec.InvoiceBackup))
+			if e != nil {
+				return res, e
+			}
+			password, e := services.Dialog(ctx, "Private preview · "+spec.Domain, "Save a password for the preview user. Enter 16–128 letters, digits or . _ ~ - from your password manager.", "secret")
+			if e != nil {
+				return res, e
+			}
+			defer clear(password)
+			if !regexp.MustCompile(`^[a-zA-Z0-9._~-]{16,128}$`).Match(password) {
+				return res, fmt.Errorf("Invalid preview password format")
+			}
+			payload["preview"] = string(password)
+			payload["values"] = values
 		}
-		password, e := services.Dialog(ctx, "Private preview · "+spec.Domain, "Save a password for the preview user. Enter 16–128 letters, digits or . _ ~ - from your password manager.", "secret")
-		if e != nil {
-			return res, e
-		}
-		defer clear(password)
-		if !regexp.MustCompile(`^[a-zA-Z0-9._~-]{16,128}$`).Match(password) {
-			return res, fmt.Errorf("Invalid preview password format")
-		}
-		payload["preview"] = string(password)
-		payload["values"] = values
 	}
 	err = privilegedWithin(ctx, s, mysqlHelper+"\n"+addonScript+"\n"+productionScript+"\n"+provisionScript, payload, &res, 10*time.Minute)
 	if err != nil {
@@ -186,6 +219,7 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 	op.Steps.V = append(op.Steps.V, models.Step{Name: phase, Status: op.Status, At: date.Now(ctx), Detail: res.Message})
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		if phase == "finish" && res.OK {
+			attempt.Spec.V = spec
 			p, settings := newProject(spec)
 			settings["expectedRevision"] = revision
 			p.Settings.V["provision"] = attempt.Token

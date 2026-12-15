@@ -177,7 +177,7 @@ func validRuntime(p models.Plan) bool {
 	}
 	switch p.Environment {
 	case "", "production":
-		return !p.Mailpit && !p.Meilisearch
+		return !p.Meilisearch && (!p.Mailpit || p.Profile == ProductionProfile)
 	case "development", "staging":
 		return p.Kind == "Laravel PHP" && p.Database
 	}

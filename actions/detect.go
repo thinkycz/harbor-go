@@ -13,7 +13,8 @@ import (
 
 type Detection struct {
 	Compatibility                                                               []Requirement `json:"compatibility,omitempty"`
-	fixedPHP                                                                    bool
+	fixedPHP, explicitMailpit, previewEligible                                  bool
+	appName                                                                     string
 	phpConstraint, nodeConstraint, nodeEngines, goConstraint, managerConstraint string
 	Provider                                                                    string      `json:"provider"`
 	DeployKeysURL                                                               string      `json:"deployKeysURL,omitempty"`
@@ -102,6 +103,9 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 		d.Requirements = []string{"Go build", "systemd", "Verify database, workers and scheduler"}
 	case read("artisan") != "" && strings.Contains(read("composer.json"), "laravel/framework"):
 		p.Kind = "Laravel PHP"
+		if m := regexp.MustCompile(`(?m)^APP_NAME=["']?([A-Za-z0-9][A-Za-z0-9 ._-]{0,79})["']?\r?$`).FindStringSubmatch(read(".env.example")); len(m) == 2 && m[1] != "Laravel" {
+			d.appName = m[1]
+		}
 
 		p.Database = true
 		d.Requirements = []string{"Composer", "PHP-FPM", "public/", "Verify database and queue requirements"}
@@ -170,6 +174,8 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 		if environment != "" {
 			p.Environment = environment
 		}
+		d.explicitMailpit = seen["mailpit"]
+		d.previewEligible = (p.Environment == "" || p.Environment == "production") && existsRegular(root, "composer.lock") && existsRegular(root, "package-lock.json") && (!seen["workers"] || p.Workers > 0) && (!seen["scheduler"] || p.Scheduler)
 		if !seen["mailpit"] {
 			p.Mailpit = p.Environment == "development" || p.Environment == "staging"
 		}

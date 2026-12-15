@@ -54,6 +54,20 @@ if (!$app["redis"]->connection()->ping()) exit(1);
 php artisan storage:link --force`
 }
 
+func previewSecret(ctx context.Context, draft models.Provision, purpose string) (string, error) {
+	spec := draft.Spec.V
+	scope := fmt.Sprintf("%s · %d · %s · %s", spec.Domain, draft.ServerID, draft.Token, purpose)
+	value, err := services.Dialog(ctx, scope, "", "siteSecret")
+	if err != nil {
+		return "", err
+	}
+	defer clear(value)
+	if !regexp.MustCompile("^[0-9a-f]{64}$").Match(value) {
+		return "", errors.New("Invalid saved site credential")
+	}
+	return string(value), nil
+}
+
 func configurationKeys(invoice bool) []string {
 	keys := []string{"APP_NAME", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME"}
 	if invoice {
@@ -62,9 +76,25 @@ func configurationKeys(invoice bool) []string {
 	return keys
 }
 
-func privateValues(ctx context.Context, domain string, invoice bool) (map[string]string, error) {
+func ConfigurationGroup(group string, invoice bool) ([]string, error) {
+	switch group {
+	case "":
+		return configurationKeys(invoice), nil
+	case "mail":
+		return []string{"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD"}, nil
+	case "identity":
+		return []string{"APP_NAME", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME"}, nil
+	case "mirror":
+		if invoice {
+			return []string{"INVOICE_BACKUP_MIRROR"}, nil
+		}
+	}
+	return nil, errors.New("Unsupported configuration group for this site")
+}
+
+func privateValues(ctx context.Context, domain string, keys []string) (map[string]string, error) {
 	values := map[string]string{}
-	for _, key := range configurationKeys(invoice) {
+	for _, key := range keys {
 		kind := "input"
 		hint := "Enter " + key + " privately on this Mac."
 		if strings.HasSuffix(key, "PASSWORD") {
@@ -92,14 +122,17 @@ func privateValues(ctx context.Context, domain string, invoice bool) (map[string
 }
 
 type ProductionStatus struct {
-	Access     string   `json:"access"`
-	Revision   string   `json:"revision"`
-	Configured []string `json:"configured"`
-	Required   []string `json:"required"`
-	Blockers   []string `json:"blockers"`
-	Checks     []string `json:"ownerChecks"`
-	Attested   bool     `json:"attested"`
-	Next       string   `json:"nextAction"`
+	PublicPreview   bool     `json:"publicPreview"`
+	CapturedMail    bool     `json:"capturedMail"`
+	PreviewVerified bool     `json:"previewVerified"`
+	Access          string   `json:"access"`
+	Revision        string   `json:"revision"`
+	Configured      []string `json:"configured"`
+	Required        []string `json:"required"`
+	Blockers        []string `json:"blockers"`
+	Checks          []string `json:"ownerChecks"`
+	Attested        bool     `json:"attested"`
+	Next            string   `json:"nextAction"`
 }
 
 func ProductionReview(p models.Project, action string, status ProductionStatus) (string, error) {
@@ -112,6 +145,11 @@ func ProductionReview(p models.Project, action string, status ProductionStatus) 
 		return summary + "Replace private settings in native dialogs, rebuild cached configuration and restart workers. Keys: " + strings.Join(status.Required, ", "), nil
 	case "restrict":
 		return summary + "Require the original preview password for HTTPS access.", nil
+	case "open_preview":
+		if status.Access != "private" || !status.PreviewVerified || !status.CapturedMail || !shaPattern.MatchString(status.Revision) {
+			return "", errors.New("Verify private preview health and mail capture first")
+		}
+		return summary + "Remove the Harbor password. Anyone can access this preview, including registration. Mail stays in Mailpit. Production checks remain outstanding.\n" + strings.Join(status.Blockers, "\n"), nil
 	case "launch":
 		if status.Access != "private" || !shaPattern.MatchString(status.Revision) || len(status.Checks) == 0 || len(status.Blockers) > 0 {
 			return "", errors.New("Resolve production checks before opening traffic")
@@ -122,6 +160,10 @@ func ProductionReview(p models.Project, action string, status ProductionStatus) 
 }
 
 func Production(ctx context.Context, s models.Server, p models.Project, action, expected string) (ProductionStatus, error) {
+	return ProductionWithGroup(ctx, s, p, action, expected, "")
+}
+
+func ProductionWithGroup(ctx context.Context, s models.Server, p models.Project, action, expected, group string) (ProductionStatus, error) {
 	var out ProductionStatus
 	if p.ServerID != s.ID || p.Settings.V["profile"] != ProductionProfile || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(p.Settings.V["provision"]) {
 		return out, errors.New("Select a Harbor production profile")
@@ -138,18 +180,24 @@ func Production(ctx context.Context, s models.Server, p models.Project, action, 
 	}
 	invoice := p.Settings.V["invoiceBackup"] == "yes"
 	payload := map[string]any{"token": p.Settings.V["provision"], "root": p.Root, "owner": p.Owner, "domain": p.Domain, "current": p.Settings.V["current"], "revision": d.Revision, "action": action, "keys": configurationKeys(invoice)}
+	opening := action == "launch" || action == "open_preview"
 	if action != "status" {
-		if !slices.Contains([]string{"launch", "restrict", "configure"}, action) {
+		if !slices.Contains([]string{"launch", "open_preview", "restrict", "configure"}, action) {
 			return out, errors.New("Unsupported production action")
 		}
-		if action == "launch" && (expected != d.Revision || d.Status != "success") || action == "configure" && expected != "" && expected != d.Revision {
+		if opening && (expected != d.Revision || d.Status != "success") || action == "configure" && expected != "" && expected != d.Revision {
 			return out, errors.New("Release changed. Review production readiness again")
 		}
-		if action == "launch" && VerifyRoute(ctx, p, nil)["status"] != "401" {
+		if opening && VerifyRoute(ctx, p, nil)["status"] != "401" {
 			return out, errors.New("Private HTTPS access changed. Check production readiness again")
 		}
 		if action == "configure" {
-			values, e := privateValues(ctx, p.Domain, invoice)
+			keys, e := ConfigurationGroup(group, invoice)
+			if e != nil {
+				return out, e
+			}
+			payload["group"] = group
+			values, e := privateValues(ctx, p.Domain, keys)
 			if e != nil {
 				return out, e
 			}
@@ -167,17 +215,20 @@ func Production(ctx context.Context, s models.Server, p models.Project, action, 
 		return out, errors.New("Cannot confirm production state. Check the website mapping and Activity before retrying")
 	}
 	if d.Status != "success" || out.Revision != d.Revision {
+		out.PreviewVerified = false
 		out.Blockers = append(out.Blockers, "Verify the latest successful deployment and active revision.")
 	}
 	route := VerifyRoute(ctx, p, nil)
 	if out.Access == "private" && route["status"] != "401" || out.Access == "public" && route["state"] != "Healthy" {
-		if action == "launch" && out.Access == "public" {
+		out.PreviewVerified = false
+		if opening && out.Access == "public" {
 			payload["action"] = "restrict"
 			recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
 			if run(recovery) != nil || out.Access != "private" {
 				return ProductionStatus{}, errors.New("Public check failed. Preview protection unconfirmed. Inspect nginx immediately")
 			}
+			out.PreviewVerified = false
 		}
 		out.Blockers = append(out.Blockers, "Check the external HTTPS response and DNS.")
 	}
@@ -192,6 +243,11 @@ func Production(ctx context.Context, s models.Server, p models.Project, action, 
 	}
 	if len(out.Blockers) > 0 {
 		out.Next = "Resolve the blockers and check readiness again."
+	}
+	if out.PublicPreview && out.PreviewVerified {
+		out.Next = "Public preview verified. Mail stays in Mailpit. Restore private access before configuring production."
+	} else if out.PreviewVerified && len(out.Blockers) > 0 {
+		out.Next = "Private preview verified. Keep access restricted until the public launch checks pass."
 	}
 	return out, nil
 }

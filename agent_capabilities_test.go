@@ -371,7 +371,7 @@ func TestProductionProvisionProtocol(t *testing.T) {
 	if err != nil || args.PHP != "8.3" || args.Profile != actions.ProductionProfile {
 		t.Fatal(args, err)
 	}
-	for _, name := range []string{"plan_launch", "plan_restrict_access", "plan_project_configuration", "get_project_configuration_status", "get_launch_readiness"} {
+	for _, name := range []string{"plan_launch", "plan_open_preview", "plan_restrict_access", "plan_project_configuration", "get_project_configuration_status", "get_launch_readiness"} {
 		if _, err := parseToolArguments(name, json.RawMessage(`{"projectId":1,"password":"never"}`)); err == nil {
 			t.Fatal(name)
 		}

@@ -10,21 +10,43 @@ import time
 from pathlib import Path
 
 
-def production_values(values, invoice):
+def production_values(values, invoice, group=""):
     fields = {"APP_NAME", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD",
               "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME"}
     if invoice:
         fields.update(("INVOICE_BACKUP_PASSWORD", "INVOICE_BACKUP_MIRROR"))
+    if group == "mail":
+        fields = {"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD"}
+    elif group == "mirror" and invoice:
+        fields = {"INVOICE_BACKUP_MIRROR"}
+    elif group == "identity":
+        fields = {"APP_NAME", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME"}
+    elif group:
+        raise ValueError()
     if fields != set(values) or any(not v or len(v) > 1024 or re.search(r"[\x00-\x1f]", v) for v in values.values()):
         raise ValueError()
-    if not values["MAIL_PORT"].isdigit() or not 1 <= int(values["MAIL_PORT"]) <= 65535:
+    if "MAIL_PORT" in values and (not values["MAIL_PORT"].isdigit() or not 1 <= int(values["MAIL_PORT"]) <= 65535):
         raise ValueError()
-    if invoice and (len(values["INVOICE_BACKUP_PASSWORD"]) < 32 or not Path(values["INVOICE_BACKUP_MIRROR"]).is_absolute()):
+    if "INVOICE_BACKUP_PASSWORD" in values and len(values["INVOICE_BACKUP_PASSWORD"]) < 32:
+        raise ValueError()
+    if "INVOICE_BACKUP_MIRROR" in values and not Path(values["INVOICE_BACKUP_MIRROR"]).is_absolute():
         raise ValueError()
     # Double quotes protect spaces and escaped interpolation in phpdotenv.
     def quote(v):
         return '"' + v.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$') + '"'
     return "".join(k + "=" + quote(v) + "\n" for k, v in sorted(values.items()))
+
+
+def mailpit_defaults(spec, backup):
+    if spec.get("profile") != "laravel-production-v1" or spec.get("environment") != "production":
+        raise ValueError()
+    name = spec["name"] if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9 ._-]{0,99}", spec["name"]) else spec["owner"]
+    fields = {"LOG_DRIVER": "daily", "LOG_CHANNEL": "daily", "APP_NAME": name, "MAIL_FROM_NAME": name, "MAIL_FROM_ADDRESS": "noreply@" + spec["domain"]}
+    if spec.get("invoiceBackup"):
+        if not re.fullmatch("[a-f0-9]{64}", backup):
+            raise ValueError()
+        fields["INVOICE_BACKUP_PASSWORD"] = backup
+    return "".join(k + "=" + json.dumps(v) + "\n" for k, v in fields.items())
 
 
 def redis_ping(port, password):

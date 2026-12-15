@@ -13,3 +13,6 @@ var Retention string
 
 //go:embed migrations.py
 var Migrations string
+
+//go:embed renew.py
+var RenewalHook string

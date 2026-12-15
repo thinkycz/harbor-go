@@ -203,7 +203,7 @@ def existing_pool(unit):
 def php_build_update(target, package, change):
     # FPM and bundled extensions depend on the exact build of phpX.Y-common.
     suffix = package.partition("-")[2]
-    if suffix not in ("cli", "common", "opcache", "readline", "mbstring", "xml", "curl",
+    if suffix not in ("cli", "common", "phpdbg", "opcache", "readline", "mbstring", "xml", "curl",
                       "mysql", "sqlite3", "zip", "intl", "bcmath", "gd", "pgsql", "soap",
                       "gmp", "ldap", "bz2", "enchant", "pspell", "snmp", "tidy"):
         return False
@@ -217,11 +217,13 @@ def php_build_update(target, package, change):
     return True
 
 
-def php_preferences(target, installed):
+def php_preferences(target, installed, allow_common=False):
     excluded = ["apache2*", "libapache2-*"]
     excluded.extend(f"php8.{i}*" for i in range(10) if f"php8.{i}" != target)
     rules = []
     for package, version in re.findall(r"^(php-common|php-json) installed (\S+)$", installed, re.M):
+        if allow_common and package == "php-common":
+            continue
         rules.append(f"Package: {package}\nPin: version {version}\nPin-Priority: 1000")
         excluded.append(package)
     rules.append("Package: " + " ".join(excluded) + "\nPin: version *\nPin-Priority: -1")
@@ -243,7 +245,7 @@ def install_packages(apt, flag, cmd, preferences):
         return run(*apt, "-o", "Dir::Etc::preferences=" + temporary.name, flag, *cmd)
 
 
-def check_install(simulation, target, default, pinned):
+def check_install(simulation, target, default, pinned, allow_common=False):
     current = Path(default).name
     for line in simulation.splitlines():
         if line.startswith("Remv "):
@@ -263,7 +265,15 @@ def check_install(simulation, target, default, pinned):
                     raise SetupBlocked("A newer PHP CLI could change the default. Manually select the current PHP with update-alternatives --config php before retrying.")
         if not change.startswith("["):
             continue
-        if not (pinned and runtime == target and target != current and php_build_update(target, package, change)):
+        if allow_common and pinned and target == "php8.5" and current == "php8.4" and package == "php-common":
+            versions = re.match(r"\[(2:[^]]+)\] \((2:\S+)", change)
+            if not versions:
+                raise SetupBlocked("Cannot verify the shared php-common upgrade.")
+            try:
+                run("dpkg", "--compare-versions", versions[1], "lt", versions[2])
+            except subprocess.CalledProcessError:
+                raise SetupBlocked("Only a forward php-common upgrade is supported.")
+        elif not (pinned and runtime == target and target != current and php_build_update(target, package, change)):
             raise SetupBlocked("Package simulation would replace installed software. Review dependencies.")
         if run("systemctl", "show", "-P", "ActiveState", target + "-fpm") != "inactive":
             raise SetupBlocked("Package updates could affect a running PHP-FPM pool. Review the target runtime.")
@@ -444,23 +454,35 @@ def setup():
         if target:
             installed = run("dpkg-query", "-W", "-f=${Package} ${db:Status-Status} ${Version}\n")
             preferences = php_preferences(target, installed)
+        allow_common = False
         try:
-            simulation = install_packages(apt, "-s", cmd, preferences)
+            try:
+                simulation = install_packages(apt, "-s", cmd, preferences)
+            except subprocess.CalledProcessError:
+                if not (pinned and default_php == "/usr/bin/php8.4" and "php8.5-fpm" in items
+                        and re.search(r"^php-common installed ", installed, re.M)
+                        and re.search(r"^php-json installed ", installed, re.M)):
+                    raise
+                allow_common = True
+                preferences = php_preferences(target, installed, allow_common=True)
+                simulation = install_packages(apt, "-s", cmd, preferences)
         except subprocess.CalledProcessError:
             if target:
-                raise SetupBlocked(f"No compatible {target} package set without Apache, another PHP runtime or shared PHP upgrades. Check configured repositories for matching builds.")
+                raise SetupBlocked(f"No compatible {target} package set without Apache, another PHP runtime or blocked package changes. Check configured repositories for matching builds.")
             raise SetupBlocked("No installable package set. Check dependencies and configured package repositories.")
         if name == "base":
             simulation += "\n" + run(*apt, "-s", "upgrade")
         else:
-            check_install(simulation, target, default_php, pinned)
+            check_install(simulation, target, default_php, pinned, allow_common)
             if target and re.search(r"^Inst " + re.escape(target) + r"-fpm[: ]", simulation, re.M):
                 pool, pool_mode = existing_pool(target + "-fpm")
         plan = (
             "\n".join(line for line in simulation.splitlines() if line.startswith("Inst "))
             or "Packages already present"
         )
-        if preferences:
+        if allow_common:
+            plan += "\nAllow the listed shared php-common upgrade for PHP 8.5 FPM. This affects all PHP installations. Keep php-json pinned and exclude Apache."
+        elif preferences:
             plan += "\nUse only " + target + " without Apache or shared PHP upgrades."
         if default_php:
             plan += "\nKeep the current PHP CLI at " + default_php

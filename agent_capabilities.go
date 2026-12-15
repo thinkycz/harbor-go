@@ -63,7 +63,8 @@ func capabilityDescription(name string) string {
 		"get_provision_status":             "Inspect a saved website plan and the initial deployment without replaying it.",
 		"get_launch_readiness":             "Verify private HTTPS, active revision, dedicated Redis, workers, scheduler and configuration. Owner checks require personal review.",
 		"get_project_configuration_status": "List required and configured names only. Never request private values.",
-		"plan_project_configuration":       "Update private settings for a restricted website through native Mac dialogs. Rebuild configuration and restart workers.",
+		"plan_project_configuration":       "Update private settings through native Mac dialogs. Specify group mail, identity or mirror to change only that group and keep the backup password. Rebuild configuration and restart workers.",
+		"plan_open_preview":                "Explicitly allow public access without the Harbor password to a verified Mailpit preview. Keeps launch checks outstanding.",
 		"plan_launch":                      "Open traffic after successful automated checks and personal owner confirmation of all manual checks.",
 		"plan_restrict_access":             "Restore the production website's HTTPS preview password.",
 		"check_project_compatibility":      "Select php such as 8.3 and profile laravel-production-v1 to check a production Laravel application.",
@@ -80,6 +81,7 @@ func capabilityDescription(name string) string {
 		"get_recovery_report":            "Check the latest snapshot scope, key availability and restore verification. Verify environment and uploads separately.",
 		"get_observation_status":         "Read seven-day monitoring progress and the separate one-hour Harbor-offline review.",
 
+		"plan_autodeploy":            "Default deployment entry point. Match the checkout to an existing site or draft, or infer new settings. Execute the returned ticket once under server trust, follow operations and replan after prerequisites. Preserve later changes.",
 		"plan_provision":             "Select optional php and profile laravel-production-v1 for private production staging with persistent Redis, SMTP, worker and scheduler. Prepare a deploy key, then resume with the same arguments and provisionId after repository access is available. Follow a queued deployment with get_operation and verify_project.",
 		"plan_verify_backup":         "Use a snapshot from list_backups for this project with keyAvailable true. A successful test discards the temporary restore.",
 		"plan_fix":                   "Review certificate renewal testing or a due renewal. Check the operation and refreshed certificate inventory. local_backups_only requires a PostgreSQL website and changes its backup timer.",
@@ -359,7 +361,7 @@ func parseToolArguments(name string, data json.RawMessage) (toolArgs, error) {
 	if json.Unmarshal(data, &args) != nil {
 		return args, errors.New("Check the input types in tools/list.")
 	}
-	if fields, strict := extensions[name]; strict || productionAction(name) != "" || slices.Contains([]string{"plan_provision", "check_project_compatibility", "get_provision_status", "get_launch_readiness", "get_project_configuration_status", "plan_runtime_action"}, name) || name == "execute_approved_operation" || name == "plan_recovery_verification" {
+	if fields, strict := extensions[name]; strict || productionAction(name) != "" || slices.Contains([]string{"plan_autodeploy", "plan_provision", "check_project_compatibility", "get_provision_status", "get_launch_readiness", "get_project_configuration_status", "plan_runtime_action"}, name) || name == "execute_approved_operation" || name == "plan_recovery_verification" {
 		if !strict {
 			fields = toolsList[name]
 		}

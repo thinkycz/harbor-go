@@ -248,10 +248,15 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       sendTrust(scope, valid ? 1 : 2)
     }
   }
-  func savedReply(_ scope: String, _ key: String) {
+  func savedReply(_ scope: String, _ key: String, site: Bool = false) {
     var reply = Data(key.utf8)
     reply.append(0)
-    if desktopActive, activeScopes.contains(scope),
+    if site {
+      if desktopActive, var secret = try? SudoCredential(site: true, account: scope).siteSecret() {
+        if secret.count == 64 { reply.append(secret) }
+        secret.resetBytes(in: 0..<secret.count)
+      }
+    } else if desktopActive, activeScopes.contains(scope),
       var secret = try? SudoCredential(account: preferenceKey + "-" + scope).readSilently() {
       if (1...1024).contains(secret.count) { reply.append(secret) }
       secret.resetBytes(in: 0..<secret.count)
@@ -395,6 +400,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       if line.hasPrefix("HARBOR_DIALOG "),let data=String(line.dropFirst(14)).data(using:.utf8),
          let q=try? JSONDecoder().decode([String:String].self,from:data),
          let key=q["key"],let kind=q["kind"],let title=q["title"],let body=q["body"] {
+        if kind == "siteSecret" { savedReply(title,key,site:true); continue }
         if kind == "credential" { savedReply(title,key); continue }
         let alert=NSAlert()
         alert.messageText=title

@@ -10,6 +10,9 @@ interface Status {
     required: string[];
     blockers: string[];
     ownerChecks: string[];
+    publicPreview: boolean;
+    previewVerified: boolean;
+    capturedMail: boolean;
     attested: boolean;
     nextAction: string;
 }
@@ -43,8 +46,14 @@ export function Production({ project, server }: { project: Project; server: Mach
                 {state && (
                     <>
                         <p role="status">
-                            <strong>{state.access === 'private' ? 'Private preview' : 'Public website'}</strong> ·{' '}
-                            {state.revision.slice(0, 12) || 'No active revision'}
+                            <strong>
+                                {state.access === 'private'
+                                    ? 'Private preview'
+                                    : state.publicPreview
+                                      ? 'Public preview'
+                                      : 'Public website'}
+                            </strong>{' '}
+                            · {state.revision.slice(0, 12) || 'No active revision'}
                         </p>
                         <a href={'https://' + project.domain} target="_blank" rel="noreferrer">
                             Open {project.domain}
@@ -79,6 +88,18 @@ export function Production({ project, server }: { project: Project; server: Mach
                         <div className="flex flex-wrap gap-2">
                             {state.access === 'private' ? (
                                 <>
+                                    {state.previewVerified && state.capturedMail && (
+                                        <div>
+                                            <p>Anyone can open a public preview. Mail stays in Mailpit.</p>
+                                            <button
+                                                type="button"
+                                                disabled={busy}
+                                                onClick={() => void run('open_preview')}
+                                            >
+                                                Open preview without Harbor password
+                                            </button>
+                                        </div>
+                                    )}
                                     <button type="button" disabled={busy} onClick={() => void run('configure')}>
                                         Update private settings
                                     </button>

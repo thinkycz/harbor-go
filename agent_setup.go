@@ -49,6 +49,8 @@ func setupLocked(a toolArgs) object {
 
 func productionAction(tool string) string {
 	switch tool {
+	case "plan_open_preview":
+		return "open_preview"
 	case "plan_launch":
 		return "launch"
 	case "plan_restrict_access":
@@ -60,7 +62,9 @@ func productionAction(tool string) string {
 }
 func productionResponse(state actions.ProductionStatus) object {
 	status := state.Access
-	if len(state.Blockers) > 0 {
+	if state.PublicPreview && state.PreviewVerified {
+		status = "public_preview"
+	} else if len(state.Blockers) > 0 {
 		status = "blocked"
 	}
 	return object{"status": status, "production": state, "nextAction": state.Next}

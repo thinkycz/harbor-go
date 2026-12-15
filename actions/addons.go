@@ -70,8 +70,16 @@ func ServiceAction(ctx context.Context, s models.Server, p models.Project, name,
 func ServiceInstallReview(spec models.Plan) string {
 	var text string
 	if spec.Profile == ProductionProfile {
-		text += "\nStage privately behind HTTPS authentication. Create a dedicated MySQL database and persistent authenticated Redis instance. Collect SMTP and preview credentials only in native dialogs. Public launch requires a separate approval."
-		if spec.InvoiceBackup {
+		text += "\nStage privately behind HTTPS authentication. Create a dedicated MySQL database and persistent authenticated Redis instance. Public launch requires a separate approval."
+		if spec.Mailpit {
+			text += "\nCapture mail locally. Generate private preview credentials in Keychain on this Mac."
+			if spec.InvoiceBackup {
+				text += "\nGenerate a separate backup key there. Local backups only until an off-site mirror is configured."
+			}
+		} else {
+			text += "\nCollect SMTP and preview credentials only in native dialogs."
+		}
+		if spec.InvoiceBackup && !spec.Mailpit {
 			text += "\nProvide the independently retained backup key and mounted mirror directory."
 		}
 		if spec.WorkerScript {

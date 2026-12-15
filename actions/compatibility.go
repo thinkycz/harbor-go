@@ -43,11 +43,42 @@ func DetectCompatible(ctx context.Context, dir string, s models.Server, domain, 
 	return DetectSelected(ctx, dir, s, domain, environment, "", "")
 }
 
+// DetectDefaults applies starter settings only to a new checkout. Saved sites
+// and manual edits use DetectSelected with their own choices.
+func DetectDefaults(ctx context.Context, dir string, s models.Server, domain string) (Detection, error) {
+	d, err := detectSite(dir, s, domain, "", "", "")
+	if err != nil {
+		return d, err
+	}
+	if d.previewEligible && d.Spec.Profile == "" {
+		d, err = detectSite(dir, s, domain, "production", "", ProductionProfile)
+		if err != nil {
+			return d, err
+		}
+	}
+	if d.Spec.Profile == ProductionProfile && d.appName != "" {
+		d.Spec.Name = d.appName
+	}
+	if d.Spec.Profile == ProductionProfile && !d.explicitMailpit {
+		d.Spec.Mailpit = true
+		for i, r := range d.Requirements {
+			if r == "SMTP" {
+				d.Requirements[i] = "Private Mailpit capture"
+			}
+		}
+	}
+	return resolveSoftware(ctx, s, d)
+}
+
 func DetectSelected(ctx context.Context, dir string, s models.Server, domain, environment, php, profile string) (Detection, error) {
 	d, e := detectSite(dir, s, domain, environment, php, profile)
 	if e != nil {
 		return d, e
 	}
+	return resolveSoftware(ctx, s, d)
+}
+
+func resolveSoftware(ctx context.Context, s models.Server, d Detection) (Detection, error) {
 	observation, e := model.Query[models.Observation]().WhereEq("server_id", s.ID).WhereEq("kind", "runtimes").First(ctx)
 	if e != nil && !db.IsNotFound(e) {
 		return d, e

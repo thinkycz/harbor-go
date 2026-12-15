@@ -6,12 +6,15 @@ import LocalAuthentication
 // Tests pass their own isolated keychain and never fall back to the login keychain.
 struct SudoCredential {
   #if HARBOR_PRODUCTION
-    private let service = "local.harbor.sudo.v1"
-    private let label = "Harbor · sudo"
+    private let baseService = "local.harbor.sudo.v1"
+    private let baseLabel = "Harbor · sudo"
   #else
-    private let service = "local.harbor.dev.sudo.v1"
-    private let label = "Harbor Dev · sudo"
+    private let baseService = "local.harbor.dev.sudo.v1"
+    private let baseLabel = "Harbor Dev · sudo"
   #endif
+  var site = false
+  private var service: String { site ? baseService.replacingOccurrences(of: ".sudo.", with: ".site.") : baseService }
+  private var label: String { site ? "Harbor · " + account : baseLabel }
   let account: String
   var store: SecKeychain? = nil
 
@@ -48,12 +51,26 @@ struct SudoCredential {
     return try read(context: context)
   }
 
+  func siteSecret() throws -> Data {
+    guard site else { throw failure(errSecParam) }
+    if let existing = try readSilently() { return existing }
+    var random = [UInt8](repeating: 0, count: 32)
+    guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
+      throw failure(errSecNotAvailable)
+    }
+    let value = Data(random.map { String(format: "%02x", $0) }.joined().utf8)
+    try save(value)
+    guard let saved = try readSilently() else { throw failure(errSecItemNotFound) }
+    return saved
+  }
+
   func save(_ password: Data) throws {
     var attrs = identity
     if let store = store { attrs[kSecUseKeychain as String] = store }
     attrs[kSecAttrLabel as String] = label
     attrs[kSecValueData as String] = password
     var status = SecItemAdd(attrs as CFDictionary, nil)
+    if site && status == errSecDuplicateItem { return }
     if status == errSecDuplicateItem {
       status = SecItemUpdate(
         query as CFDictionary, [kSecValueData as String: password] as CFDictionary)

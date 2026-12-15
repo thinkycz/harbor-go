@@ -158,7 +158,24 @@ blocked("Remv php8.4-cli [8.4.28]")
 blocked(upgrade.replace("php8.5-cli", "php-common"))
 blocked(upgrade.replace("8.5.13", "8.5.11"))
 blocked(upgrade.replace("8.5.13", "8.6.1"))
+shared = "Inst php-common [2:101] (2:108 [all])"
+prefs = php_preferences("php8.5", "php-common installed 2:101\nphp-json installed 2:8.5", True)
+assert "php-common" not in prefs and "Pin: version 2:8.5" in prefs
+assert "apache2*" in prefs and "php8.6*" in prefs
+blocked(shared)
+check_install(shared + "\n" + upgrade.replace("-cli", "-phpdbg"), "php8.5", default, True, True)
+def reject_shared(line, pinned=True):
+    try:
+        check_install(line, "php8.5", default, pinned, True)
+    except SetupBlocked:
+        return
+    raise AssertionError(line)
+reject_shared(shared, False)
+reject_shared(shared.replace("2:108", "2:100"))
+reject_shared(shared.replace("php-common", "php-json"))
+reject_shared(shared + "\nInst php8.6-cli (8.6.1 [arm64])")
 state = "active"
+reject_shared(shared)
 blocked(upgrade)
 `)
 }
@@ -213,6 +230,32 @@ with patch("builtins.open", mock_open()), patch("fcntl.flock"), patch("os.readli
     mode = "auto"
     setup()
     assert events == ["preserve","install"]
+
+args = {"software":"php8.5-fpm"}
+attempts = []
+original_run = run
+def run(*cmd):
+    if cmd[:2] == ("systemctl","show"):
+        return "inactive"
+    return original_run(*cmd)
+def solver(apt, flag, cmd, prefs):
+    assert "php-json" in prefs and "php8.6*" in prefs
+    attempts.append(flag)
+    if "php-common" in prefs:
+        assert flag == "-s"
+        raise subprocess.CalledProcessError(100, cmd)
+    return "Inst php-common [2:99] (2:108 [all])\nInst php8.5-fpm (8.5.13 [arm64])"
+install_packages = solver
+manual_php = lambda path: path == "/usr/bin/php8.4"
+existing_pool = lambda unit: ("","")
+with patch("builtins.open", mock_open()), patch("fcntl.flock"), patch.object(Path,"exists",return_value=True), \
+     patch.object(Path,"resolve",return_value=Path("/usr/bin/php8.4")), patch.object(Path,"is_socket",return_value=True):
+    review = setup()
+    assert "shared php-common upgrade" in review["summary"]
+    assert attempts == ["-s","-s"]
+    args["digest"] = review["digest"]
+    setup()
+    assert attempts == ["-s","-s","-s","-s","-y"]
 `)
 }
 

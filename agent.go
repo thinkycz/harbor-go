@@ -27,6 +27,8 @@ type object = map[string]any
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 type toolArgs struct {
+	siteName            string
+	Group               string `json:"group"`
 	PHP                 string `json:"php"`
 	Profile             string `json:"profile"`
 	IncludeSiteFiles    bool   `json:"includeSiteFiles"`
@@ -82,8 +84,9 @@ type proposal struct {
 var proposals sync.Map
 var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
 var toolsList = map[string]string{
+	"plan_autodeploy":      "path domain? serverId?",
 	"get_provision_status": "serverId provisionId", "plan_runtime_action": "serverId php action",
-	"get_project_configuration_status": "projectId", "plan_project_configuration": "projectId", "get_launch_readiness": "projectId", "plan_launch": "projectId", "plan_restrict_access": "projectId",
+	"get_project_configuration_status": "projectId", "plan_project_configuration": "projectId group?", "get_launch_readiness": "projectId", "plan_launch": "projectId", "plan_open_preview": "projectId", "plan_restrict_access": "projectId",
 	"plan_restore_backup":   "projectId snapshot",
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "get_server_readiness": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
 	"check_project_compatibility": "serverId path environment? php? profile?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId? includeSiteFiles?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
@@ -105,6 +108,9 @@ func toolSchemas() []object {
 				typ = "integer"
 			}
 			properties[key] = object{"type": typ}
+			if key == "group" {
+				properties[key] = object{"type": "string", "enum": []string{"mail", "mirror", "identity"}}
+			}
 			if key == "timeoutSeconds" {
 				properties[key] = object{"type": "integer", "minimum": 1, "maximum": 75}
 			}
@@ -269,6 +275,8 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		return additionalTool(ctx, name, a)
 	}
 	switch name {
+	case "plan_autodeploy":
+		return planAutodeploy(ctx, a)
 	case "get_server_capabilities", "discover_websites", "plan_adoption", "list_backups", "match_project":
 		return inventoryTool(ctx, name, a)
 	case "list_active_operations":
@@ -397,7 +405,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	switch name {
 	case "get_deployment_history", "get_recovery_status", "compare_revisions":
 		return projectHistory(ctx, name, p)
-	case "plan_runtime_action", "plan_launch", "plan_project_configuration", "plan_restrict_access", "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rebuild", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
+	case "plan_runtime_action", "plan_launch", "plan_open_preview", "plan_project_configuration", "plan_restrict_access", "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rebuild", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
 		title := strings.ReplaceAll(name, "_", " ") + " · " + s.Name
 		if name == "plan_deployment" || name == "plan_rebuild" {
 			title = "Prepare deployment · " + p.Domain
@@ -428,7 +436,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	switch name {
 	case "get_server_provision_status", "get_server_readiness":
 		return setupStatus(ctx, s.ID, name == "get_server_provision_status")
-	case "get_launch_readiness", "get_project_configuration_status", "plan_launch", "plan_project_configuration", "plan_restrict_access":
+	case "get_launch_readiness", "get_project_configuration_status", "plan_launch", "plan_open_preview", "plan_project_configuration", "plan_restrict_access":
 		q.Production, err = actions.Production(ctx, s, p, "status", "")
 		if errors.Is(err, services.ErrLocked) {
 			locked := setupLocked(a)
@@ -439,7 +447,17 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			return nil, err
 		}
 		if strings.HasPrefix(name, "get_") || name == "plan_launch" && (len(q.Production.Blockers) > 0 || q.Production.Access != "private") {
-			return productionResponse(q.Production), nil
+			response := productionResponse(q.Production)
+			if name == "get_launch_readiness" && q.Production.PreviewVerified && !q.Production.PublicPreview {
+				response["monitoring"] = previewMonitoring(p)
+			}
+			return response, nil
+		}
+		if name == "plan_project_configuration" && a.Group != "" {
+			q.Production.Required, err = actions.ConfigurationGroup(a.Group, p.Settings.V["invoiceBackup"] == "yes")
+			if err != nil {
+				return nil, err
+			}
 		}
 		q.Summary, err = actions.ProductionReview(p, productionAction(name), q.Production)
 		if err != nil {
@@ -520,6 +538,9 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			q.Release, err = actions.PrepareRebuild(ctx, p, a.Live, a.Candidate)
 		} else {
 			q.Release, err = actions.PrepareRelease(ctx, p, name == "plan_rollback")
+			if err == nil && name == "plan_deployment" && a.Candidate != "" && q.Release.Revision != a.Candidate {
+				return autoBlocked("The published revision differs from the checkout. Verify the branch before deploying."), nil
+			}
 		}
 		if err != nil {
 			return releaseBlocked(ctx, name, a, err)
@@ -547,7 +568,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		}
 		if a.Provision != 0 {
 			draft, e := model.Find[models.Provision](ctx, a.Provision)
-			if e != nil || draft.ServerID != s.ID || draft.Spec.V != q.Site.Spec || draft.Status != "finish" {
+			if e != nil || draft.ServerID != s.ID || !actions.MatchesPreparedSite(draft.Spec.V, q.Site.Spec) || draft.Status != "finish" {
 				return nil, unavailable
 			}
 		}
@@ -779,8 +800,8 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			}
 		}
 		return object{"status": state, "archives": rows, "nextAction": "Read get_recovery_coverage for components outside each archive."}, nil
-	case "plan_launch", "plan_project_configuration", "plan_restrict_access":
-		state, e := actions.Production(ctx, s, p, productionAction(q.Tool), q.Production.Revision)
+	case "plan_launch", "plan_open_preview", "plan_project_configuration", "plan_restrict_access":
+		state, e := actions.ProductionWithGroup(ctx, s, p, productionAction(q.Tool), q.Production.Revision, a.Group)
 		if e != nil {
 			return nil, e
 		}
@@ -789,6 +810,9 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		message, e := actions.ApplySetup(ctx, s, q.Setup)
 		if e != nil {
 			return nil, e
+		}
+		if a.Path != "" && a.Domain != "" {
+			return object{"message": message, "status": "success", "stage": q.Setup.Software, "serverId": s.ID, "resume": autoResume(a), "nextAction": "Wait for fresh inventory, then continue plan_autodeploy."}, nil
 		}
 		return object{"message": message, "status": "success", "stage": q.Setup.Software, "serverId": s.ID, "nextAction": "Check get_server_provision_status and wait for inventory before requesting another plan."}, nil
 	case "plan_service_action":
@@ -868,6 +892,10 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 				args["meilisearch"] = *a.Meilisearch
 			}
 			response["resume"] = object{"tool": "plan_provision", "arguments": args}
+			if a.siteName != "" {
+				response["resume"] = autoResume(a)
+				response["nextAction"] = "Use existing authorized provider access to register this read-only public key if missing. Resume plan_autodeploy after confirming access."
+			}
 		} else if result.OperationID > 0 {
 			response["resume"] = object{"tool": "get_operation", "arguments": object{"operationId": result.OperationID}}
 		}
@@ -1002,6 +1030,9 @@ func agentSite(ctx context.Context, a toolArgs, s models.Server) (actions.Detect
 	d, e := actions.DetectSelected(ctx, a.Path, s, a.Domain, a.Environment, a.PHP, a.Profile)
 	if e != nil {
 		return d, e
+	}
+	if a.siteName != "" {
+		d.Spec.Name = a.siteName
 	}
 	if d.Spec.Kind != "Laravel PHP" && a.Environment != "" {
 		return d, unavailable

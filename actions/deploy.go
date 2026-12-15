@@ -25,7 +25,9 @@ var dispatch string
 var rebuildRunner string
 
 //go:embed remote/release.py
-var runner string
+var releaseBody string
+
+var runner = enrollmentScript + releaseBody
 
 type outcome struct {
 	Status    string        `json:"status"`

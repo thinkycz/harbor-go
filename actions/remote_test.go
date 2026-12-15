@@ -702,3 +702,66 @@ assert shared_releases(root,live,retained=True)=="prior"
 assert shared_releases(root,live,retained=True)==""
 `)
 }
+
+func TestCertificateEnrollment(t *testing.T) {
+	for _, script := range []string{runner, provisionScript} {
+		if !strings.Contains(script, "enroll_certificate(domain, renewal_hook)") {
+			t.Fatal("TLS path missing enrollment")
+		}
+	}
+	script := strings.NewReplacer("/etc/", "etc/", "/var/lib/", "var/lib/", "path.resolve() != path", "path.resolve() != path.absolute()", "path.stat().st_uid != 0", "path.stat().st_uid != os.getuid()").Replace(enrollment)
+	python(t, script+`
+from pathlib import Path
+import json, hashlib, subprocess
+from unittest.mock import patch
+name = "invoice.test"
+cert = Path("etc/letsencrypt/live") / name
+cert.mkdir(parents=True)
+(cert/"cert.pem").write_text("-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n")
+registry = Path("etc/harbor/renewals.json")
+registry.parent.mkdir()
+conf = Path("etc/letsencrypt/renewal/invoice.test.conf")
+conf.parent.mkdir()
+conf.touch()
+other = {"other.test":["other.test"]}
+registry.write_text(json.dumps(other))
+status = Path("var/lib/harbor-status")
+def hook(cmd, env=None, **kw):
+    if cmd[0] == "certbot":
+        assert "--dry-run" in cmd and "--no-directory-hooks" in cmd and cmd[3] == name
+        return
+    assert env["RENEWED_DOMAINS"] == name and env["RENEWED_LINEAGE"] == str(cert)
+    assert json.loads(registry.read_text()) == dict(other, **{name:[name]})
+    (status/"tls-invoice.test.json").write_text(json.dumps({"fingerprint":hashlib.sha256(b"a").hexdigest()}))
+    (status/"leaf-invoice.test.pem").write_bytes((cert/"cert.pem").read_bytes())
+def rejected():
+    before = registry.read_bytes()
+    try:
+        enroll_certificate(name, "hook")
+    except (ValueError, subprocess.CalledProcessError):
+        assert registry.read_bytes() == before
+        return
+    raise AssertionError("unexpected enrollment")
+with patch("subprocess.check_output", return_value="SAN\n DNS:invoice.test") as names, patch("subprocess.run") as run:
+    run.side_effect = subprocess.CalledProcessError(1, ["hook"])
+    rejected()
+    assert run.call_count == 1
+    run.side_effect = hook
+    enroll_certificate(name)
+    enroll_certificate(name)
+    assert run.call_count == 3
+    assert json.loads((status/"tls-invoice.test.json").read_text())["simulation"]
+    names.return_value += ", DNS:other.test"
+    rejected()
+    names.return_value = "SAN\n DNS:invoice.test"
+    registry.write_text(json.dumps({name:[name, "alias.test"]}))
+    rejected()
+    registry.unlink()
+    other.clear()
+    enroll_certificate(name)
+    assert run.call_count == 5
+    registry.rename("real")
+    registry.symlink_to(Path("real").absolute())
+    rejected()
+`)
+}

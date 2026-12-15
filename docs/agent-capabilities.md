@@ -11,7 +11,7 @@ Harbor serves local MCP requests over the private desktop bridge. Restart the re
 | Live monitoring | get_live_monitoring_config, compare_monitoring_config | plan_monitoring_patch |
 | Monitoring | list_issues, get_monitoring_history, get_monitoring_config, get_diagnostics | plan_monitoring_update, run_monitoring_check |
 | Administration | list_admin_actions, get_schedule_policy | plan_admin_action, plan_resource_change, plan_service_action, plan_schedule_update, plan_fix |
-| Releases | preview_deployment, get_deployment_script, compare_revisions, get_deployment_history, verify_project | plan_provision, plan_script_update, plan_deployment, plan_rebuild, plan_rollback, plan_retire_project |
+| Releases | preview_deployment, get_deployment_script, compare_revisions, get_deployment_history, verify_project | plan_autodeploy, plan_provision, plan_script_update, plan_deployment, plan_rebuild, plan_rollback, plan_retire_project |
 | Recovery | list_backups, get_recovery_status | plan_backup, plan_verify_backup, plan_restore_backup, plan_backup_retention |
 | Activity | list_active_operations, list_operations, get_operation_events, get_operation, get_logs | cancel_operation |
 | Operational health | get_operational_health, get_independence_report, get_certificate_renewal_report, get_recovery_report, get_observation_status | Offline and evidence review on the Mac |
@@ -58,6 +58,7 @@ The packaged desktop bridge received all 72 tool calls against an isolated Ubunt
 | Verified | plan_backup, plan_backup_retention, plan_verify_backup, plan_restore_backup | Encrypted release archive, retention readback, missing key refusal, disposable verification and separate encrypted recovery image. |
 | Verified | compare_revisions, preview_deployment | Compared branch target with the prior recorded deployment before release. |
 | Verified | plan_service_action, plan_retire_project | Restarted managed Mailpit, verified its state, retired the exclusively owned fixture and checked preserved files and removed routing. |
+| Partial | plan_autodeploy | Checkout matching, first-run defaults and prerequisite planning. External provider access and public launch remain separate. |
 | Verified | detect_project, match_project, check_project_compatibility, plan_provision, plan_fix | Local Git bundle, SSH deployment key, two reviewed provisioning stages, HTTPS response, route match and Certbot renewal rehearsal with Pebble inside the guest. |
 | Verified | plan_rebuild | Rewritten migration fixture, missing rehearsal refusal, isolated MySQL switch, old data preservation, paired rollback and two verified snapshots. Uses a minimal PHP command fixture with real MySQL, Git, nginx and Composer. |
 | Human-only | Mac approval, separate administrator approval, Keychain input, Codex connection and personal handover attestations | The bridge cannot authorize its own requests. |
@@ -75,5 +76,5 @@ Use get_attention_items, diagnose_incident and get_maintenance_recommendations w
 | Result | Tools | Evidence |
 |---|---|---|
 | Verified | get_attention_items, get_recovery_coverage, get_maintenance_recommendations, diagnose_incident, get_verification_progress | Packaged MCP fixture and shared report tests |
-| Partial | get_provision_status, plan_runtime_action, get_project_configuration_status, plan_project_configuration, get_launch_readiness, plan_launch, plan_restrict_access | Production profile, protocol and approval checks. Live launch requires the Mac owner. |
+| Partial | get_provision_status, plan_runtime_action, get_project_configuration_status, plan_project_configuration, get_launch_readiness, plan_open_preview, plan_launch, plan_restrict_access | Production profile, protocol and approval checks. Live launch requires the Mac owner. |
 | Partial | plan_recovery_verification | Fixture proposal and local restore tests. Human Mac approval required. |

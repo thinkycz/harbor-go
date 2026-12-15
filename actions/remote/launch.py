@@ -40,13 +40,17 @@ def review():
             "include " + str(access) + ";" not in site.read_text()):
         raise ValueError()
     rule = preview_rule(owner)
-    if access.read_text() not in ("", rule):
+    public_preview = "# Harbor public preview\n"
+    current_rule = access.read_text()
+    if current_rule not in ("", rule, public_preview):
         raise ValueError()
-    private = bool(access.read_text())
+    private = current_rule == rule
+    preview = current_rule == public_preview
     action = args["action"]
     if action == "restrict":
         replace_rule(access, rule)
         private = True
+        preview = False
     blockers = []
 
     def user(*cmd, data=None):
@@ -78,15 +82,15 @@ def review():
     env = root / "shared/.env"
     raw = user("cat", str(env))
     if action == "configure":
-        if spec.get("invoiceBackup"):
+        if spec.get("invoiceBackup") and not args.get("group"):
             original = next((x for x in raw.splitlines() if x.startswith("INVOICE_BACKUP_PASSWORD=")), "")
             if original and original not in production_values(args["values"], True).splitlines():
                 raise ValueError()
         changed = active != args["revision"] and (active or args["current"])
         if not private or changed or http(False,"/") != "401":
             raise ValueError()
-        extra = production_values(args["values"], spec.get("invoiceBackup"))
-        updated = "".join(x+"\n" for x in raw.splitlines() if x.partition("=")[0] not in args["keys"]) + extra
+        extra = production_values(args["values"], spec.get("invoiceBackup"), args.get("group", ""))
+        updated = "".join(x+"\n" for x in raw.splitlines() if x.partition("=")[0] not in args["values"]) + extra
 
         def apply(content):
             user("sh", "-ec", 'umask 077; tmp=$(mktemp "$1.XXXXXX"); cat > "$tmp"; mv -T "$tmp" "$1"',
@@ -102,8 +106,19 @@ def review():
             raise
         raw = updated
         (metadata / "attested").unlink(missing_ok=True)
+    release_ok = not blockers
+    captured = spec.get("mailpit", False) and any(line.startswith("MAIL_HOST=") and line.split("=", 1)[1].strip('"') in ("localhost", "127.0.0.1", "::1") for line in raw.splitlines())
+    if captured:
+        try:
+            run("systemctl", "is-active", "harbor-"+owner+"-mailpit.service")
+        except Exception:
+            release_ok = False
+            blockers.append("Verify the private Mailpit service.")
+        blockers.append("Mailpit captures messages. Configure external SMTP before public launch.")
     configured = [k for k in args["keys"] if any(x.startswith(k+"=") and x != k+"=" for x in raw.splitlines())]
     if configured != args["keys"]:
+        if set(args["keys"]) - set(configured) != {"INVOICE_BACKUP_MIRROR"}:
+            release_ok = False
         blockers.append("Complete private application settings.")
     if spec.get("invoiceBackup"):
         try:
@@ -112,6 +127,7 @@ def review():
                  "sh", mirror)
         except Exception:
             blockers.append("Check the off-site mount, write access and empty .easyinvoice-backup-volume marker.")
+    launch_only = len(blockers)
     try:
         port, password = json.loads((metadata / "redis.json").read_text())
         run("systemctl", "is-active", "harbor-"+owner+"-redis")
@@ -138,14 +154,22 @@ def review():
     except Exception:
         blockers.append("Verify HTTPS, preview access and application health.")
     attested = metadata / "attested"
-    if action == "launch" and not private:
+    healthy = release_ok and len(blockers) == launch_only
+    opening = action in ("launch", "open_preview")
+    if opening and not private:
         blockers.append("Access changed after review. Recheck public traffic.")
-    if action == "launch" and private and not blockers:
+    if action == "open_preview" and not (healthy and captured):
+        blockers.append("Public preview requires a healthy release with private mail capture.")
+    if private and ((action == "launch" and not blockers) or (action == "open_preview" and healthy and captured)):
         try:
-            replace_rule(access, "")
+            replace_rule(access, public_preview if action == "open_preview" else "")
             if not http(False).startswith("2") or not check_home(False) or revision() != active:
                 raise ValueError()
-            attested.write_text(active)
+            if action == "launch":
+                attested.write_text(active)
+            else:
+                attested.unlink(missing_ok=True)
+                preview = True
             private = False
         except Exception:
             replace_rule(access, rule)
@@ -153,6 +177,8 @@ def review():
                 raise ValueError()
             blockers.append("Launch failed. Preview protection restored.")
     return dict(access="private" if private else "public", revision=active, configured=configured,
+                publicPreview=preview, capturedMail=bool(captured),
+                previewVerified=(private or preview) and healthy and len(blockers)==launch_only,
                 blockers=blockers, attested=attested.exists() and attested.read_text()==active)
 
 
