@@ -7,6 +7,7 @@ import (
 )
 
 type Plan struct {
+	PublicPreview   bool   `json:"publicPreview,omitzero"`
 	Health          string `json:"health,omitempty"`
 	Profile         string `json:"profile,omitempty"`
 	WorkerScript    bool   `json:"workerScript,omitempty"`

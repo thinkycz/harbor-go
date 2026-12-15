@@ -162,12 +162,24 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 		if services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return res, services.ErrLocked
 		}
-		if spec.Mailpit {
+		if spec.Mailpit || spec.PublicPreview {
 			preview, e := previewSecret(ctx, attempt, "preview")
 			if e != nil {
 				return res, e
 			}
 			payload["preview"] = preview
+		} else {
+			password, e := services.Dialog(ctx, "Private preview · "+spec.Domain, "Save a password for the preview user. Enter 16–128 letters, digits or . _ ~ - from your password manager.", "secret")
+			if e != nil {
+				return res, e
+			}
+			defer clear(password)
+			if !regexp.MustCompile(`^[a-zA-Z0-9._~-]{16,128}$`).Match(password) {
+				return res, fmt.Errorf("Invalid preview password format")
+			}
+			payload["preview"] = string(password)
+		}
+		if spec.Mailpit {
 			if spec.InvoiceBackup {
 				key, e := previewSecret(ctx, attempt, "backup")
 				if e != nil {
@@ -180,15 +192,6 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 			if e != nil {
 				return res, e
 			}
-			password, e := services.Dialog(ctx, "Private preview · "+spec.Domain, "Save a password for the preview user. Enter 16–128 letters, digits or . _ ~ - from your password manager.", "secret")
-			if e != nil {
-				return res, e
-			}
-			defer clear(password)
-			if !regexp.MustCompile(`^[a-zA-Z0-9._~-]{16,128}$`).Match(password) {
-				return res, fmt.Errorf("Invalid preview password format")
-			}
-			payload["preview"] = string(password)
 			payload["values"] = values
 		}
 	}

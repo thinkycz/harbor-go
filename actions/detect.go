@@ -121,6 +121,7 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 	default:
 		return d, invalid
 	}
+	privatePreview := false
 	seen := map[string]bool{}
 	if _, err := root.Lstat("harbor.yaml"); err == nil {
 		for _, line := range strings.Split(read("harbor.yaml"), "\n") {
@@ -145,6 +146,8 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 				p.Environment = v
 			case k == "node" && regexp.MustCompile(`^[1-9][0-9]$`).MatchString(v):
 				p.Node = v
+			case k == "privatePreview" && (v == "true" || v == "false"):
+				privatePreview = v == "true"
 			case k == "mailpit" && (v == "true" || v == "false"):
 				p.Mailpit = v == "true"
 			case k == "meilisearch" && (v == "true" || v == "false"):
@@ -191,9 +194,10 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 		p.Profile = profile
 	}
 	if p.Profile == "" && p.Kind == "Laravel PHP" && read("provision/supervisor/default.sh") != "" && read("provision/crontab/scheduler.sh") != "" {
-		d.Requirements = append(d.Requirements, "Worker and scheduler scripts detected. Review the laravel-production-v1 profile for private production staging.")
+		d.Requirements = append(d.Requirements, "Worker and scheduler scripts detected. Review the laravel-production-v1 profile for managed production services.")
 	}
 	if p.Profile == ProductionProfile {
+		p.PublicPreview = !privatePreview
 		if p.Environment == "" {
 			p.Environment = "production"
 		}
@@ -213,7 +217,7 @@ func detectSite(dir string, s models.Server, domain, environment, php, profile s
 		if !existsRegular(root, "composer.lock") || !existsRegular(root, "package-lock.json") {
 			return d, errors.New("Production requires composer.lock and package-lock.json")
 		}
-		d.Requirements = append(d.Requirements, "Composer 2", "Node.js >=22.12", "MySQL 8", "Dedicated persistent Redis", "Private HTTPS preview", "SMTP")
+		d.Requirements = append(d.Requirements, "Composer 2", "Node.js >=22.12", "MySQL 8", "Dedicated persistent Redis", "HTTPS preview", "SMTP")
 	}
 	if err := runtimeRequirements(&d, &p, read); err != nil {
 		return Detection{}, err

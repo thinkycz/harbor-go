@@ -161,7 +161,7 @@ func validRuntime(p models.Plan) bool {
 		if p.Profile != ProductionProfile || p.Kind != "Laravel PHP" || p.Environment != "production" || !p.Database || !p.TLS || p.Workers < 1 || !p.Scheduler || p.PackageManager != "npm" || !shaPattern.MatchString(p.Revision) {
 			return false
 		}
-	} else if p.WorkerScript || p.SchedulerScript || p.InvoiceBackup {
+	} else if p.PublicPreview || p.WorkerScript || p.SchedulerScript || p.InvoiceBackup {
 		return false
 	}
 	if p.GoVersion != "" && (p.GoVersion != "1.27.5" || !strings.HasPrefix(p.Kind, "Laravel Go")) {

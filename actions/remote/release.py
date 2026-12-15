@@ -400,6 +400,7 @@ try:
                     supervisor_command(link.split(":", 1)[1], preflight=True)
     result["previous"] = str(prior or "")
     step(stage, "Verified enabled site and linked workers")
+    open_preview = False
     provision = project["settings"].get("provision", "")
     if not owner_mode and cfg.get("scheme") == "https" and re.fullmatch("[0-9a-f]{32}", provision) and not args.get("rollback"):
         metadata = Path("/var/lib/harbor/projects") / provision
@@ -415,6 +416,8 @@ try:
                     raise ValueError()
                 enroll_certificate(domain, renewal_hook)
             step(stage)
+            open_preview = (not prior and token == provision and saved.get("profile") == "laravel-production-v1"
+                            and saved.get("publicPreview") is True)
     if switch_schema or rebuilt:
         stage = "Check retained database and release pairing"
         if (owner_mode or not prior or proxy or project["kind"]!="Laravel PHP" or cfg.get("migrate")
@@ -642,6 +645,14 @@ try:
                 ["crontab", "-u", owner, "-"], input=old.stdout + entry + "\n", check=True, text=True
             )
     step(stage, "Verified")
+    if open_preview:
+        stage = "Verify password-free HTTPS access"
+        write("running", "Running · " + stage)
+        access = review_production(dict(action="open_preview", token=provision, domain=domain, owner=owner,
+                                        root=str(root), current=str(candidate), revision=result["revision"]), initial=True)
+        if not access["publicPreview"] or not access["previewVerified"]:
+            raise ValueError()
+        step(stage, "Public preview verified")
 except Exception:
     step(stage, "Check configuration and permissions. Command output suppressed.", "failed")
     summary = stage + " failed."

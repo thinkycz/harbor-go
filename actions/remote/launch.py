@@ -16,7 +16,7 @@ def replace_rule(access, rule):
     reload_nginx(run)
 
 
-def review():
+def review_production(args, initial=False):
     metadata = Path("/var/lib/harbor/projects") / args["token"]
     spec = json.loads((metadata / "plan.json").read_text())
     if spec.get("profile") != "laravel-production-v1" or any(spec[k] != args[k] for k in ("owner", "domain", "root")):
@@ -27,11 +27,17 @@ def review():
     if root.resolve() != root or root.owner() != owner or str(pwd.getpwnam(owner).pw_uid) != (metadata / "account").read_text():
         raise ValueError()
     site_id = hashlib.sha256(str(root).encode()).hexdigest()[:16]
-    jobs = Path("/var/lib/harbor/jobs")
-    lock = open(jobs / (site_id + ".lock"), "a")
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    nginx = open(jobs / "nginx.lock", "a")
-    fcntl.flock(nginx, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if initial:
+        # The release runner already holds both locks.
+        if spec.get("publicPreview") is not True or args["action"] != "open_preview" or spec["revision"] != args["revision"]:
+            raise ValueError()
+        args["keys"] = sorted(production_fields(spec.get("invoiceBackup")))
+    else:
+        jobs = Path("/var/lib/harbor/jobs")
+        lock = open(jobs / (site_id + ".lock"), "a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        nginx = open(jobs / "nginx.lock", "a")
+        fcntl.flock(nginx, fcntl.LOCK_EX | fcntl.LOCK_NB)
     access, passwd = preview_files(owner)
     site = Path("/etc/nginx/sites-available") / domain
     if (site.is_symlink() or access.is_symlink() or passwd.is_symlink() or
@@ -158,9 +164,10 @@ def review():
     opening = action in ("launch", "open_preview")
     if opening and not private:
         blockers.append("Access changed after review. Recheck public traffic.")
-    if action == "open_preview" and not (healthy and captured):
-        blockers.append("Public preview requires a healthy release with private mail capture.")
-    if private and ((action == "launch" and not blockers) or (action == "open_preview" and healthy and captured)):
+    can_preview = healthy and (captured or (initial and not blockers and not spec.get("mailpit")))
+    if action == "open_preview" and not can_preview:
+        blockers.append("Verify release health and preview mail settings before opening access.")
+    if private and ((action == "launch" and not blockers) or (action == "open_preview" and can_preview)):
         try:
             replace_rule(access, public_preview if action == "open_preview" else "")
             if not http(False).startswith("2") or not check_home(False) or revision() != active:
@@ -180,9 +187,3 @@ def review():
                 publicPreview=preview, capturedMail=bool(captured),
                 previewVerified=(private or preview) and healthy and len(blockers)==launch_only,
                 blockers=blockers, attested=attested.exists() and attested.read_text()==active)
-
-
-try:
-    print(json.dumps(review()))
-except Exception:
-    print("{}")

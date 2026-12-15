@@ -78,9 +78,8 @@ func dnsServer(ctx context.Context, domain string, servers []models.Server) int6
 	return id
 }
 
-// Preview routes intentionally deny anonymous traffic. Only propose checks
-// that the local monitor can verify without a preview password.
-func previewMonitoring(p models.Project) object {
+// Keep private routes out of anonymous monitoring.
+func previewMonitoring(p models.Project, public bool) object {
 	var units []string
 	for link, ownership := range p.Links.V {
 		kind, unit, ok := strings.Cut(link, ":")
@@ -90,12 +89,20 @@ func previewMonitoring(p models.Project) object {
 		units = append(units, unit)
 	}
 	slices.Sort(units)
-	patch, _ := json.Marshal(object{"services": units, "renewals": []string{p.Domain}})
+	checks := object{"services": units, "renewals": []string{p.Domain}}
+	if public && p.Settings.V["health"] == "/up" {
+		checks["routes"] = object{"https://" + p.Domain + "/up": 200}
+	}
+	patch, _ := json.Marshal(checks)
 	return object{"tool": "plan_monitoring_patch", "arguments": object{"serverId": p.ServerID, "configuration": string(patch)}}
 }
 
 func autoResume(a toolArgs) object {
-	return object{"tool": "plan_autodeploy", "arguments": object{"serverId": a.Server, "domain": a.Domain, "path": a.Path}}
+	args := object{"serverId": a.Server, "domain": a.Domain, "path": a.Path}
+	if a.PrivatePreview {
+		args["privatePreview"] = true
+	}
+	return object{"tool": "plan_autodeploy", "arguments": args}
 }
 
 func planAutodeploy(ctx context.Context, a toolArgs) (object, error) {
@@ -175,6 +182,12 @@ func planAutodeploy(ctx context.Context, a toolArgs) (object, error) {
 		}
 	} else {
 		d, err = actions.DetectDefaults(ctx, a.Path, s, a.Domain)
+		if a.PrivatePreview {
+			if d.Spec.Profile != actions.ProductionProfile {
+				return autoBlocked("Private previews require the Laravel production profile."), nil
+			}
+			d.Spec.PublicPreview = false
+		}
 		a.siteName = d.Spec.Name
 		a.Environment, a.PHP, a.Profile, a.Mailpit, a.Meilisearch = d.Spec.Environment, d.Spec.PHP, d.Spec.Profile, &d.Spec.Mailpit, &d.Spec.Meilisearch
 	}
@@ -197,9 +210,9 @@ func planAutodeploy(ctx context.Context, a toolArgs) (object, error) {
 					continue
 				}
 				if strings.HasPrefix(req.Install, "start-php") {
-					out, err = callAgent(ctx, "plan_runtime_action", toolArgs{Server: s.ID, PHP: d.Spec.PHP, Action: "start", Path: a.Path, Domain: a.Domain})
+					out, err = callAgent(ctx, "plan_runtime_action", toolArgs{Server: s.ID, PHP: d.Spec.PHP, Action: "start", Path: a.Path, Domain: a.Domain, PrivatePreview: a.PrivatePreview})
 				} else {
-					out, err = callAgent(ctx, "plan_software_install", toolArgs{Server: s.ID, Software: req.Install, Path: a.Path, Domain: a.Domain})
+					out, err = callAgent(ctx, "plan_software_install", toolArgs{Server: s.ID, Software: req.Install, Path: a.Path, Domain: a.Domain, PrivatePreview: a.PrivatePreview})
 				}
 				if err == nil {
 					out["prerequisite"] = req.Name

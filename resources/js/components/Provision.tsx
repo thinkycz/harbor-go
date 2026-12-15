@@ -20,6 +20,7 @@ function defaults(serverId: number) {
         revision: '',
         php: '8.4',
         profile: '',
+        publicPreview: false,
         health: '',
         workerScript: false,
         schedulerScript: false,
@@ -213,7 +214,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
         );
     }
     function toggle(
-        key: 'mailpit' | 'meilisearch' | 'sqlite' | 'tls' | 'database' | 'scheduler' | 'static',
+        key: 'publicPreview' | 'mailpit' | 'meilisearch' | 'sqlite' | 'tls' | 'database' | 'scheduler' | 'static',
         label: string,
     ) {
         return (
@@ -392,6 +393,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                             ...spec,
                                             kind: e.target.value,
                                             profile: '',
+                                            publicPreview: false,
                                             workerScript: false,
                                             schedulerScript: false,
                                             invoiceBackup: false,
@@ -452,6 +454,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                                     ...spec,
                                                     environment: e.target.value,
                                                     profile: '',
+                                                    publicPreview: false,
                                                     workerScript: false,
                                                     schedulerScript: false,
                                                     invoiceBackup: false,
@@ -478,6 +481,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                                         set({
                                                             ...spec,
                                                             profile: e.target.checked ? 'laravel-production-v1' : '',
+                                                            publicPreview: e.target.checked,
                                                             mailpit: e.target.checked,
                                                             database: true,
                                                             tls: true,
@@ -489,7 +493,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                                         });
                                                     }}
                                                 />
-                                                Stage privately before public launch
+                                                Use managed Laravel production services
                                             </span>
                                             <small>
                                                 Harbor sets up MySQL, dedicated Redis, a queue worker and a scheduler.
@@ -497,6 +501,11 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                             </small>
                                         </label>
                                     )}
+                                    {spec.profile &&
+                                        toggle(
+                                            'publicPreview',
+                                            'Allow anyone to open the website without a Harbor password after checks pass',
+                                        )}
                                     {spec.profile &&
                                         toggle('mailpit', 'Capture preview mail in Mailpit and generate credentials')}
                                     {['development', 'staging'].includes(spec.environment) && (
@@ -622,9 +631,12 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                 )}
                                 {spec.profile && (
                                     <p>
+                                        {spec.publicPreview
+                                            ? 'The website will open to everyone after the first release passes its checks. '
+                                            : 'The website will require a Harbor password. '}
                                         {spec.mailpit
                                             ? 'Mail stays in the private inbox. Harbor saves generated credentials on this Mac. Configure external delivery before public launch.'
-                                            : 'Enter SMTP settings and a preview password privately on this Mac.'}{' '}
+                                            : 'Enter SMTP settings privately on this Mac.'}{' '}
                                         {spec.invoiceBackup &&
                                             (spec.mailpit
                                                 ? 'Off-site recovery still needs a verified mirror.'

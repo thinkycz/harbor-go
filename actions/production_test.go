@@ -67,7 +67,7 @@ func TestProductionProfile(t *testing.T) {
 		}
 	}
 	d, err := Detect(root, 1, "billing.test")
-	if err != nil || !ValidSite(d.Spec) || !d.Spec.InvoiceBackup || !d.Spec.WorkerScript || !d.Spec.SchedulerScript || d.Spec.PHP != "8.3" || d.Spec.Workers != 1 || !d.Spec.Scheduler {
+	if err != nil || !ValidSite(d.Spec) || !d.Spec.PublicPreview || !d.Spec.InvoiceBackup || !d.Spec.WorkerScript || !d.Spec.SchedulerScript || d.Spec.PHP != "8.3" || d.Spec.Workers != 1 || !d.Spec.Scheduler {
 		t.Fatal(d, err)
 	}
 	if _, err = detectSite(root, models.Server{}, "", "", "8.4", ""); err == nil {
@@ -106,7 +106,7 @@ func TestDisposableProductionRelease(t *testing.T) {
 		t.Skip("requires isolated production guest")
 	}
 	d, err := detectSite(path, models.Server{ID: 1}, "invoice.test", "production", "8.5", ProductionProfile)
-	if err != nil || !ValidSite(d.Spec) || d.Revision != "8dca1305de4e634039d75b4a1185a0c5327ba33b" || !d.Spec.InvoiceBackup {
+	if err != nil || !ValidSite(d.Spec) || !d.Spec.PublicPreview || d.Revision != "8dca1305de4e634039d75b4a1185a0c5327ba33b" || !d.Spec.InvoiceBackup {
 		t.Fatal(d, err)
 	}
 	spec := d.Spec
@@ -151,23 +151,47 @@ func TestDisposableProductionRelease(t *testing.T) {
 	p, cfg := newProject(spec)
 	p.Settings.V["provision"] = token
 	cfg["expectedRevision"] = d.Revision
-	input := map[string]any{"project": p, "settings": cfg, "token": token}
-	out := vm(encode(input) + `
+	deploy := func(request string) outcome {
+		t.Helper()
+		input := map[string]any{"project": p, "settings": cfg, "token": request}
+		out := vm(encode(input) + `
 from pathlib import Path
-base=Path('/var/lib/harbor/jobs/fixture')
+base=Path('/var/lib/harbor/jobs')/args['token']
 base.mkdir()
 os.chdir(base)
 Path('input.json').write_text(json.dumps(args))
 ` + nginxHelper + "\n" + ownership + "\n" + runner + "\nprint(json.dumps(result))")
-	var result outcome
-	if json.Unmarshal([]byte(out), &result) != nil || result.Status != "success" || result.Revision != d.Revision {
+		var result outcome
+		if json.Unmarshal([]byte(out), &result) != nil || result.Status != "success" || result.Revision != d.Revision {
+			t.Fatal(out)
+		}
+		return result
+	}
+	result := deploy(token)
+	data := map[string]any{"action": "status", "owner": spec.Owner, "token": token, "root": spec.Root, "current": result.Candidate, "domain": spec.Domain, "revision": d.Revision, "keys": configurationKeys(true)}
+	out := vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
+	var state ProductionStatus
+	if json.Unmarshal([]byte(out), &state) != nil || !state.PreviewVerified || !state.PublicPreview || state.Attested || state.Access != "public" || state.Revision != d.Revision {
 		t.Fatal(out)
 	}
+	data["action"] = "restrict"
+	out = vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
+	if json.Unmarshal([]byte(out), &state) != nil || !state.PreviewVerified || state.Access != "private" || state.PublicPreview {
+		t.Fatal(out)
+	}
+	p.Settings.V["current"] = result.Candidate
+	next := deploy(strings.Repeat("c", 32))
+	if next.Previous != result.Candidate || next.Candidate == result.Candidate {
+		t.Fatal(next)
+	}
+	result = next
+	data["action"], data["current"] = "status", result.Candidate
+	out = vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
+	if json.Unmarshal([]byte(out), &state) != nil || !state.PreviewVerified || state.Access != "private" || state.PublicPreview {
+		t.Fatal("redeployment changed restricted access", out)
+	}
 	if spec.Mailpit {
-		data := map[string]any{"action": "status", "owner": spec.Owner, "token": token, "root": spec.Root, "current": result.Candidate, "domain": spec.Domain, "revision": d.Revision, "keys": configurationKeys(true)}
-		out = vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
-		var state ProductionStatus
-		if json.Unmarshal([]byte(out), &state) != nil || !state.PreviewVerified || state.Access != "private" || state.Revision != d.Revision || !strings.Contains(out, "Mailpit captures") || !strings.Contains(out, "off-site mount") || strings.Contains(out, "Verify HTTPS") {
+		if !strings.Contains(out, "Mailpit captures") || !strings.Contains(out, "off-site mount") || strings.Contains(out, "Verify HTTPS") {
 			t.Fatal(out)
 		}
 		vm(`
@@ -297,6 +321,11 @@ func TestMailpitPrivatePreview(t *testing.T) {
 		t.Fatal("mail capture review")
 	}
 	changed := captured
+	changed.PublicPreview = true
+	if MatchesPreparedSite(spec, changed) {
+		t.Fatal("private draft changed to public")
+	}
+	changed = captured
 	changed.Revision = strings.Repeat("b", 40)
 	if MatchesPreparedSite(spec, changed) {
 		t.Fatal("revision change")
@@ -326,6 +355,9 @@ func TestPreparedMailpitTransition(t *testing.T) {
 	saved, err := jsonv2.Marshal(models.Plan{Profile: ProductionProfile, Revision: strings.Repeat("a", 40)})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "publicPreview") {
+		t.Fatal("legacy private plan serialization changed")
 	}
 	_, validation, ok := strings.Cut(provisionScript, "        saved = json.loads((metadata / \"plan.json\").read_text())")
 	if !ok {

@@ -45,10 +45,10 @@ func TestAutodeployDefaultsAndResume(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	spec := out["detection"].(actions.Detection).Spec
-	if spec.Name != "Billing Suite" || !spec.Mailpit || spec.Profile != actions.ProductionProfile || !spec.InvoiceBackup || spec.PHP != "8.5" || !spec.Scheduler || spec.Workers != 1 || !spec.TLS || spec.Health != "/up" {
+	if spec.Name != "Billing Suite" || !spec.PublicPreview || !spec.Mailpit || spec.Profile != actions.ProductionProfile || !spec.InvoiceBackup || spec.PHP != "8.5" || !spec.Scheduler || spec.Workers != 1 || !spec.TLS || spec.Health != "/up" {
 		t.Fatal(spec)
 	}
-	c.PostJSON("/servers/1/detect", object{"path": root, "automatic": true}).AssertOK().AssertSee("laravel-production-v1").AssertSee("mailpit").AssertDontSee("not-for-clients")
+	c.PostJSON("/servers/1/detect", object{"path": root, "automatic": true}).AssertOK().AssertSee("laravel-production-v1").AssertSee("mailpit").AssertSee("publicPreview").AssertDontSee("not-for-clients")
 	modules := "gd,dom,redis,zip,mbstring,pdo_mysql,pcntl"
 	inventory := models.Observation{ServerID: s.ID, Kind: "runtimes", CheckedAt: &now, Items: db.NewJSON([]models.Resource{
 		{"name": "php8.5", "state": "Installed", "version": "8.5.13", "service": "active", "fpm": "yes", "modulesChecked": "yes", "extensions": modules, "fpmExtensions": modules},
@@ -66,12 +66,29 @@ func TestAutodeployDefaultsAndResume(t *testing.T) {
 	if !ok || ticket.(proposal).Site.Spec != spec {
 		t.Fatal("different settings in reviewed ticket")
 	}
-	if err := os.WriteFile(filepath.Join(root, "harbor.yaml"), []byte("version: 1\nmailpit: false\n"), 0600); err != nil {
+	if !strings.Contains(out["summary"].(string), "without a Harbor password") {
+		t.Fatal(out)
+	}
+	private := a
+	private.PrivatePreview = true
+	restricted, err := callAgent(ctx, "plan_autodeploy", private)
+	if err != nil || restricted["ticket"] == nil || restricted["detection"].(actions.Detection).Spec.PublicPreview || !strings.Contains(restricted["summary"].(string), "Require a Harbor password") || autoResume(private)["arguments"].(object)["privatePreview"] != true {
+		t.Fatal(restricted, err)
+	}
+	proposals.Delete(restricted["ticket"])
+	if err := os.WriteFile(filepath.Join(root, "harbor.yaml"), []byte("version: 1\nmailpit: false\nprivatePreview: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	manual, err := actions.DetectDefaults(ctx, root, s, a.Domain)
-	if err != nil || manual.Spec.Mailpit {
+	if err != nil || manual.Spec.Mailpit || manual.Spec.PublicPreview {
 		t.Fatal(manual, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "harbor.yaml"), []byte("version: 1\nprivatePreview: false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	public, err := actions.DetectDefaults(ctx, root, s, a.Domain)
+	if err != nil || !public.Spec.PublicPreview {
+		t.Fatal(public, err)
 	}
 	if err := os.Remove(filepath.Join(root, "harbor.yaml")); err != nil {
 		t.Fatal(err)
@@ -85,7 +102,7 @@ func TestAutodeployDefaultsAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = callAgent(ctx, "plan_autodeploy", toolArgs{Path: root})
-	if err != nil || out["provisionId"] != draft.ID || out["ticket"] == nil || out["detection"].(actions.Detection).Spec.Mailpit {
+	if err != nil || out["provisionId"] != draft.ID || out["ticket"] == nil || out["detection"].(actions.Detection).Spec != manual.Spec {
 		t.Fatal(out, err)
 	}
 	op.Status = "unknown"
@@ -125,7 +142,11 @@ func TestPreviewMonitoring(t *testing.T) {
 		"managed:harbor-billing-redis.service": "exclusive", "systemd:harbor-billing-worker-0.service": "exclusive",
 		"managed:harbor-other-redis.service": "exclusive", "managed:harbor-billing-mailpit.service": "shared",
 	})}
-	patch := previewMonitoring(p)["arguments"].(object)["configuration"].(string)
+	p.Settings = db.NewJSON(models.Resource{"health": "/up"})
+	if !strings.Contains(previewMonitoring(p, true)["arguments"].(object)["configuration"].(string), "https://billing.test/up") {
+		t.Fatal("missing public health check")
+	}
+	patch := previewMonitoring(p, false)["arguments"].(object)["configuration"].(string)
 	if patch != `{"renewals":["billing.test"],"services":["harbor-billing-redis.service","harbor-billing-worker-0.service"]}` {
 		t.Fatal(patch)
 	}

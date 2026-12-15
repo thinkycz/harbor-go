@@ -10,11 +10,16 @@ import time
 from pathlib import Path
 
 
-def production_values(values, invoice, group=""):
+def production_fields(invoice):
     fields = {"APP_NAME", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD",
               "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME"}
     if invoice:
         fields.update(("INVOICE_BACKUP_PASSWORD", "INVOICE_BACKUP_MIRROR"))
+    return fields
+
+
+def production_values(values, invoice, group=""):
+    fields = production_fields(invoice)
     if group == "mail":
         fields = {"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD"}
     elif group == "mirror" and invoice:

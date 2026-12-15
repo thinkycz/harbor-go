@@ -20,7 +20,14 @@ import (
 var productionScript string
 
 //go:embed remote/launch.py
-var launchScript string
+var launchReview string
+
+var launchScript = launchReview + `
+try:
+    print(json.dumps(review_production(args)))
+except Exception:
+    print("{}")
+`
 
 func productionBuild(p models.Plan) string {
 	checks := ""
@@ -245,7 +252,10 @@ func ProductionWithGroup(ctx context.Context, s models.Server, p models.Project,
 		out.Next = "Resolve the blockers and check readiness again."
 	}
 	if out.PublicPreview && out.PreviewVerified {
-		out.Next = "Public preview verified. Mail stays in Mailpit. Restore private access before configuring production."
+		out.Next = "Public preview verified. Restore private access before configuring production."
+		if out.CapturedMail {
+			out.Next += " Mail stays in Mailpit."
+		}
 	} else if out.PreviewVerified && len(out.Blockers) > 0 {
 		out.Next = "Private preview verified. Keep access restricted until the public launch checks pass."
 	}

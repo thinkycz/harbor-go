@@ -51,6 +51,7 @@ type toolArgs struct {
 	Action              string `json:"action"`
 	Class               string `json:"class"`
 	Environment         string `json:"environment"`
+	PrivatePreview      bool   `json:"privatePreview"`
 	Mailpit             *bool  `json:"mailpit"`
 	Meilisearch         *bool  `json:"meilisearch"`
 
@@ -84,13 +85,13 @@ type proposal struct {
 var proposals sync.Map
 var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
 var toolsList = map[string]string{
-	"plan_autodeploy":      "path domain? serverId?",
+	"plan_autodeploy":      "path domain? serverId? privatePreview?",
 	"get_provision_status": "serverId provisionId", "plan_runtime_action": "serverId php action",
 	"get_project_configuration_status": "projectId", "plan_project_configuration": "projectId group?", "get_launch_readiness": "projectId", "plan_launch": "projectId", "plan_open_preview": "projectId", "plan_restrict_access": "projectId",
 	"plan_restore_backup":   "projectId snapshot",
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "get_server_readiness": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
 	"check_project_compatibility": "serverId path environment? php? profile?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId? includeSiteFiles?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
-	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch? php? profile?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
+	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? privatePreview? mailpit? meilisearch? php? profile?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
 func toolSchemas() []object {
@@ -101,7 +102,7 @@ func toolSchemas() []object {
 		for _, field := range strings.Fields(fields) {
 			key := strings.TrimSuffix(field, "?")
 			typ := "string"
-			if key == "includeSiteFiles" || key == "elevated" || key == "mailpit" || key == "meilisearch" {
+			if key == "includeSiteFiles" || key == "elevated" || key == "privatePreview" || key == "mailpit" || key == "meilisearch" {
 				typ = "boolean"
 			}
 			if key == "count" || key == "timeoutSeconds" || strings.HasSuffix(key, "Id") {
@@ -448,8 +449,8 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		}
 		if strings.HasPrefix(name, "get_") || name == "plan_launch" && (len(q.Production.Blockers) > 0 || q.Production.Access != "private") {
 			response := productionResponse(q.Production)
-			if name == "get_launch_readiness" && q.Production.PreviewVerified && !q.Production.PublicPreview {
-				response["monitoring"] = previewMonitoring(p)
+			if name == "get_launch_readiness" && q.Production.PreviewVerified {
+				response["monitoring"] = previewMonitoring(p, q.Production.PublicPreview)
 			}
 			return response, nil
 		}
@@ -872,7 +873,9 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			return nil, unavailable
 		}
 		status, next := "queued", "Follow operationId with get_operation. After deployment succeeds, use verify_project to check the revision and public route."
-		if d.Spec.Profile != "" {
+		if d.Spec.PublicPreview {
+			next = "Follow get_operation and get_provision_status. Verify password-free HTTPS and the revision with verify_project and get_launch_readiness."
+		} else if d.Spec.Profile != "" {
 			next = "Follow get_operation, then get_provision_status and get_launch_readiness. The website remains private."
 		}
 		if !result.OK {
@@ -885,6 +888,9 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			args := siteArguments(a)
 			args["domain"] = a.Domain
 			args["provisionId"] = result.ID
+			if a.PrivatePreview {
+				args["privatePreview"] = true
+			}
 			if a.Mailpit != nil {
 				args["mailpit"] = *a.Mailpit
 			}
@@ -1030,6 +1036,19 @@ func agentSite(ctx context.Context, a toolArgs, s models.Server) (actions.Detect
 	d, e := actions.DetectSelected(ctx, a.Path, s, a.Domain, a.Environment, a.PHP, a.Profile)
 	if e != nil {
 		return d, e
+	}
+	if a.Provision != 0 {
+		draft, err := model.Find[models.Provision](ctx, a.Provision)
+		if err != nil || draft.ServerID != s.ID {
+			return d, unavailable
+		}
+		d.Spec.PublicPreview = draft.Spec.V.PublicPreview
+	}
+	if a.PrivatePreview {
+		if d.Spec.Profile != actions.ProductionProfile {
+			return d, errors.New("Private previews require the Laravel production profile")
+		}
+		d.Spec.PublicPreview = false
 	}
 	if a.siteName != "" {
 		d.Spec.Name = a.siteName
