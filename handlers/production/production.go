@@ -37,7 +37,7 @@ func Store(r *web.Request) *web.Response {
 		if err != nil {
 			return nil, err
 		}
-		if _, err = services.Dialog(ctx, "Review production change", summary, "approve"); err != nil {
+		if _, err = services.ServerDialog(ctx, s, "Review production change", summary, "approve"); err != nil {
 			return nil, err
 		}
 		result, err := actions.Production(ctx, s, p, form.Action, state.Revision)

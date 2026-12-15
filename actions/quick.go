@@ -150,7 +150,7 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 	delete(settings, "migrationReview")
 	if plan.Migrations != "" {
 		if !agent {
-			if _, err := services.Dialog(ctx, "Deploy and update "+p.Domain+"?", s.Name+" · "+p.Branch+" · "+plan.Revision+plan.MigrationSummary(), "approve"); err != nil {
+			if _, err := services.ServerDialog(ctx, s, "Deploy and update "+p.Domain+"?", s.Name+" · "+p.Branch+" · "+plan.Revision+plan.MigrationSummary(), "approve"); err != nil {
 				return 0, err
 			}
 		}
@@ -182,7 +182,7 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 			return 0, DatabaseCheckRequired()
 		}
 		if !agent {
-			if _, err := services.Dialog(ctx, "Switch release and database for "+p.Domain+"?", s.Name+" · "+plan.Revision+plan.SwitchSummary(), "approve"); err != nil {
+			if _, err := services.ServerDialog(ctx, s, "Switch release and database for "+p.Domain+"?", s.Name+" · "+plan.Revision+plan.SwitchSummary(), "approve"); err != nil {
 				return 0, err
 			}
 		}

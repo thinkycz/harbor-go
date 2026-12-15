@@ -30,6 +30,17 @@ func nativeInput(ctx context.Context, reader io.Reader, cancel context.CancelFun
 		}
 		id := int64(binary.BigEndian.Uint64(header[:8]))
 		n := binary.BigEndian.Uint32(header[8:])
+		if id == -1 && n == 65 {
+			var frame [65]byte
+			if _, err := io.ReadFull(reader, frame[:]); err != nil {
+				return
+			}
+			if _, err := hex.DecodeString(string(frame[1:])); err != nil {
+				return
+			}
+			session.SetTrust(ctx, string(frame[1:]), map[byte]string{1: "trusted", 2: "paused"}[frame[0]])
+			continue
+		}
 		if id == 0 && n > 0 && n <= 4096 {
 			data := make([]byte, n)
 			if _, err := io.ReadFull(reader, data); err != nil {

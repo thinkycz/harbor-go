@@ -1,3 +1,4 @@
+import { useTrustedServer } from './SudoSession';
 import OutageProbe from './OutageProbe';
 import { unlock } from './SudoSession';
 import { administer } from './AdminTasks';
@@ -12,6 +13,7 @@ interface Draft {
 }
 export default function MonitorSettings({ server, inventory }: { server: Machine; inventory: Observation[] }) {
     const endpoint = '/servers/' + server.id + '/monitoring';
+    const trusted = useTrustedServer();
     const [drafts, setDrafts] = useState<Draft[]>([]);
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
@@ -203,6 +205,7 @@ export default function MonitorSettings({ server, inventory }: { server: Machine
                             if (
                                 selected ||
                                 source === config ||
+                                trusted ||
                                 window.confirm('Replace unsaved edits with live settings?')
                             )
                                 void compare(true);

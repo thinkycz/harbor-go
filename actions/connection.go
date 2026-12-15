@@ -31,6 +31,11 @@ func SaveConnection(ctx context.Context, s *models.Server, c services.Connection
 	if err := model.Save(ctx, s); err != nil {
 		return err
 	}
-	services.From(ctx).Administrator.LockServer(previous)
+	admin := services.From(ctx).Administrator
+	if services.SessionScope(previous) == services.SessionScope(*s) {
+		admin.Disconnect(previous)
+	} else {
+		admin.LockServer(previous)
+	}
 	return nil
 }

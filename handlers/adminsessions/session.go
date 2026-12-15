@@ -6,6 +6,7 @@ import (
 	"app/services"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
+	"strconv"
 )
 
 func Show(r *web.Request) *web.Response {
@@ -13,11 +14,17 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	port := "SSH default"
+	if s.Port != 0 {
+		port = strconv.Itoa(s.Port)
+	}
 	return web.JSON(map[string]string{
+		"trust":  services.From(r).Administrator.Trust(s),
 		"socket": commands.TerminalSocket,
 		"scope":  services.SessionScope(s),
 		"state":  services.From(r).Administrator.Status(s),
 		"user":   s.RemoteUser,
+		"port":   port,
 		"host":   s.Host,
 	}).WithHeader("Cache-Control", "no-store")
 }

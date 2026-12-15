@@ -13,7 +13,7 @@ Full scans check enabled public domains from the Mac and report response, latenc
 
 ## Use Harbor on macOS
 
-Open `/Applications/Harbor.app`. The **LIVE** badge identifies the workspace for real servers. Select a server, then a project. Harbor reuses the existing profile in `~/Library/Application Support/Harbor`, applies local schema updates and queues a read-only scan at launch. SSH uses the saved connection and your Mac’s OpenSSH configuration. Use **Unlock sudo** for reviewed tasks. **Remember in Keychain** is optional. Standalone commands authenticate separately.
+Open `/Applications/Harbor.app`. The **LIVE** badge identifies the workspace for real servers. Select a server, then a project. Harbor reuses the existing profile in `~/Library/Application Support/Harbor`, applies local schema updates and queues a read-only scan at launch. SSH uses the saved connection and your Mac’s OpenSSH configuration. Select **Trust this server** once to let Harbor and connected agents perform server operations, including root commands and deletion, without further approval while this Mac is unlocked. Filtered output is shared automatically. Use **Access** to replace the password or revoke trust. For manual review, leave the server untrusted and choose **Unlock sudo** when needed. Standalone commands authenticate separately.
 
 Build the Apple Silicon app with `bash scripts/desktop.sh --production --dmg`. This creates an ad hoc signed local build in `dist/Harbor.app` and `dist/Harbor.dmg`. If the profile directory is absent, Desktop asks before creating a new one. Quit and restore the old profile if the directory is missing unexpectedly. The app and laboratory share the same interface but keep separate SSH identities, app data and Keychain entries.
 

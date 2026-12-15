@@ -42,6 +42,7 @@ type link struct {
 }
 type AdminSession struct {
 	mu      sync.Mutex
+	grants  map[string]*grant
 	current *link
 	failed  string
 }
@@ -70,15 +71,28 @@ func (a *AdminSession) Lock() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.closeLocked()
-}
-func (a *AdminSession) LockServer(s models.Server) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.current != nil && a.current.scope == SessionScope(s) {
-		a.closeLocked()
+	for scope, g := range a.grants {
+		if g != nil {
+			g.cancel()
+			g.session.Lock()
+			a.grants[scope] = nil
+		}
 	}
 }
+func (a *AdminSession) LockServer(s models.Server) {
+	a.SetTrust(context.Background(), SessionScope(s), "")
+}
 func (a *AdminSession) Status(s models.Server) string {
+	if g, ok := a.access(s); ok {
+		if g == nil || g.ctx.Err() != nil {
+			return "locked"
+		}
+		state := g.session.Status(s)
+		if state == "locked" {
+			return "unlocked"
+		}
+		return state
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	scope := SessionScope(s)
@@ -103,6 +117,9 @@ func (l *link) next() (frame, error) {
 }
 
 func (a *AdminSession) Unlock(parent context.Context, s models.Server, password []byte) error {
+	return a.unlock(parent, s, password, SessionScope(s))
+}
+func (a *AdminSession) unlock(parent context.Context, s models.Server, password []byte, scope string) error {
 	defer clear(password)
 	if !ManagementOS(s.OS) && !Laboratory() {
 		return errors.New("Administrator tasks require Ubuntu or Debian")
@@ -128,7 +145,7 @@ func (a *AdminSession) Unlock(parent context.Context, s models.Server, password 
 		cancel()
 		return ErrLocked
 	}
-	l := &link{scope: SessionScope(s), input: in, reader: bufio.NewScanner(out), cancel: cancel, busy: true}
+	l := &link{scope: scope, input: in, reader: bufio.NewScanner(out), cancel: cancel, busy: true}
 	l.reader.Buffer(nil, 4<<20)
 	a.mu.Lock()
 	if a.current != nil && a.current.busy {
@@ -141,7 +158,11 @@ func (a *AdminSession) Unlock(parent context.Context, s models.Server, password 
 	a.current = l
 	a.mu.Unlock()
 	if cmd.Start() != nil {
-		a.Lock()
+		a.mu.Lock()
+		if a.current == l {
+			a.closeLocked()
+		}
+		a.mu.Unlock()
 		return ErrLocked
 	}
 	go func() {
@@ -156,7 +177,7 @@ func (a *AdminSession) Unlock(parent context.Context, s models.Server, password 
 		}
 	}()
 	greeting, err := l.next()
-	if err == nil && greeting.User == s.RemoteUser {
+	if err == nil && greeting.User == s.RemoteUser && ctx.Err() == nil && scope == SessionScope(s) {
 		_, err = in.Write(password)
 		if err == nil {
 			_, err = in.Write([]byte{'\n'})
@@ -186,8 +207,22 @@ func (a *AdminSession) Unlock(parent context.Context, s models.Server, password 
 
 var errAdminTaskFailed = errors.New("administrator task did not confirm success")
 
-// Run only receives programs embedded by Harbor. No HTTP or Terminal endpoint accepts source.
+var errBeforeStart = errors.New("sudo timestamp expired before execution")
+
 func (a *AdminSession) Run(ctx context.Context, s models.Server, program []byte, prompt Prompt) ([]byte, error) {
+	if g, ok := a.access(s); ok {
+		if g == nil {
+			return nil, ErrLocked
+		}
+		return g.run(ctx, s, program, prompt)
+	}
+	out, err := a.run(ctx, s, program, prompt)
+	if errors.Is(err, errBeforeStart) {
+		return nil, ErrLocked
+	}
+	return out, err
+}
+func (a *AdminSession) run(ctx context.Context, s models.Server, program []byte, prompt Prompt) ([]byte, error) {
 	a.mu.Lock()
 	l := a.current
 	if l == nil || l.scope != SessionScope(s) {
@@ -221,6 +256,7 @@ func (a *AdminSession) Run(ctx context.Context, s models.Server, program []byte,
 		return nil, ErrSessionLost
 	}
 	var output bytes.Buffer
+	started := false
 	for {
 		f, err := l.next()
 		if err != nil {
@@ -234,8 +270,12 @@ func (a *AdminSession) Run(ctx context.Context, s models.Server, program []byte,
 			}
 			return output.Bytes(), nil
 		case f.State == "expired":
-			return nil, ErrLocked
+			if started {
+				return nil, ErrSessionLost
+			}
+			return nil, errBeforeStart
 		case len(f.Output) > 0:
+			started = true
 			if output.Len()+len(f.Output) > 2<<20 {
 				return nil, ErrSessionLost
 			}
@@ -247,6 +287,7 @@ func (a *AdminSession) Run(ctx context.Context, s models.Server, program []byte,
 				output.Write(f.Output)
 			}
 		case f.Prompt != "" && prompt != nil:
+			started = true
 			reply, err := prompt(f.Prompt, true, f.Hidden)
 			if err != nil || len(reply) > 4096 {
 				clear(reply)

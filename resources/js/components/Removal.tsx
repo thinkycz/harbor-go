@@ -1,9 +1,11 @@
+import { useTrustedServer } from './SudoSession';
 import { router } from '@inertiajs/react';
 import { useState } from 'react';
 import { Panel, type Project } from './Resources';
 import { postLocal } from './Manage';
 type Plan = { message: string; revision?: string; text?: string; ok: boolean; operationId: number };
 export default function Removal({ project: p }: { project: Project }) {
+    const trusted = useTrustedServer();
     const [plan, setPlan] = useState<Plan>();
     const [pending, setPending] = useState(false);
     const [name, setName] = useState('');
@@ -14,7 +16,7 @@ export default function Removal({ project: p }: { project: Project }) {
             const result = await postLocal<Plan>(path + '/deletions', {
                 action,
                 revision: plan?.revision,
-                confirm: name,
+                confirm: trusted ? p.name : name,
             });
             setPlan(result);
             setName('');
@@ -41,6 +43,7 @@ export default function Removal({ project: p }: { project: Project }) {
                         disabled={pending}
                         onClick={() => {
                             if (
+                                trusted ||
                                 confirm(
                                     'Remove this local mapping? All files, services and databases stay on the server.',
                                 )
@@ -58,13 +61,15 @@ export default function Removal({ project: p }: { project: Project }) {
                 {plan?.revision && (
                     <>
                         <p className="whitespace-pre-line break-all">{plan.text}</p>
-                        <label>
-                            Type {p.name} to confirm
-                            <input autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
-                        </label>
+                        {!trusted && (
+                            <label>
+                                Type {p.name} to confirm
+                                <input autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
+                            </label>
+                        )}
                         <button
                             className="text-red-700"
-                            disabled={pending || name !== p.name}
+                            disabled={pending || (!trusted && name !== p.name)}
                             onClick={() => void review('delete')}
                         >
                             Delete from server

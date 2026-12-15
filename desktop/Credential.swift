@@ -41,6 +41,13 @@ struct SudoCredential {
     return bytes
   }
 
+  func readSilently() throws -> Data? {
+    let context = LAContext()
+    context.interactionNotAllowed = true
+    defer { context.invalidate() }
+    return try read(context: context)
+  }
+
   func save(_ password: Data) throws {
     var attrs = identity
     if let store = store { attrs[kSecUseKeychain as String] = store }

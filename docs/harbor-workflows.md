@@ -27,7 +27,11 @@ Download a private inventory and recovery guide from server settings. Keep revie
 
 ## Connect Codex
 
-Open Harbor and use **Settings → Connect Codex**. Start a fresh Codex thread. The bundled service speaks MCP over standard input and output and contacts the running app through its private local socket. The reusable harbor-deploy skill describes the tool sequence. The bridge cannot unlock sudo. Approve only the specific target and revision shown on the Mac. A ticket expires in ten minutes. Request a fresh plan after a rejection, configuration change or expiry.
+Open Harbor and use **Settings → Connect Codex**. Start a fresh Codex thread. The bundled service speaks MCP over standard input and output and contacts the running app through its private local socket. The reusable harbor-deploy skill describes the tool sequence. The bridge cannot grant trust or read saved passwords. To authorize automatic operations, select **Trust this server** in its header and confirm the SSH account, host and port in Harbor. Harbor verifies sudo before it saves the credential and trust record in Keychain. This authorizes connected agents to run arbitrary commands as root, make destructive changes, and receive filtered output while Harbor runs and the Mac is unlocked. Filters may miss secrets. Keep secrets out of commands.
+
+Harbor reconnects on demand after idle expiry, reopening the app or unlocking the Mac. **⌘L** pauses access. Use **Resume** to reactivate it. Under **Access**, replace a rejected password, revoke trust while keeping the password, or revoke and forget it. SSH configuration and known-hosts changes can invalidate saved access even when another host changed. Check the target before trusting it again. When macOS denies silent Keychain access, use **Resume** or **Replace password**. Builds signed with different identities may need Keychain authorization again.
+
+Untrusted servers still require manual approval. Verify the specific target and revision shown on the Mac. A ticket expires in ten minutes. Request a fresh plan after a rejection, configuration change or expiry.
 
 Try asking Codex to inspect this repository, compare its published revision with Harbor and prepare a deployment for review. Review Activity and verify the resulting route and revision. Agent logs expose bounded step summaries. Agent fixes currently cover renewal tests and renewal when due.
 

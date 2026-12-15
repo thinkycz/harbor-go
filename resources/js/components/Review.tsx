@@ -1,3 +1,4 @@
+import { useTrustedServer } from './SudoSession';
 import { useForm } from '@inertiajs/react';
 import { useState } from 'react';
 import type { Item, Project, Observation } from './Resources';
@@ -36,6 +37,7 @@ export default function Review({
     obs: Observation;
     inventory: Observation[];
 }) {
+    const trusted = useTrustedServer();
     const sources = inventory.filter(
         (x) =>
             x.serverId === obs.serverId &&
@@ -108,6 +110,7 @@ export default function Review({
                 e.preventDefault();
                 if (project) {
                     if (
+                        trusted ||
                         confirm(
                             'Save this mapping with the observed release? Changing runtime resets saved deployment commands.',
                         )

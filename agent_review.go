@@ -119,11 +119,14 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 	if q.Tool == "plan_ssh_command" {
 		title = "An agent requests permission to run a custom SSH command"
 	}
-	if _, e := services.Dialog(ctx, title, q.Summary, "approve"); e != nil {
+	if _, e := services.ReviewServer(ctx, a.Server, title, q.Summary, "approve"); e != nil {
+		if errors.Is(e, services.ErrLocked) {
+			return nil, e
+		}
 		return nil, errors.New("Request cancelled. No action taken.")
 	}
 	if q.Tool == "plan_ssh_command" && a.Elevated {
-		if _, e := services.Dialog(ctx, "Allow administrator execution as root?", q.Summary, "approve"); e != nil {
+		if _, e := services.ReviewServer(ctx, a.Server, "Allow administrator execution as root?", q.Summary, "approve"); e != nil {
 			return nil, errors.New("Administrator execution declined.")
 		}
 	}
@@ -179,7 +182,7 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 			return nil, unavailable
 		}
 		if len(versions) > 0 {
-			if _, e = services.Dialog(ctx, "Share saved scripts with the agent?", string(preview), "approve"); e != nil {
+			if _, e = services.ReviewServer(ctx, a.Server, "Share saved scripts with the agent?", string(preview), "approve"); e != nil {
 				return nil, unavailable
 			}
 		}
@@ -206,7 +209,7 @@ func executeAdditional(ctx context.Context, q proposal) (object, error) {
 			if err != nil || len(preview) > 65536 {
 				return nil, unavailable
 			}
-			if _, err = services.Dialog(ctx, "Share resource details with the agent?", string(preview), "approve"); err == nil {
+			if _, err = services.ReviewServer(ctx, a.Server, "Share resource details with the agent?", string(preview), "approve"); err == nil {
 				answer["details"] = res
 			}
 		}

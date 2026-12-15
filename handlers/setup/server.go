@@ -27,7 +27,7 @@ func Server(r *web.Request) *web.Response {
 		if e != nil {
 			return map[string]string{"message": e.Error()}, e
 		}
-		if _, e = services.Dialog(ctx, "Review server setup", p.Summary, "approve"); e != nil {
+		if _, e = services.ServerDialog(ctx, s, "Review server setup", p.Summary, "approve"); e != nil {
 			return nil, e
 		}
 		msg, e := actions.ApplySetup(ctx, s, p)
@@ -68,7 +68,7 @@ func Service(r *web.Request) *web.Response {
 	}
 	return activity.Run(r, s.ID, summary, func(ctx context.Context) (any, error) {
 		if f.Action != "status" {
-			if _, e := services.Dialog(ctx, "Review website service", summary, "approve"); e != nil {
+			if _, e := services.ServerDialog(ctx, s, "Review website service", summary, "approve"); e != nil {
 				return nil, e
 			}
 		}

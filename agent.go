@@ -247,6 +247,7 @@ func serveAgent(ctx context.Context, c net.Conn, key string) {
 				}
 				res = object{"status": "blocked", "code": code, "tool": req.Params.Name, "nextAction": e.Error()}
 			}
+			res = filteredResult(res)
 			raw, _ := json.Marshal(res)
 			reply["result"] = object{"content": []object{{"type": "text", "text": string(raw)}}, "structuredContent": res, "isError": e != nil}
 		default:
@@ -583,6 +584,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	ticket := rand.Text()
 	storeProposal(ticket, q)
 	response := object{"ticket": ticket, "status": "requires_approval", "summary": q.Summary, "expires": q.Expires, "nextAction": "Call execute_approved_operation once to request native approval."}
+	describeTrust(ctx, s, response)
 	if q.Release.Migrations != "" {
 		response["migration"] = json.RawMessage(q.Release.Migrations)
 	}
@@ -737,7 +739,10 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			return nil, errors.New("Plan expired. Request a fresh plan.")
 		}
 	}
-	if _, err := services.Dialog(ctx, "Codex requests approval · "+strings.TrimPrefix(q.Tool, "plan_"), q.Summary, "approve"); err != nil {
+	if _, err := services.ReviewServer(ctx, a.Server, "Codex requests approval · "+strings.TrimPrefix(q.Tool, "plan_"), q.Summary, "approve"); err != nil {
+		if errors.Is(err, services.ErrLocked) {
+			return nil, err
+		}
 		return nil, errors.New("Approval cancelled or expired. No action taken.")
 	}
 	if time.Now().After(q.Expires) {
@@ -923,7 +928,7 @@ func waitForAccess(ctx context.Context, s models.Server) error {
 	if admin.Status(s) == "unlocked" {
 		return nil
 	}
-	if os.Getenv("HARBOR_DESKTOP") != "1" {
+	if os.Getenv("HARBOR_DESKTOP") != "1" || admin.Trust(s) != "" {
 		return services.ErrLocked
 	}
 	services.Milestone(ctx, "unlock", "Unlock administrator access to continue automatically")

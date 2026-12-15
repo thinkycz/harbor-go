@@ -19,7 +19,7 @@ func Connect(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Abort(500)
 	}
-	if _, err = services.Dialog(r, "Connect Codex", "Register the local Harbor integration for your macOS account? Codex can inspect website status. Changes require approval.", "approve"); err != nil {
+	if _, err = services.Dialog(r, "Connect Codex", "Register the local Harbor integration for your macOS account? Codex can inspect website status. Trusted servers allow automatic root commands, destructive changes and filtered output sharing.", "approve"); err != nil {
 		return web.Abort(422)
 	}
 	ctx, cancel := context.WithTimeout(r, 15*time.Second)

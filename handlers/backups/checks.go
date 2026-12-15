@@ -56,7 +56,7 @@ func Check(r *web.Request) *web.Response {
 			defer cancel()
 			ctx = services.Begin(ctx, s.ID, 0, "Harbor", "Verify recovery · "+s.Name)
 			started <- services.ActivityID(ctx)
-			if _, e := services.Dialog(ctx, "Verify recovery", services.RecoverySummary(s, targets), "approve"); e != nil {
+			if _, e := services.ServerDialog(ctx, s, "Verify recovery", services.RecoverySummary(s, targets), "approve"); e != nil {
 				services.Milestone(ctx, "cancelled", "Recovery cancelled. No restore started.")
 				return nil
 			}
@@ -106,7 +106,7 @@ func Check(r *web.Request) *web.Response {
 		ctx = services.Begin(ctx, s.ID, 0, "Harbor", title)
 		started <- services.ActivityID(ctx)
 		defer services.Milestone(ctx, "failed", "Recovery interrupted. Check the verified snapshots before retrying.")
-		if _, e := services.Dialog(ctx, title, detail, "approve"); e != nil {
+		if _, e := services.ServerDialog(ctx, s, title, detail, "approve"); e != nil {
 			services.Milestone(ctx, "cancelled", "Review cancelled or expired. No backups were started.")
 			return nil
 		}

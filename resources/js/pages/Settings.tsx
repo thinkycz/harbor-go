@@ -78,7 +78,11 @@ function ConnectCodex() {
     return (
         <Panel title="Codex">
             <div className="space-y-3 p-5">
-                <p>Use Harbor from your local Codex projects. You approve each server change here on your Mac.</p>
+                <p>
+                    Use Harbor from your local Codex projects. Trusted servers allow automatic root commands,
+                    destructive changes and filtered output sharing while this Mac is unlocked. Other servers ask for
+                    approval.
+                </p>
                 <button
                     type="button"
                     className="cta"

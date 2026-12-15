@@ -285,8 +285,17 @@ export default function Projects({
                                 <button
                                     className="primary"
                                     disabled={batch.processing}
-                                    onClick={() => {
+                                    onClick={async () => {
+                                        const trusted = await fetch('/servers/' + server.id + '/sudo-session', {
+                                            cache: 'no-store',
+                                        })
+                                            .then(
+                                                async (response) =>
+                                                    response.ok && (await response.json()).trust === 'trusted',
+                                            )
+                                            .catch(() => false);
                                         if (
+                                            trusted ||
                                             confirm(
                                                 'Save all ' +
                                                     batch.data.projects.length +

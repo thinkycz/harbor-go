@@ -65,7 +65,7 @@ func Store(r *web.Request) *web.Response {
 			if form.Phase == "finish" {
 				title = "Configure website and run first deployment including migrations"
 			}
-			if _, err := services.Dialog(ctx, title+" · "+server.Name, string(review)+actions.ServiceInstallReview(spec), "approve"); err != nil {
+			if _, err := services.ServerDialog(ctx, server, title+" · "+server.Name, string(review)+actions.ServiceInstallReview(spec), "approve"); err != nil {
 				return nil, err
 			}
 		}
@@ -119,7 +119,7 @@ func Postgres(r *web.Request) *web.Response {
 		return web.Abort(422)
 	}
 	return activity.Run(r, s.ID, "Website setup · "+p.Domain, func(ctx context.Context) (any, error) {
-		if _, err := services.Dialog(ctx, "Create "+p.Domain+" on "+s.Name, p.Repo+" · "+p.Branch+" · "+d.Revision+"\nCreate the Linux user "+p.Owner+", PostgreSQL database, web service, worker, scheduler and HTTPS binding. Run initial migrations.", "approve"); err != nil {
+		if _, err := services.ServerDialog(ctx, s, "Create "+p.Domain+" on "+s.Name, p.Repo+" · "+p.Branch+" · "+d.Revision+"\nCreate the Linux user "+p.Owner+", PostgreSQL database, web service, worker, scheduler and HTTPS binding. Run initial migrations.", "approve"); err != nil {
 			return nil, err
 		}
 		id, err := actions.QueueGoSite(ctx, s, p, form.Path, d.Revision, false)

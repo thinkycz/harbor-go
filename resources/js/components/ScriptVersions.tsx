@@ -1,3 +1,4 @@
+import { useTrustedServer } from './SudoSession';
 import { useEffect, useState } from 'react';
 import { postLocal } from './Manage';
 import { time } from './Resources';
@@ -14,6 +15,7 @@ export default function ScriptVersions({
     restore: (steps: Steps) => void;
 }) {
     const url = '/projects/' + project + '/script-versions';
+    const trusted = useTrustedServer();
     const [versions, list] = useState<Version[]>([]);
     const [selected, select] = useState(0);
     const [message, notify] = useState('');
@@ -93,7 +95,7 @@ export default function ScriptVersions({
                     <button
                         type="button"
                         onClick={() => {
-                            if (confirm('Replace the three editor fields with this draft?'))
+                            if (trusted || confirm('Replace the three editor fields with this draft?'))
                                 restore({ build: chosen.build, migrate: chosen.migrate, post: chosen.post });
                         }}
                     >

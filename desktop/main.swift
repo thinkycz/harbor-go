@@ -30,6 +30,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   var buffered = Data()
   var pending: Data?
   var pendingAttempt: String?
+  var pendingTrust: String?
   var pendingStore: SudoCredential?
   var authentication: LAContext?
   var opening = false
@@ -65,6 +66,15 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     DistributedNotificationCenter.default().addObserver(
       self, selector: #selector(lockAdmin), name: NSNotification.Name("com.apple.screenIsLocked"),
       object: nil)
+
+    DistributedNotificationCenter.default().addObserver(
+      self, selector: #selector(resumeTrust), name: NSNotification.Name("com.apple.screenIsUnlocked"),
+      object: nil)
+    for event in [NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.didWakeNotification,
+                  NSWorkspace.screensDidWakeNotification] {
+      NSWorkspace.shared.notificationCenter.addObserver(
+        self, selector: #selector(resumeTrust), name: event, object: nil)
+    }
 
     appMenu.addItem(
       withTitle: "Quit " + title, action: #selector(NSApplication.terminate(_:)),
@@ -166,6 +176,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       fail("Could not launch the bundled service.")
       return
     }
+    resumeTrust()
     ready(80)
     if smoke {
       DispatchQueue.main.asyncAfter(deadline: .now() + 55) { self.fail("Window test timed out") }
@@ -202,11 +213,102 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
         || (message.name == "adminPlan" && ticket?.count == 48
           && ticket?.allSatisfy({ "0123456789abcdef".contains($0) }) == true)
     else { return }
-    sessionInfo(id, ticket)
+    sessionInfo(id, ticket, request["action"])
   }
 
   var generation = 0
+  var activeScopes = Set<String>()
+  var trustKey: String { preferenceKey + "-trusted-servers" }
+  var scopes: Set<String> {
+    get { Set(UserDefaults.standard.stringArray(forKey: trustKey) ?? []) }
+    set { UserDefaults.standard.set(Array(newValue), forKey: trustKey) }
+  }
+  var desktopActive: Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return session[kCGSessionOnConsoleKey as String] as? Bool == true
+      && session["CGSSessionScreenIsLocked"] as? Bool != true
+  }
+  func marker(_ scope: String) -> SudoCredential {
+    SudoCredential(account: preferenceKey + "-trust-" + scope)
+  }
+  func sendTrust(_ scope: String, _ state: UInt8) {
+    guard !smoke, !closing, child.isRunning, scope.utf8.count == 64,
+      scope.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { return }
+    if state == 1 { activeScopes.insert(scope) } else { activeScopes.remove(scope) }
+    var frame = Data(repeating: 255, count: 8)
+    frame.append(contentsOf: [0,0,0,65,state])
+    frame.append(contentsOf: scope.utf8)
+    do { try pipe.fileHandleForWriting.write(contentsOf: frame) }
+    catch { fail("The private connection to Harbor closed.") }
+  }
+  @objc func resumeTrust() {
+    guard !smoke, !closing, child.isRunning, desktopActive else { return }
+    for scope in scopes.subtracting(activeScopes) {
+      let valid = (try? marker(scope).readSilently()) == Data(scope.utf8)
+      sendTrust(scope, valid ? 1 : 2)
+    }
+  }
+  func savedReply(_ scope: String, _ key: String) {
+    var reply = Data(key.utf8)
+    reply.append(0)
+    if desktopActive, activeScopes.contains(scope),
+      var secret = try? SudoCredential(account: preferenceKey + "-" + scope).readSilently() {
+      if (1...1024).contains(secret.count) { reply.append(secret) }
+      secret.resetBytes(in: 0..<secret.count)
+    }
+    var frame = Data(count: 8)
+    withUnsafeBytes(of: UInt32(reply.count).bigEndian) { frame.append(contentsOf: $0) }
+    frame.append(reply)
+    try? pipe.fileHandleForWriting.write(contentsOf: frame)
+    frame.resetBytes(in: 0..<frame.count)
+    reply.resetBytes(in: 0..<reply.count)
+  }
+  func manage(_ action: String, _ id: UInt64, _ info: SessionInfo) {
+    guard desktopActive, !opening, pendingAttempt == nil else { return }
+    let item = SudoCredential(account: preferenceKey + "-" + info.scope)
+    if action == "resume" {
+      resumeTrust()
+      if !activeScopes.contains(info.scope) { manage("repair", id, info) }
+      return
+    }
+    if action == "revoke" || action == "forget" {
+      scopes.remove(info.scope)
+      sendTrust(info.scope, 0)
+      do {
+        try marker(info.scope).forget()
+        if action == "forget" {
+          try item.forget()
+          UserDefaults.standard.removeObject(forKey: item.account)
+        }
+      } catch { NSAlert(error: error).runModal() }
+      return
+    }
+    guard action == "trust" || action == "repair" else { return }
+    opening = true
+    defer { opening = false }
+    let version = generation
+    let alert = NSAlert()
+    alert.messageText = "Trust \(info.user)@\(info.host) (port \(info.port)) for automatic access?"
+    alert.informativeText = "While this Mac is unlocked, Harbor and connected agents can run any command as root, delete data and share filtered output without asking. Filtering can miss secrets. The sudo password stays in Keychain."
+    var saved = action == "trust" ? try? item.readSilently() : nil
+    defer { if let count = saved?.count { saved?.resetBytes(in: 0..<count) } }
+    let field = NSSecureTextField(frame: NSRect(x:0,y:0,width:350,height:26))
+    if saved == nil {
+      field.placeholderString = "Server sudo password"
+      alert.accessoryView = field
+      alert.window.initialFirstResponder = field
+    }
+    alert.addButton(withTitle:"Cancel")
+    alert.addButton(withTitle:"Trust this server")
+    defer { field.stringValue = "" }
+    guard alert.runModal() == .alertSecondButtonReturn, generation == version, desktopActive else { return }
+    var value = saved ?? Data(field.stringValue.utf8)
+    defer { value.resetBytes(in: 0..<value.count) }
+    submit(id, info, value, saved == nil ? item : nil)
+    if pendingAttempt != nil { pendingTrust = info.scope }
+  }
   @objc func lockAdmin() {
+    activeScopes.removeAll()
     generation += 1
     authentication?.invalidate()
     authentication = nil
@@ -217,10 +319,10 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   }
 
   struct SessionInfo: Decodable {
-    let scope, state, user, host, socket: String
+    let scope, state, user, host, socket, trust, port: String
   }
 
-  func sessionInfo(_ id: UInt64, _ ticket: String?) {
+  func sessionInfo(_ id: UInt64, _ ticket: String?, _ action: String? = nil) {
     if ticket == nil {
       guard !checkingUnlock, !opening, authentication == nil, pendingAttempt == nil else { return }
       checkingUnlock = true
@@ -247,6 +349,11 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
           self.launchPlan(ticket, info)
           return
         }
+        if let action {
+          self.manage(action, id, info)
+          return
+        }
+        guard info.trust.isEmpty else { return }
         guard info.state != "busy", info.state != "unlocked", !self.opening, self.authentication == nil,
           self.pendingAttempt == nil
         else { return }
@@ -258,6 +365,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   func clearPending() {
     if let n = pending?.count { pending?.resetBytes(in: 0..<n) }
     pending = nil
+    pendingTrust = nil
     pendingStore = nil
     pendingAttempt = nil
   }
@@ -287,6 +395,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       if line.hasPrefix("HARBOR_DIALOG "),let data=String(line.dropFirst(14)).data(using:.utf8),
          let q=try? JSONDecoder().decode([String:String].self,from:data),
          let key=q["key"],let kind=q["kind"],let title=q["title"],let body=q["body"] {
+        if kind == "credential" { savedReply(title,key); continue }
         let alert=NSAlert()
         alert.messageText=title
         if kind == "approve" && (body.count > 650 || body.filter({ $0 == "\n" }).count > 12) {
@@ -352,7 +461,15 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
             warning.messageText =
               "Sudo unlocked for this session. Keychain could not save the password."
             warning.runModal()
+            continue
           }
+        }
+        if let scope = pendingTrust, desktopActive {
+          do {
+            try marker(scope).save(Data(scope.utf8))
+            scopes.insert(scope)
+            sendTrust(scope, 1)
+          } catch { NSAlert(error: error).runModal() }
         }
       }
     }
@@ -476,7 +593,8 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       : "Sudo is locked. Continue to enter the password in Terminal or cancel and unlock from the server page."
     alert.addButton(withTitle: "Open Terminal")
     alert.addButton(withTitle: "Cancel")
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    guard info.trust.isEmpty || info.trust == "trusted" else { return }
+    guard info.trust == "trusted" || alert.runModal() == .alertFirstButtonReturn else { return }
     func quote(_ value: String) -> String {
       "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }

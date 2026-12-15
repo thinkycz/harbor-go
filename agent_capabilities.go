@@ -72,7 +72,7 @@ func capabilityDescription(name string) string {
 		"get_maintenance_recommendations":  "Inspect maintenance from saved inventory without opening SSH.",
 		"diagnose_incident":                "Group current findings with possible causes and verification steps.",
 		"get_verification_progress":        "Read unattended monitoring, renewal and restore progress.",
-		"plan_recovery_verification":       "Test latest encrypted archives on this Mac. Optional projectId selects one site. Only set includeSiteFiles with a specific owner request to read and encrypt site code, uploads and private environment on this Mac with administrator access and Mac approval.",
+		"plan_recovery_verification":       "Test latest encrypted archives on this Mac. Optional projectId selects one site. Only set includeSiteFiles with a specific owner request to read and encrypt site code, uploads and private environment on this Mac with administrator access and server authorization.",
 
 		"get_operational_health":         "Read operational checks across sites, recovery, renewal and unattended monitoring. Refresh stale inventory first.",
 		"get_independence_report":        "Inspect independent releases, triggers, ownership and recovery evidence. Owner reviews are recorded on the Mac.",
@@ -83,15 +83,15 @@ func capabilityDescription(name string) string {
 		"plan_provision":             "Select optional php and profile laravel-production-v1 for private production staging with persistent Redis, SMTP, worker and scheduler. Prepare a deploy key, then resume with the same arguments and provisionId after repository access is available. Follow a queued deployment with get_operation and verify_project.",
 		"plan_verify_backup":         "Use a snapshot from list_backups for this project with keyAvailable true. A successful test discards the temporary restore.",
 		"plan_fix":                   "Review certificate renewal testing or a due renewal. Check the operation and refreshed certificate inventory. local_backups_only requires a PostgreSQL website and changes its backup timer.",
-		"plan_rebuild":               "Use exact liveRevision and candidateRevision from a rewritten-history blocker. Requires a rehearsal and separate approval. The replacement starts with empty data.",
+		"plan_rebuild":               "Use exact liveRevision and candidateRevision from a rewritten-history blocker. Requires a rehearsal and server authorization. The replacement starts with empty data.",
 		"plan_retire_project":        "Review removal of a Harbor-provisioned site with exclusive ownership. Inspect recovery files and refreshed inventory after execution.",
-		"execute_approved_operation": "Submit a single-use ticket for Mac approval. If the connection drops, inspect list_operations and get_operation before making any new request. Never replay a write.",
+		"execute_approved_operation": "Submit a single-use ticket for execution under the server trust policy. If the connection drops, inspect list_operations and get_operation before making any new request. Never replay a write.",
 		"get_recovery_status":        "Read verified local snapshot count and last recorded release. Check list_backups for snapshot times and key availability.",
-		"plan_ssh_command":           "Review one custom SSH command. Use an absolute remote directory in path and a printable single-line command. Elevated execution needs an unlocked session and separate approval. Output sharing requires review.",
+		"plan_ssh_command":           "Review one custom SSH command. Use an absolute remote directory in path and a printable single-line command. Trusted servers automatically authorize elevated commands and share filtered output. Other servers require separate reviews.",
 		"get_operation_events":       "Supply exactly one operationId or task from list_active_operations to inspect progress.",
 		"plan_acknowledge_command":   "Request owner acknowledgement of an uncertain SSH operation after independent inspection. This does not retry the command.",
 		"get_command_result":         "Read the recorded SSH outcome by operationId. Output is never stored.",
-		"plan_admin_action":          "Review an administrator task. For db-verify supply serverId and projectId. Harbor resolves the saved schema and checks both releases after a single native approval. Never request credentials.",
+		"plan_admin_action":          "Review an administrator task. For db-verify supply serverId and projectId. Harbor resolves the saved schema and checks both releases after server authorization. Never request credentials.",
 		"list_admin_actions":         "List administrator tasks by target. Use plan_admin_action and supply projectId for project tasks.",
 		"get_live_monitoring_config": "Read the installed configuration and revision after administrator unlock on this Mac.",
 		"compare_monitoring_config":  "Compare a full local configuration JSON string against installed checks without saving.",
@@ -102,7 +102,7 @@ func capabilityDescription(name string) string {
 		"plan_resource_change":       "configuration is a JSON string with kind, action, name and optional account, value, revision, confirm, projectId. Read list_admin_actions for supported resource types and actions. Confirm the exact target for changes.",
 		"plan_preferences_update":    "configuration is a JSON string with username, port (string), folder, php and incidentNotifications. Preserve private key selection on the Mac.",
 		"plan_script_update":         "Save a version of the build, migrate and post steps. Saving does not execute them.",
-		"get_deployment_script":      "Request permission to share saved deployment script versions.",
+		"get_deployment_script":      "Retrieve filtered deployment script versions under the server trust policy.",
 		"get_monitoring_config":      "Read local drafts separately from observed expectations. A saved draft is not proof of installation.",
 		"plan_restore_backup":        "Restore an isolated local copy of a snapshot from list_backups. Never overwrite the live database.",
 		"plan_backup_retention":      "Set verified deployment backup retention per website. Zero keeps all.",
@@ -117,7 +117,7 @@ func capabilityDescription(name string) string {
 		text = "Harbor " + strings.ReplaceAll(name, "_", " ") + "."
 	}
 	if reviewedTool(name) {
-		text += " Use execute_approved_operation once with the returned ticket within ten minutes. The Mac owner approves."
+		text += " Use execute_approved_operation once with the returned ticket within ten minutes. Harbor automatically authorizes trusted servers while the Mac is unlocked. Other servers require Mac approval."
 	}
 	return text
 }
@@ -134,7 +134,7 @@ func capabilities(name string) (object, error) {
 		tool["context"] = strings.Fields(toolsList[n])
 		switch n {
 		case "plan_ssh_command":
-			tool["execution"] = "Registered SSH account or separately approved administrator session"
+			tool["execution"] = "Registered SSH account or administrator session under the server trust policy"
 		case "plan_recovery_verification":
 			tool["execution"] = "Local verification. Optional file capture reads remote files with administrator access."
 		case "plan_verify_backup", "plan_add_server", "plan_update_server", "plan_backup_retention", "plan_preferences_update", "plan_batch_adoption", "plan_update_project", "plan_remove_mapping", "plan_schedule_update", "plan_script_update", "plan_restore_backup", "plan_acknowledge_command":
@@ -156,6 +156,9 @@ func capabilities(name string) (object, error) {
 			tool["effect"] = "apply reviewed local or remote operation"
 		}
 		tool["requiresMacApproval"] = plan || n == "execute_approved_operation"
+		if plan || n == "execute_approved_operation" {
+			tool["approvalPolicy"] = "Automatic on explicitly trusted servers while the Mac is unlocked. Otherwise review on Mac."
+		}
 		tool["progress"] = "list_active_operations / get_operation_events"
 		tool["verification"] = "Read the returned status and refresh the affected resource. Never repeat an unknown outcome."
 		tool["cancellation"] = "Only while the active task reports cancellable"
@@ -343,7 +346,9 @@ func additionalTool(ctx context.Context, name string, a toolArgs) (object, error
 	q := proposal{Args: a, Tool: name, Scope: models.PlanDigest(s, p, []any{name, a}), Summary: fmt.Sprintf("%s · %s · %s\n%s", s.Name, s.Host, p.Domain, summary), Expires: time.Now().Add(10 * time.Minute)}
 	ticket := rand.Text()
 	storeProposal(ticket, q)
-	return object{"status": "requires_approval", "ticket": ticket, "expires": q.Expires, "summary": q.Summary, "nextAction": "Call execute_approved_operation once. Review on the Mac."}, nil
+	result := object{"status": "requires_approval", "ticket": ticket, "expires": q.Expires, "summary": q.Summary, "nextAction": "Call execute_approved_operation once. Review on the Mac."}
+	describeTrust(ctx, s, result)
+	return result, nil
 }
 
 func parseToolArguments(name string, data json.RawMessage) (toolArgs, error) {
@@ -384,4 +389,12 @@ func certificateChecks(groups []readiness.Group) []readiness.Group {
 		})
 	}
 	return groups
+}
+
+func describeTrust(ctx context.Context, s models.Server, result object) {
+	if s.ID > 0 && services.From(ctx).Administrator.Trust(s) == "trusted" {
+		result["status"] = "ready"
+		result["requiresMacApproval"] = false
+		result["nextAction"] = "Call execute_approved_operation once with this ticket. This server is trusted."
+	}
 }

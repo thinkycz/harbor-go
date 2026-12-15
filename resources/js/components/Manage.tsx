@@ -1,3 +1,4 @@
+import { useTrustedServer } from './SudoSession';
 import { Link, router } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { InventoryTable, type Observation, type Machine, type Project } from './Resources';
@@ -78,13 +79,14 @@ export default function Manage({
     const [value, setValue] = useState('');
     const [revision, setRevision] = useState('');
     const [account, setAccount] = useState('');
+    const trusted = useTrustedServer();
     const [confirmation, setConfirmation] = useState('');
     const [done, setDone] = useState(false);
     const { action, kind, name } = target;
     const database = ['mysql', 'postgresql'].includes(kind);
     const cron = ['cron', 'rootCron', 'projectCron'].includes(kind);
     const read = ['view', 'test'].includes(action);
-    const typed = ['delete', 'disable', 'stop', 'revoke', 'convert'].includes(action);
+    const typed = !trusted && ['delete', 'disable', 'stop', 'revoke', 'convert'].includes(action);
     const label = name || server.name;
     const process = ['systemd', 'supervisor'];
     function reset() {

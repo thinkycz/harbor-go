@@ -36,7 +36,7 @@ func commandPreview(s models.Server, a toolArgs) (string, error) {
 	if a.Elevated {
 		user = "root"
 	}
-	return fmt.Sprintf("Custom SSH command · %s@%s (port %d, 0 uses SSH defaults)\nRun as: %s\nAdministrator: %t\nDirectory: %q\nTimeout: %d seconds\nPurpose: %q\n\nExact command (/bin/sh):\n%s\n\nThis may change server data. Harbor cannot guarantee rollback. Output requires a separate review before sharing.", s.RemoteUser, s.Host, s.Port, user, a.Elevated, a.Path, a.Timeout, a.Purpose, a.Command), nil
+	return fmt.Sprintf("Custom SSH command · %s@%s (port %d, 0 uses SSH defaults)\nRun as: %s\nAdministrator: %t\nDirectory: %q\nTimeout: %d seconds\nPurpose: %q\n\nExact command (/bin/sh):\n%s\n\nThis may change server data. Harbor cannot guarantee rollback. Trusted servers share filtered output automatically. Otherwise sharing requires review.", s.RemoteUser, s.Host, s.Port, user, a.Elevated, a.Path, a.Timeout, a.Purpose, a.Command), nil
 }
 
 type commandOutput struct {
@@ -69,7 +69,14 @@ func runAgentCommand(ctx context.Context, s models.Server, q proposal) (object, 
 	if a.Elevated {
 		identity = "Administrator · separately approved"
 	}
-	op.Steps = db.NewJSON([]models.Step{{Name: "Mac approval", Status: "success", At: now, Detail: fmt.Sprintf("%s · %d second timeout", identity, a.Timeout)}})
+	authorization := "Mac approval"
+	if admin.Trust(s) == "trusted" {
+		authorization = "Trusted server"
+		if a.Elevated {
+			identity = "Administrator"
+		}
+	}
+	op.Steps = db.NewJSON([]models.Step{{Name: authorization, Status: "success", At: now, Detail: fmt.Sprintf("%s · %d second timeout", identity, a.Timeout)}})
 	err := db.Transaction(ctx, func(tx context.Context) error {
 		busy, e := model.Query[models.Operation]().WhereEq("server_id", s.ID).WhereIn("status", []string{"running", "queued", "unknown"}).Exists(tx)
 		if e != nil || busy {
@@ -125,8 +132,8 @@ func runAgentCommand(ctx context.Context, s models.Server, q proposal) (object, 
 	} else {
 		answer["exitCode"] = *result.ExitCode
 		if result.Output != "" && len(result.Output) <= 24576 {
-			if _, e := services.Dialog(ctx, "Share command output with the agent?", fmt.Sprintf("Review for credentials and private data. Cancel to keep output private. The command has already finished.\n%q", result.Output), "approve"); e == nil {
-				answer["output"] = result.Output
+			if _, e := services.ServerDialog(ctx, s, "Share command output with the agent?", fmt.Sprintf("Review for credentials and private data. Cancel to keep output private. The command has already finished.\n%q", result.Output), "approve"); e == nil {
+				answer["output"] = filteredText(result.Output)
 			}
 		}
 	}

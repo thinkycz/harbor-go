@@ -1,3 +1,4 @@
+import { useTrustedServer } from './SudoSession';
 import ScriptVersions from './ScriptVersions';
 import { postLocal } from './Manage';
 import GoRelease from './GoRelease';
@@ -27,6 +28,7 @@ export default function Deploy(props: { project: Project; deployments: Deploymen
 }
 function StandardDeploy({ project: p, deployments }: { project: Project; deployments: Deployment[] }) {
     const [selectedRevision, selectRevision] = useState('');
+    const trusted = useTrustedServer();
     const [migrationReviewed, approveMigration] = useState(false);
     const [scriptLoad, setScriptLoad] = useState('');
     const [reviewed, setReviewed] = useState('');
@@ -100,7 +102,8 @@ function StandardDeploy({ project: p, deployments }: { project: Project; deploym
     });
     const reviewKey = JSON.stringify([form.data, selectedRevision, p.updatedAt]);
     async function restoreScript(id: string) {
-        if (!id || !confirm('Replace the editable commands with this version? This does not deploy.')) return;
+        if (!id || (!trusted && !confirm('Replace the editable commands with this version? This does not deploy.')))
+            return;
         setScriptLoad('Loading…');
         try {
             const response = await fetch('/projects/' + p.id + '/deployments/' + id + '/script', { cache: 'no-store' });
@@ -117,6 +120,7 @@ function StandardDeploy({ project: p, deployments }: { project: Project; deploym
     function submit(rollback = false) {
         if (!rollback && (!sha || reviewed !== reviewKey)) return;
         if (
+            !trusted &&
             !confirm(
                 rollback
                     ? 'Restore the previous application release? Database changes will remain.'
@@ -129,7 +133,7 @@ function StandardDeploy({ project: p, deployments }: { project: Project; deploym
             confirm: true,
             rollbackTarget: rollback ? previous : '',
             selectedRevision: rollback ? '' : selectedRevision,
-            migrationReviewed,
+            migrationReviewed: trusted || migrationReviewed,
             expectedRevision: rollback ? '' : sha,
             reviewedAt: p.updatedAt,
         }));
@@ -229,7 +233,10 @@ function StandardDeploy({ project: p, deployments }: { project: Project; deploym
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        if (!confirm('Replace the build commands and clear the migration field?'))
+                                        if (
+                                            !trusted &&
+                                            !confirm('Replace the build commands and clear the migration field?')
+                                        )
                                             return;
                                         form.setData({
                                             ...form.data,
@@ -331,7 +338,7 @@ function StandardDeploy({ project: p, deployments }: { project: Project; deploym
                             </div>
                         ))}
                     </section>
-                    {form.data.migrate.trim() && (
+                    {!trusted && form.data.migrate.trim() && (
                         <label className="flex items-start gap-2">
                             <input
                                 type="checkbox"
@@ -373,7 +380,7 @@ function StandardDeploy({ project: p, deployments }: { project: Project; deploym
                                 !sha ||
                                 reviewed !== reviewKey ||
                                 scriptLoad === 'Loading…' ||
-                                (!!form.data.migrate.trim() && !migrationReviewed) ||
+                                (!!form.data.migrate.trim() && !trusted && !migrationReviewed) ||
                                 loading ||
                                 activeTrigger ||
                                 busy ||

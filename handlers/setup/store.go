@@ -46,7 +46,7 @@ func Store(r *web.Request) *web.Response {
 			if !ask || hidden || approved || len(plan) > 2800 || !planPattern.MatchString(plan) {
 				return nil, errors.New("invalid package plan")
 			}
-			_, e := services.Dialog(ctx, "Install "+form.Tool+" on "+s.Name+"?", "New packages and dependencies\n"+plan+"\n\nServices may start and bind ports. Existing packages will not be upgraded or removed.", "approve")
+			_, e := services.ServerDialog(ctx, s, "Install "+form.Tool+" on "+s.Name+"?", "New packages and dependencies\n"+plan+"\n\nServices may start and bind ports. Existing packages will not be upgraded or removed.", "approve")
 			if e != nil {
 				return []byte("cancel"), nil
 			}

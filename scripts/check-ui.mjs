@@ -376,6 +376,47 @@ try {
         assert.ok(plan.summary.includes(fragment) && plan.ticket && Date.parse(plan.expires) > Date.now(), name);
     }
     assert.equal(mcp('list_projects').projects.length, 2);
+    // Exercise the same private control frames as the native launcher using only the lab profile.
+    await page.addInitScript(() => {
+        window.webkit = {
+            messageHandlers: {
+                sudoSession: {
+                    postMessage: (value) => {
+                        window.lastAccessAction = value;
+                    },
+                },
+            },
+        };
+    });
+    await page.goto(origin + '/servers/1');
+    const access = page.getByRole('button', { name: 'Trust this server' });
+    await access.click();
+    assert.deepEqual(await page.evaluate(() => window.lastAccessAction), { server: '1', action: 'trust' });
+    const info = await page.evaluate(async () => (await fetch('/servers/1/sudo-session')).json());
+    assert.equal(info.trust, '');
+    const nativeGrant = (state) => {
+        const frame = Buffer.alloc(77);
+        frame.fill(255, 0, 8);
+        frame.writeUInt32BE(65, 8);
+        frame[12] = state;
+        frame.write(info.scope, 13);
+        service.stdin.write(frame);
+    };
+    nativeGrant(1);
+    await page.getByText('Trusted', { exact: true }).waitFor();
+    const trustedPlan = mcp('plan_schedule_update', { projectId: 2, state: 'review' });
+    assert.equal(trustedPlan.requiresMacApproval, false);
+    assert.equal(mcp('execute_approved_operation', { ticket: trustedPlan.ticket }).status, 'success');
+    service.stdin.write(Buffer.alloc(12));
+    await page.getByText('Paused', { exact: true }).waitFor();
+    nativeGrant(1);
+    await page.getByText('Trusted', { exact: true }).waitFor();
+    await page.locator('.crumbs summary').click();
+    await page.getByRole('button', { name: 'Revoke trust' }).click();
+    assert.equal(await page.evaluate(() => window.lastAccessAction.action), 'revoke');
+    nativeGrant(0);
+    await access.waitFor();
+    assert.equal(mcp('plan_schedule_update', { projectId: 2, state: 'review' }).status, 'requires_approval');
     assert.deepEqual(errors, []);
     console.log(
         'PASS',

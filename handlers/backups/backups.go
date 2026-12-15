@@ -89,7 +89,7 @@ func Store(r *web.Request) *web.Response {
 		if services.From(ctx).Administrator.Status(s) != "unlocked" {
 			return nil, services.ErrLocked
 		}
-		if _, e = services.Dialog(ctx, "Save encrypted backup on this Mac?", s.Name+" · "+p.Domain+"\n"+review.DatabaseName+" → ~/Harbor Backups", "approve"); e != nil {
+		if _, e = services.ServerDialog(ctx, s, "Save encrypted backup on this Mac?", s.Name+" · "+p.Domain+"\n"+review.DatabaseName+" → ~/Harbor Backups", "approve"); e != nil {
 			return map[string]string{"message": "Backup cancelled."}, e
 		}
 		_, e = services.SaveBackup(ctx, s, p, review.ID)

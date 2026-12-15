@@ -24,6 +24,7 @@ struct CredentialTest {
     let context = LAContext()
     defer { context.invalidate() }
     guard try item.read(context: context) == first, try other.read() == nil else { fatalError("Incorrect scope") }
+    guard try item.readSilently() == first else { fatalError("Noninteractive read failed") }
     try item.save(second)
     guard try item.read() == second else { fatalError("Update failed") }
     try item.forget()

@@ -1,13 +1,20 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Lock, LockOpen } from 'lucide-react';
 
+const Trust = createContext('');
+export function useTrustedServer() {
+    return useContext(Trust) === 'trusted';
+}
+
 const Session = createContext('unavailable');
 
 function nativeBridge() {
     return (
         window as Window & {
             webkit?: {
-                messageHandlers?: { sudoSession?: { postMessage: (request: 'lock' | { server: string }) => void } };
+                messageHandlers?: {
+                    sudoSession?: { postMessage: (request: 'lock' | { server: string; action?: string }) => void };
+                };
             };
         }
     ).webkit?.messageHandlers?.sudoSession;
@@ -15,6 +22,7 @@ function nativeBridge() {
 
 export function SudoProvider({ server, children }: { server?: number; children: ReactNode }) {
     const enabled = !!server && !!nativeBridge();
+    const [trust, setTrust] = useState('');
     const [state, set] = useState('loading');
     useEffect(() => {
         if (!enabled) return;
@@ -28,9 +36,15 @@ export function SudoProvider({ server, children }: { server?: number; children: 
                 });
                 if (!r.ok) throw Error();
                 const data = await r.json();
-                if (!controller.signal.aborted) set(data.state);
+                if (!controller.signal.aborted) {
+                    set(data.state);
+                    setTrust(data.trust ?? '');
+                }
             } catch {
-                if (!controller.signal.aborted) set('offline');
+                if (!controller.signal.aborted) {
+                    set('offline');
+                    setTrust('');
+                }
             }
             if (!controller.signal.aborted) timer = window.setTimeout(check, 2000);
         }
@@ -40,7 +54,11 @@ export function SudoProvider({ server, children }: { server?: number; children: 
             clearTimeout(timer);
         };
     }, [enabled, server]);
-    return <Session.Provider value={enabled ? state : 'unavailable'}>{children}</Session.Provider>;
+    return (
+        <Trust.Provider value={enabled ? trust : ''}>
+            <Session.Provider value={enabled ? state : 'unavailable'}>{children}</Session.Provider>
+        </Trust.Provider>
+    );
 }
 
 export function HelperStatus({ background }: { background?: string }) {
@@ -89,27 +107,59 @@ export function useSudoState() {
 export default function SudoSession({ server, hasAccessAction }: { server: number; hasAccessAction?: boolean }) {
     const bridge = nativeBridge();
     const state = useContext(Session);
-    if (!bridge || (hasAccessAction && state === 'locked')) return null;
+    const trust = useContext(Trust);
+    if (!bridge) return null;
+    const manage = (action: string) => bridge.postMessage({ server: String(server), action });
+    if (trust)
+        return (
+            <div className="ml-auto flex flex-wrap items-center gap-2 text-xs">
+                <strong className={trust === 'trusted' ? 'text-teal-700' : 'text-amber-700'}>
+                    {trust === 'trusted' ? 'Trusted' : trust === 'paused' ? 'Paused' : 'Needs attention'}
+                </strong>
+                {trust === 'paused' && <button onClick={() => manage('resume')}>Resume</button>}
+                <details className="relative">
+                    <summary>Access</summary>
+                    <div className="absolute right-0 z-30 grid w-64 gap-2 rounded-lg border bg-panel p-3 shadow-lg">
+                        <p>
+                            Harbor and connected agents can run root commands, delete data and share filtered output
+                            automatically while this Mac is unlocked.
+                        </p>
+                        <button onClick={() => manage('repair')}>Replace password</button>
+                        <button onClick={() => manage('revoke')}>Revoke trust</button>
+                        <button onClick={() => manage('forget')}>Revoke and forget password</button>
+                    </div>
+                </details>
+            </div>
+        );
     const unlocked = state === 'unlocked';
     const busy = state === 'busy';
     return (
         <div className="ml-auto flex items-center gap-2 text-xs">
-            {state === 'denied' && <small role="alert">Unlock failed. Check SSH and sudo access.</small>}
-            {state === 'offline' && <small role="alert">Session unavailable</small>}
             <button
                 type="button"
-                className="py-1 text-xs"
-                disabled={state === 'loading' || state === 'offline' || busy}
-                title={
-                    unlocked
-                        ? 'Lock this administrator session'
-                        : 'Enter sudo once in a Mac dialog. Optionally remember it in Keychain.'
-                }
-                onClick={() => bridge.postMessage(unlocked ? 'lock' : { server: String(server) })}
+                disabled={busy || state === 'loading' || state === 'offline'}
+                onClick={() => manage(state === 'denied' ? 'repair' : 'trust')}
             >
-                {unlocked ? <LockOpen /> : <Lock />}
-                {busy ? 'Sudo in use' : unlocked ? 'Sudo unlocked · Lock' : 'Unlock sudo'}
+                Trust this server
             </button>
+            {state === 'denied' && <small role="alert">Unlock failed. Check SSH and sudo access.</small>}
+            {state === 'offline' && <small role="alert">Session unavailable</small>}
+            {!(hasAccessAction && state === 'locked') && (
+                <button
+                    type="button"
+                    className="py-1 text-xs"
+                    disabled={state === 'loading' || state === 'offline' || busy}
+                    title={
+                        unlocked
+                            ? 'Lock this administrator session'
+                            : 'Enter sudo once in a Mac dialog. Optionally remember it in Keychain.'
+                    }
+                    onClick={() => bridge.postMessage(unlocked ? 'lock' : { server: String(server) })}
+                >
+                    {unlocked ? <LockOpen /> : <Lock />}
+                    {busy ? 'Sudo in use' : unlocked ? 'Sudo unlocked · Lock' : 'Unlock sudo'}
+                </button>
+            )}
         </div>
     );
 }
@@ -117,8 +167,12 @@ export default function SudoSession({ server, hasAccessAction }: { server: numbe
 export async function unlock(server: number) {
     const bridge = nativeBridge();
     if (!bridge) throw Error('Open Harbor on your Mac');
-    const state = async () =>
-        (await (await fetch('/servers/' + server + '/sudo-session', { cache: 'no-store' })).json()).state;
+    const state = async () => {
+        const data = await (await fetch('/servers/' + server + '/sudo-session', { cache: 'no-store' })).json();
+        if (data.trust === 'paused' || data.trust === 'attention')
+            throw Error('Check administrator access in the server header.');
+        return data.state;
+    };
     if ((await state()) === 'unlocked') return;
     bridge.postMessage({ server: String(server) });
     for (let i = 0; i < 60; i++) {

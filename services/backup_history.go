@@ -119,7 +119,7 @@ func SetBackupRetention(ctx context.Context, server int64, label string, count i
 	if count > 0 {
 		message = fmt.Sprintf("After each verified deployment backup, keep the latest %d verified deployment backups per website. Move older encrypted files to Trash. Keep manual backups and all recovery keys.", count)
 	}
-	if _, err = Dialog(ctx, "Backup retention · "+label, message, "approve"); err != nil {
+	if _, err = ReviewServer(ctx, server, "Backup retention · "+label, message, "approve"); err != nil {
 		return errors.New("Retention unchanged.")
 	}
 	backupMu.Lock()
@@ -182,10 +182,10 @@ func RestoreCopy(ctx context.Context, server int64, label, name, engine string) 
 		} else if engine != "mysql" && engine != "postgres" {
 			return "", errors.New("Choose the original database engine.")
 		}
-		if _, err := Dialog(ctx, "Restore a private copy · "+label, name+"\nRestore "+engine+" on this Mac to a new encrypted disk image. Production stays unchanged. Keep your new image passphrase separately.", "approve"); err != nil {
+		if _, err := ReviewServer(ctx, server, "Restore a private copy · "+label, name+"\nRestore "+engine+" on this Mac to a new encrypted disk image. Production stays unchanged. Keep your new image passphrase separately.", "approve"); err != nil {
 			return "", errors.New("Restore cancelled.")
 		}
-		password, err := Dialog(ctx, "Protect the restored copy", "New passphrase for the encrypted image, 12–512 bytes. Harbor will not store it.", "secret")
+		password, err := ReviewServer(ctx, server, "Protect the restored copy", "New passphrase for the encrypted image, 12–512 bytes. Harbor will not store it.", "secret")
 		defer clear(password)
 		if err != nil || len(password) < 12 || len(password) > 512 {
 			return "", errors.New("Restore cancelled or passphrase outside 12–512 bytes.")

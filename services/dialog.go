@@ -33,7 +33,9 @@ func Dialog(ctx context.Context, title, body, kind string) ([]byte, error) {
 	if os.Getenv("HARBOR_DESKTOP") != "1" {
 		return nil, ErrLocked
 	}
-	if kind == "secret" {
+	if kind == "credential" {
+		Stage(ctx, "Connecting with saved administrator access")
+	} else if kind == "secret" {
 		Milestone(ctx, "authentication", "Waiting for secure input on this Mac")
 	} else {
 		Milestone(ctx, "waiting", "Waiting for your response in Harbor")
@@ -55,6 +57,9 @@ func Dialog(ctx context.Context, title, body, kind string) ([]byte, error) {
 		return nil, errors.New("review expired")
 	case reply := <-ch:
 		if len(reply) == 0 {
+			if kind == "credential" {
+				return nil, ErrLocked
+			}
 			Milestone(ctx, "cancelled", "Review cancelled · check completed steps before retrying")
 			return nil, errors.New("review cancelled")
 		}

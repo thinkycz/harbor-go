@@ -279,7 +279,7 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 	case "refresh":
 		return "Package indexes refreshed. Continue to review base software.", nil
 	case "reboot":
-		services.From(ctx).Administrator.LockServer(s)
+		services.From(ctx).Administrator.Disconnect(s)
 		if e = stage("Wait for a new boot identity and verify base services"); e != nil {
 			return "", e
 		}

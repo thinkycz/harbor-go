@@ -143,6 +143,19 @@ func (a *AdminTask) Run(ctx context.Context, c *console.Console) error {
 	if err != nil {
 		return err
 	}
+	if a.prompt != nil && services.From(ctx).Administrator.Trust(s) == "trusted" {
+		prompt := a.prompt
+		a.prompt = func(text string, ask, hidden bool) ([]byte, error) {
+			if ask && !hidden && strings.HasPrefix(text, "Type APPLY") {
+				if services.From(ctx).Administrator.Trust(s) != "trusted" {
+					return nil, services.ErrLocked
+				}
+				services.Stage(ctx, "Authorized by server trust")
+				return []byte("APPLY"), nil
+			}
+			return prompt(text, ask, hidden)
+		}
+	}
 	if a.ticket == "" && (a.confirm == "" || a.confirm != s.Name) {
 		return errors.New("confirm the exact server name")
 	}
@@ -167,7 +180,7 @@ func (a *AdminTask) Run(ctx context.Context, c *console.Console) error {
 			if a.prompt == nil {
 				return runDatabaseCheck(ctx, s, check)
 			}
-			if _, e = services.Dialog(ctx, "Verify database permissions", check.Summary, "approve"); e != nil {
+			if _, e = services.ServerDialog(ctx, s, "Verify database permissions", check.Summary, "approve"); e != nil {
 				return e
 			}
 			if !reviewed.Valid(ctx, models.PlanDigest(s, p, a.task)) {
@@ -345,7 +358,7 @@ func DesktopTask(ctx context.Context, s models.Server, ticket string, draftID in
 			return nil, errors.New("review too large")
 		}
 		output.Reset()
-		return services.Dialog(ctx, s.Name+" · "+plan.Task, body, kind)
+		return services.ServerDialog(ctx, s, s.Name+" · "+plan.Task, body, kind)
 	}
 	task := AdminTask{ticket: ticket, prompt: ask}
 	err = task.Run(ctx, console.New(strings.NewReader(""), io.Discard, io.Discard))
@@ -421,7 +434,7 @@ func ApplyReviewedMonitor(ctx context.Context, s models.Server, draft models.Mon
 		return "", err
 	}
 	if len(diff.Removed) > 0 {
-		if _, err = services.Dialog(ctx, "Remove monitoring checks on "+s.Name+"?", "These checks will stop running.\n"+strings.Join(diff.Removed, "\n"), "approve"); err != nil {
+		if _, err = services.ServerDialog(ctx, s, "Remove monitoring checks on "+s.Name+"?", "These checks will stop running.\n"+strings.Join(diff.Removed, "\n"), "approve"); err != nil {
 			return "", err
 		}
 	}
@@ -429,7 +442,7 @@ func ApplyReviewedMonitor(ctx context.Context, s models.Server, draft models.Mon
 	if draft.ID != 0 {
 		version = "Version " + strconv.FormatInt(draft.ID, 10)
 	}
-	if _, err = services.Dialog(ctx, "Apply monitoring to "+s.Name, diff.Summary()+"\n"+version+"\n"+draft.Configuration, "approve"); err != nil {
+	if _, err = services.ServerDialog(ctx, s, "Apply monitoring to "+s.Name, diff.Summary()+"\n"+version+"\n"+draft.Configuration, "approve"); err != nil {
 		return "", err
 	}
 

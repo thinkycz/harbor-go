@@ -66,7 +66,13 @@ func Bootstrap(ctx context.Context, s models.Server) (models.Server, error) {
 	if root {
 		title = "Set a new sudo password for harboradmin on " + s.Name
 	}
-	secret, err := Dialog(ctx, title, "Enter privately to prepare Python and sudo.", "secret")
+	var secret []byte
+	var err error
+	if !root && From(ctx).Administrator.Trust(s) == "trusted" {
+		secret, err = Dialog(ctx, SessionScope(s), "", "credential")
+	} else {
+		secret, err = Dialog(ctx, title, "Enter privately to prepare Python and sudo.", "secret")
+	}
 	if err != nil {
 		return s, err
 	}

@@ -1,3 +1,4 @@
+import { useTrustedServer } from './SudoSession';
 import { router } from '@inertiajs/react';
 import { Rocket } from 'lucide-react';
 import { useState } from 'react';
@@ -16,6 +17,7 @@ export default function DeployNow({
     deployments: Deployment[];
     rollback?: boolean;
 }) {
+    const trusted = useTrustedServer();
     const [pair, setPair] = useState<Pair>();
     const [status, set] = useState('');
     const [busy, wait] = useState(false);
@@ -27,7 +29,8 @@ export default function DeployNow({
             router.visit('/operations/' + active.operationId);
             return;
         }
-        if (rollback && !confirm('Restore the previous release? This does not undo database changes.')) return;
+        if (rollback && !trusted && !confirm('Restore the previous release? This does not undo database changes.'))
+            return;
         wait(true);
         set('Checking ' + project.branch + '…');
         try {
