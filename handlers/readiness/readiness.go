@@ -320,7 +320,7 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 			g.review("git", "Independent repository access verified", repo, records, now)
 		}
 		identity := scope(server.Scope, p.ID, p.Root, p.Domain, p.Owner)
-		if d.Status == "success" && d.Candidate == live["current"] && live["owner"] == p.Owner && strings.HasPrefix(d.Previous, p.Root+"/releases/") && slices.Contains(strings.Fields(live["sharedReleases"]), strings.TrimPrefix(d.Previous, p.Root+"/releases/")) {
+		if releaseSharesData(p, d, live, inv["projects"]) {
 			g.add("recovery", "Previous release and shared files available", true, "The recorded rollback target shares storage and environment with the current release. Check database compatibility before rollback.")
 		} else {
 			g.review("recovery", "Rollback and shared files verified", scope(identity, live["current"], d.Previous, live["storage"], live["environment"]), records, now)
@@ -484,6 +484,28 @@ func BeforeObservation(report Report) error {
 		return fmt.Errorf("missing project coverage")
 	}
 	return nil
+}
+
+func releaseSharesData(p models.Project, d models.Deployment, live models.Resource, inventory []models.Resource) bool {
+	if d.Status != "success" || d.Candidate != live["current"] || live["owner"] != p.Owner || path.Dir(d.Previous) != p.Root+"/releases" || path.Clean(d.Previous) != d.Previous || d.Previous == d.Candidate {
+		return false
+	}
+	target := path.Base(d.Previous)
+	if slices.Contains(strings.Fields(live["sharedReleases"]), target) {
+		return true
+	}
+	legacy := p.Settings.V["legacyRoot"]
+	if legacy == "" || !slices.Contains(strings.Fields(live["retainedReleases"]), target) {
+		return false
+	}
+	var rows []models.Resource
+	for _, row := range inventory {
+		if row["root"] == legacy || row["root"] == p.Root {
+			rows = append(rows, row)
+		}
+	}
+	covered, retained := applicationCoverage([]models.Project{p}, rows)
+	return covered && retained == 1
 }
 
 func applicationCoverage(projects []models.Project, rows []models.Resource) (bool, int) {

@@ -53,8 +53,11 @@ def capture(spec, output):
     require(generation(current)==spec["generation"])
     storage=(current/"storage").resolve(strict=True)
     require(str(storage)==spec["storage"] and storage.is_dir())
-    require(storage.name=="storage" and storage.parent in (root,root/"shared",root.parent/spec["domain"])
-            or storage.parent==root/"releases" and re.fullmatch("storage-hbnew[a-f0-9]{16}",storage.name))
+    if spec.get("isolatedStorage"):
+        require(storage.parent==root and storage.name==spec["isolatedStorage"]
+                and re.fullmatch("storage-hbnew[a-f0-9]{16}",storage.name))
+    else:
+        require(storage.name=="storage" and storage.parent in (root,root/"shared",root.parent/spec["domain"]))
     env=(current/".env").resolve()
     has_env=spec["environment"]!="Missing"
     if has_env:

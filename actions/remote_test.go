@@ -677,3 +677,28 @@ with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("sudo
     assert background_helper()["state"]=="Inaccessible"
 `)
 }
+
+func TestRetainedSharedReleaseInventory(t *testing.T) {
+	defs, _, _ := strings.Cut(scanScript, `collect("health", health)`)
+	python(t, defs+`
+root=Path.cwd()/"harbor"
+legacy=Path.cwd()/"legacy"
+(legacy/"storage").mkdir(parents=True)
+(legacy/".env").touch()
+(root/"shared").mkdir(parents=True)
+for name in ("storage",".env"):
+    (root/"shared"/name).symlink_to(legacy/name)
+for name in ("live","prior"):
+    release=root/"releases"/name
+    release.mkdir(parents=True)
+    for link in ("storage",".env"):
+        (release/link).symlink_to(root/"shared"/link)
+live=root/"current"
+live.symlink_to(root/"releases/live")
+assert shared_releases(root,live)==""
+assert shared_releases(root,live,retained=True)=="prior"
+(root/"releases/prior/.env").unlink()
+(root/"releases/prior/.env").touch()
+assert shared_releases(root,live,retained=True)==""
+`)
+}

@@ -50,3 +50,18 @@ class SiteFilesTest(unittest.TestCase):
         self.spec["generation"]="stale"
         with self.assertRaises(ValueError):
             capture(self.spec,io.BytesIO())
+
+    def test_isolated_storage_must_match_saved_rebuild(self):
+        isolated = self.root / ("storage-hbnew" + "1"*16)
+        (self.root/"storage").rename(isolated)
+        link = self.current/"storage"
+        link.unlink()
+        link.symlink_to(isolated)
+        self.spec.update(storage=str(isolated),generation=generation(self.current))
+        with self.assertRaises(ValueError):
+            capture(self.spec,io.BytesIO())
+        self.spec["isolatedStorage"]=isolated.name
+        capture(self.spec,io.BytesIO())
+        self.spec["isolatedStorage"]="storage-hbnew"+"2"*16
+        with self.assertRaises(ValueError):
+            capture(self.spec,io.BytesIO())

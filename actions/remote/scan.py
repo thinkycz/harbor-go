@@ -248,7 +248,7 @@ def shared_path(live, name):
     return "Release-local" if path.exists() else "Missing"
 
 
-def shared_releases(root, live):
+def shared_releases(root, live, retained=False):
     # Match the actual shared objects. Never read credentials or application data.
     try:
         directory = root / "releases"
@@ -258,7 +258,16 @@ def shared_releases(root, live):
         storage = (current / "storage").resolve(strict=True)
         env = (current / ".env").resolve(strict=True)
         if (not storage.is_dir() or not env.is_file() or directory in storage.parents
-                or directory in env.parents or root not in storage.parents or root not in env.parents):
+                or directory in env.parents):
+            return ""
+        if retained:
+            checkout = env.parent
+            if (checkout.parent != root.parent or checkout == root or storage != checkout/"storage"
+                    or env.name != ".env" or checkout.owner() != current.owner()
+                    or (root/"shared/storage").resolve(strict=True) != storage
+                    or (root/"shared/.env").resolve(strict=True) != env):
+                return ""
+        elif root not in storage.parents or root not in env.parents:
             return ""
         targets = []
         for i, old in enumerate(directory.iterdir()):
@@ -405,6 +414,7 @@ def projects(bases=None):
             storagePresent="yes" if (live/"storage").is_dir() else "no",
             storage=shared_path(live,"storage"),
             sharedReleases=shared_releases(root,live),
+            retainedReleases=shared_releases(root,live,retained=True),
             databaseGeneration=database_generation(live) if kind=="Laravel PHP" else "",
             environment=shared_path(live,".env"),
             releases="Yes" if current.is_symlink() else "No",

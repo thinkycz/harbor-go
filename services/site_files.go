@@ -48,7 +48,14 @@ func siteSource(ctx context.Context, s models.Server, p models.Project) (models.
 	}
 	for _, v := range row.Items.V {
 		if v["fileGeneration"] != "" && (p.Kind == "Laravel PHP" || p.Kind == "Laravel Go") && v["root"] == p.Root && v["owner"] == p.Owner && v["type"] == p.Kind && v["revision"] != "" && v["current"] == p.Settings.V["current"] && path.Dir(v["current"]) == p.Root+"/releases" && v["storagePresent"] == "yes" {
-			return models.Resource{"generation": v["fileGeneration"], "root": p.Root, "owner": p.Owner, "current": v["current"], "environment": v["environment"], "storage": v["storage"], "kind": p.Kind, "domain": p.Domain, "binding": SiteBinding(s, p, v)}, nil
+			isolated := ""
+			if schema := p.Settings.V["rebuildSchema"]; schema != "" {
+				if !regexp.MustCompile("^hbnew[0-9a-f]{16}$").MatchString(schema) || schema != p.Settings.V["runtimeSchema"] || v["storage"] != p.Root+"/storage-"+schema {
+					return nil, unavailable
+				}
+				isolated = "storage-" + schema
+			}
+			return models.Resource{"isolatedStorage": isolated, "generation": v["fileGeneration"], "root": p.Root, "owner": p.Owner, "current": v["current"], "environment": v["environment"], "storage": v["storage"], "kind": p.Kind, "domain": p.Domain, "binding": SiteBinding(s, p, v)}, nil
 		}
 	}
 	return nil, unavailable

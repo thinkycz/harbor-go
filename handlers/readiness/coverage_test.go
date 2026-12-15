@@ -48,3 +48,22 @@ func TestRehearsalRequiresEveryNameAndLiveTimer(t *testing.T) {
 		cert[k] = old
 	}
 }
+
+func TestRetainedReleaseNeedsPinnedInactiveCheckout(t *testing.T) {
+	p := models.Project{Root: "/home/site/new", Domain: "shop.test", Owner: "site", Settings: db.NewJSON(models.Resource{"legacyRoot": "/home/site/old", "legacyRevision": "abc"})}
+	live := models.Resource{"root": p.Root, "sites": p.Domain, "environment": "/home/site/old/.env", "storage": "/home/site/old/storage", "retainedReleases": "prior", "owner": p.Owner, "current": p.Root + "/releases/live"}
+	d := models.Deployment{Status: "success", Previous: p.Root + "/releases/prior", Candidate: live["current"]}
+	rows := []models.Resource{live, {"root": "/home/site/old", "owner": "site", "current": "/home/site/old", "revision": "abc"}, {"root": "/another"}}
+	if !releaseSharesData(p, d, live, rows) || releaseSharesData(p, d, live, rows[:1]) {
+		t.Fatal("retained release needs verified coverage")
+	}
+	live["storage"] = "/home/site/other/storage"
+	if releaseSharesData(p, d, live, rows) {
+		t.Fatal("unrelated directory accepted")
+	}
+	live["storage"] = "/home/site/old/storage"
+	d.Previous = p.Root + "/releases/unrelated"
+	if releaseSharesData(p, d, live, rows) {
+		t.Fatal("wrong rollback target")
+	}
+}
