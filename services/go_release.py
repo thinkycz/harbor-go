@@ -365,46 +365,21 @@ def verify_restore():
         sql(f'DROP DATABASE "{scratch}";')
     print("Verified storage and database recovery")
 
-def enroll():
-    import json
-    registry=Path("/etc/harbor/renewals.json")
-    hook=Path("/etc/letsencrypt/renewal-hooks/deploy/harbor")
-    for item in [registry,hook]:
-        require(item.is_file() and not item.is_symlink() and item.stat().st_uid==0 and not item.stat().st_mode & 0o022,"Unsafe enrollment file")
-    cert=Path("/etc/letsencrypt/live",domain)
-    names=output("openssl","x509","-in",cert/"cert.pem","-noout","-ext","subjectAltName").splitlines()
-    require(len(names)==2 and names[1].strip()=="DNS:"+domain,"Expected single domain certificate")
-    original=registry.read_text()
-    approved=json.loads(original)
-    require(approved.get(domain,[domain])==[domain],"Mismatched enrollment")
-    approved[domain]=[domain]
-    write(registry,json.dumps(approved))
-    try:
-        run(hook,env=dict(os.environ,RENEWED_LINEAGE=str(cert),RENEWED_DOMAINS=domain))
-    except Exception:
-        write(registry,original)
-        raise
-    run("systemctl","is-active","certbot.timer")
-    run("certbot","renew","--cert-name",domain,"--dry-run","--no-directory-hooks","--no-random-sleep-on-renew","-n")
+def enroll(retest=False):
+    jobs = Path("/var/lib/harbor/jobs")
+    jobs.mkdir(parents=True, exist_ok=True)
+    with (jobs / "nginx.lock").open("a") as nginx:
+        fcntl.flock(nginx, fcntl.LOCK_EX)
+        enroll_certificate(domain, renewal_hook, retest=retest)
+
 
 def monitor():
-    import json
-    config=Path("/etc/harbor/continuity.json")
-    require(Path("/usr/local/lib/harbor/.local-monitor-v1").is_file() and not config.is_symlink() and config.stat().st_uid==0,"Local Harbor monitor required")
-    before=config.read_text()
-    data=json.loads(before)
-    require(data.get("mode")=="local","Not a local monitor")
-    url="https://"+domain+"/up"
-    run("curl","-fsS","--max-time","10","-o","/dev/null",url)
-    if url not in data["routes"]:
-        data["routes"][url]=200
-        write(config,json.dumps(data))
-        try:
-            run("systemctl","start","harbor-monitor.service")
-        except Exception:
-            write(config,before)
-            raise
-    print("Monitoring",url)
+    services = ["postgresql.service", prefix+"web.service", prefix+"worker-0.service", prefix+"schedule.timer"]
+    if subprocess.run(["systemctl", "is-enabled", "--quiet", prefix+"backup.timer"]).returncode == 0:
+        services.append(prefix+"backup.timer")
+    monitor_deployment(domain, ("/up", 200), services, True)
+    print("Monitoring verified", flush=True)
+
 
 def check_initial():
     require(not any(os.path.lexists(p) for p in (state/"domain",state/"password",root.parent,site,enabled)), "Existing site requires backup and review")
@@ -470,15 +445,12 @@ def deploy():
     if "expected_target" not in globals():
         run(state/"backup")
         verify_restore()
-    initial=not current.exists()
     publish(target)
-    if initial:
-        for job,marker in [(monitor,"/usr/local/lib/harbor/.local-monitor-v1"),(enroll,"/etc/harbor/renewals.json")]:
-            if Path(marker).is_file():
-                try:
-                    job()
-                except Exception:
-                    print("HARBOR FOLLOW-UP REQUIRED",job.__name__,flush=True)
+    for check in (enroll, monitor):
+        try:
+            check()
+        except Exception:
+            print("HARBOR FOLLOW-UP REQUIRED monitoring", check.__name__, flush=True)
     try:
         previous=state/"previous"
         removed=prune_releases(releases,target,releases/previous.read_text() if previous.exists() else None,
@@ -535,7 +507,7 @@ if __name__=="__main__":
     elif mode=="verify":
         verify_restore()
     elif mode=="renewal":
-        enroll()
+        enroll(retest=True)
     elif mode=="monitor":
         verify_restore()
         monitor()

@@ -203,7 +203,7 @@ def verify(port=None):
     for _ in range(10):
         check = subprocess.run(args, capture_output=True, text=True)
         if check.returncode == 0 and check.stdout.startswith("2"):
-            return
+            return int(check.stdout)
         time.sleep(0.5)
     raise RuntimeError()
 
@@ -322,6 +322,23 @@ if($db->query("SELECT CURRENT_USER()")->fetchColumn()!==$argv[1]."@localhost")ex
     user("php"+project["settings"]["php"],"-r",script,runtime,schema,cwd=target,timeout=20)
 
 
+def site_units(spec):
+    prefix = "harbor-" + spec["owner"] + "-"
+    units = [prefix + f"worker-{i}.service" for i in range(spec["workers"])]
+    if spec["kind"] == "Laravel PHP":
+        units.append("php" + spec["php"] + "-fpm.service")
+    if spec.get("database"):
+        units.append("mariadb.service" if shutil.which("mariadbd") else "mysql.service")
+    if spec.get("scheduler"):
+        units.append("cron.service")
+    if spec.get("profile"):
+        units.append(prefix + "redis.service")
+    for addon in ("mailpit", "meilisearch"):
+        if spec.get(addon):
+            units.append(prefix + addon + ".service")
+    return units
+
+
 def review_site():
     if owner_mode:
         control("systemctl", "is-active", "--quiet", "nginx")
@@ -401,6 +418,7 @@ try:
     result["previous"] = str(prior or "")
     step(stage, "Verified enabled site and linked workers")
     open_preview = False
+    monitor_spec = None
     provision = project["settings"].get("provision", "")
     if not owner_mode and cfg.get("scheme") == "https" and re.fullmatch("[0-9a-f]{32}", provision) and not args.get("rollback"):
         metadata = Path("/var/lib/harbor/projects") / provision
@@ -416,8 +434,14 @@ try:
                     raise ValueError()
                 enroll_certificate(domain, renewal_hook)
             step(stage)
+            monitor_spec = saved
             open_preview = (not prior and token == provision and saved.get("profile") == "laravel-production-v1"
                             and saved.get("publicPreview") is True)
+    elif (not owner_mode and cfg.get("scheme") == "http" and re.fullmatch("[0-9a-f]{32}", provision)
+          and not args.get("rollback")):
+        saved = json.loads((Path("/var/lib/harbor/projects") / provision / "plan.json").read_text())
+        if not saved.get("tls") and all(saved[k] == project[k] for k in ("owner", "domain", "root")):
+            monitor_spec = saved
     if switch_schema or rebuilt:
         stage = "Check retained database and release pairing"
         if (owner_mode or not prior or proxy or project["kind"]!="Laravel PHP" or cfg.get("migrate")
@@ -715,4 +739,20 @@ else:
                 step("Retention", f"Kept up to three releases. Removed {removed}.")
             except Exception:
                 step("Retention", "Review extra releases for shared files or changed ownership", "warning")
-    write("success", "Active release verified")
+    summary = "Active release verified"
+    if monitor_spec:
+        stage = "Set up monitoring"
+        write("running", "Running · " + stage)
+        try:
+            route = None
+            if monitor_spec["tls"] and (not monitor_spec.get("profile") or
+                    (Path("/etc/nginx/harbor") / (owner+".access")).read_text() in ("", "# Harbor public preview\n")):
+                route = (cfg["health"], verify())
+            units = site_units(monitor_spec)
+            nginx_lock.close()
+            monitor_deployment(domain, route, units, monitor_spec["tls"])
+            step(stage, "Verified local monitoring" + (" including " + route[0] if route else " without a public HTTPS route"))
+        except Exception:
+            summary += ". Review monitoring configuration and latest checks."
+            step(stage, "Monitoring unconfirmed. Compare live configuration and review incidents.", "warning")
+    write("success", summary)

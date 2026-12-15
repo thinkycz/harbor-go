@@ -53,7 +53,7 @@ func reviewedMonitorProgram(data []byte, base bool, revision string) (string, er
 	var cfg MonitorConfig
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	if !json.Valid(data) || len(data) > 16384 || dec.Decode(&cfg) != nil || cfg.Mode != "local" || !base && len(cfg.Routes) == 0 || len(cfg.Routes) > 16 || cfg.DiskWarning <= 0 || cfg.DiskWarning >= cfg.DiskCritical || cfg.DiskCritical > 100 || cfg.MemoryWarning < 1 || cfg.MemoryWarning > 100 {
+	if !json.Valid(data) || len(data) > 16384 || dec.Decode(&cfg) != nil || cfg.Mode != "local" || !base && len(cfg.Routes) == 0 || len(cfg.Routes) > 64 || cfg.DiskWarning <= 0 || cfg.DiskWarning >= cfg.DiskCritical || cfg.DiskCritical > 100 || cfg.MemoryWarning < 1 || cfg.MemoryWarning > 100 {
 		return "", errors.New("invalid local monitor configuration")
 	}
 	name := regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,251}$`)
@@ -101,14 +101,8 @@ func reviewedMonitorProgram(data []byte, base bool, revision string) (string, er
 	if cfg.Renewals == nil {
 		cfg.Renewals = []string{}
 	}
-	bundle := map[string]any{"config": cfg, "expected": revision}
-	for _, key := range []string{"control.py", "continuity.py", "harbor-monitor.service", "harbor-monitor.timer"} {
-		b, err := ops.Assets.ReadFile(key)
-		if err != nil {
-			return "", err
-		}
-		bundle[key] = string(b)
-	}
+	bundle := ops.MonitorFiles()
+	bundle["config"], bundle["expected"] = cfg, revision
 	raw, err := json.Marshal(bundle)
 	if err != nil {
 		return "", err

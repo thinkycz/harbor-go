@@ -25,11 +25,7 @@ import (
 //go:embed remote/provision.py
 var provisionBody string
 
-//go:embed remote/enroll.py
-var enrollment string
-
-var enrollmentScript = enrollment + "\nrenewal_hook = " + strconv.Quote(ops.RenewalHook) + "\n"
-var provisionScript = enrollmentScript + provisionBody
+var provisionScript = ops.EnrollmentScript + provisionBody
 
 type Preparation struct {
 	Completed   []string `json:"completed,omitempty"`

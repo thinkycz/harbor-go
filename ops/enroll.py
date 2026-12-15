@@ -1,4 +1,4 @@
-def enroll_certificate(domain, hook_source=None):
+def enroll_certificate(domain, hook_source=None, *, retest=False):
     """Called under the nginx lock for Harbor-issued single-name certificates."""
     import datetime
     import hashlib
@@ -67,7 +67,7 @@ def enroll_certificate(domain, hook_source=None):
 
     def rehearse():
         record = json.loads(proof.read_bytes())
-        if record.get("simulation"):
+        if record.get("simulation") and not retest:
             return
         subprocess.run(["certbot", "renew", "--cert-name", domain, "--dry-run", "--no-directory-hooks",
                         "--no-random-sleep-on-renew", "-n"], check=True, capture_output=True, timeout=420)

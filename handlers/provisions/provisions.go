@@ -125,7 +125,7 @@ func Postgres(r *web.Request) *web.Response {
 		return web.Abort(422)
 	}
 	return activity.Run(r, s.ID, "Website setup · "+p.Domain, func(ctx context.Context) (any, error) {
-		if _, err := services.ServerDialog(ctx, s, "Create "+p.Domain+" on "+s.Name, p.Repo+" · "+p.Branch+" · "+d.Revision+"\nCreate the Linux user "+p.Owner+", PostgreSQL database, web service, worker, scheduler and HTTPS binding. Run initial migrations.", "approve"); err != nil {
+		if _, err := services.ServerDialog(ctx, s, "Create "+p.Domain+" on "+s.Name, p.Repo+" · "+p.Branch+" · "+d.Revision+"\nCreate the Linux user "+p.Owner+", PostgreSQL database, web service, worker, scheduler and HTTPS binding. Run initial migrations and configure local HTTPS, service and certificate renewal monitoring.", "approve"); err != nil {
 			return nil, err
 		}
 		id, err := actions.QueueGoSite(ctx, s, p, form.Path, d.Revision, false)

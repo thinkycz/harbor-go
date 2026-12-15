@@ -162,6 +162,8 @@ Use **Workers & services** on a managed site to refresh authenticated status. Ma
 
 ## Operational health
 
+After a successful managed deployment, Harbor installs its local monitoring timer if missing and checks public HTTPS health, stable services, and certificate renewals. It runs the monitor immediately and verifies fresh results. Private previews and HTTP-only sites omit the public route. Existing checks and alert thresholds stay in place. A disabled timer, unmanaged configuration, conflicting response, or failed check produces a monitoring warning in Activity. The verified release stays active. Review the installed configuration and recent samples before changing any expectations.
+
 Open a server and choose **Operational health**. Refresh report reads existing observations. Scan the server to refresh stale data. Compare actual routes and renewal names before replacing a monitor. A saved draft can predate today's websites. A Linux account or path named forge provides no evidence of an active external dependency.
 
 Owner-confirmed provider history uses a durable local record scoped to the saved server. The local service command `server:record-forge-retirement --server=ID --confirm="Exact server name"` records the owner statement once. It records when confirmation was entered, never contacts a provider and never certifies any operational checks. The MCP bridge cannot create owner attestations.

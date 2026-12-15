@@ -40,3 +40,19 @@ func TestPatchPreservesInstalledCoverage(t *testing.T) {
 		t.Fatal(d, e)
 	}
 }
+
+func TestDeploymentMonitorCapacity(t *testing.T) {
+	cfg := MonitorConfig{Mode: "local", Routes: map[string]int{}, DiskWarning: 80, DiskCritical: 90, MemoryWarning: 90}
+	for i := range 64 {
+		cfg.Routes[fmt.Sprintf("https://site%d.example.org/up", i)] = 200
+	}
+	raw, _ := json.Marshal(cfg)
+	if err := ValidateMonitor(raw); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Routes["https://overflow.example.org/up"] = 200
+	raw, _ = json.Marshal(cfg)
+	if ValidateMonitor(raw) == nil {
+		t.Fatal("expected a bounded route count")
+	}
+}

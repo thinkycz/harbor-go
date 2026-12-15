@@ -227,10 +227,19 @@ func runPostgres(ctx context.Context, s models.Server, p models.Project, job mod
 		steps = append(steps, models.Step{Name: "Switch traffic and drain nginx connections", Status: "success"})
 	}
 	steps = append(steps, models.Step{Name: "Verify HTTPS", Status: "success"})
+	summary := "Go release active. HTTPS and application health verified."
+	if target == "" {
+		if strings.Contains(text, "HARBOR FOLLOW-UP REQUIRED monitoring") || !strings.Contains(text, "Monitoring verified") {
+			summary += " Review monitoring and certificate enrollment."
+			steps = append(steps, models.Step{Name: "Set up monitoring", Status: "warning", Detail: "Check certificate enrollment, local monitoring and active incidents."})
+		} else {
+			steps = append(steps, models.Step{Name: "Set up monitoring", Status: "success"})
+		}
+	}
 	if strings.Contains(text, "Retention verified") {
 		steps = append(steps, models.Step{Name: "Keep three releases", Status: "success"})
 	} else if strings.Contains(text, "HARBOR FOLLOW-UP REQUIRED retention") {
 		steps = append(steps, models.Step{Name: "Review retained releases and shared files", Status: "warning"})
 	}
-	return outcome{Status: "success", Summary: "Go release active. HTTPS and application health verified.", Steps: steps, Revision: rev, Candidate: root + match[1], Previous: previous}
+	return outcome{Status: "success", Summary: summary, Steps: steps, Revision: rev, Candidate: root + match[1], Previous: previous}
 }

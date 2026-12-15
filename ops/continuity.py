@@ -1,4 +1,5 @@
 """Independent systemd jobs for a prepared Ubuntu host. No Harbor API dependency."""
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import fcntl
 import hashlib
@@ -188,24 +189,34 @@ def monitor(config, state):
     reviews = []
     if not config["routes"] and not config.get("services"):
         raise ValueError("Specify monitored routes")
-    for url, expected in config["routes"].items():
-        name = check_url(url).hostname
-        started = time.monotonic()
+    # Bound probe concurrency so one slow host cannot stall the whole timer.
+    def probe(url):
+        start = time.monotonic()
         try:
             status, days = request(url)
-            routes[url] = [int(status == expected), round((time.monotonic()-started)*1000)]
-            checks[url] = [status, expected]
-            if status != expected:
-                if (local or config.get("hostChecks")) and status in (301, 302, 303, 307, 308):
-                    reviews.append(url)
-                else:
-                    failures.append(f"{name} HTTP {status}, expected {expected}")
-            if days <= 30:
-                severity = "critical" if days <= 7 else "urgent" if days <= 14 else "warning"
-                failures.append(f"{name} TLS {severity}, expires in {days} days")
+            return status, days, round((time.monotonic()-start)*1000)
         except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = pool.map(probe, config["routes"])
+    for (url, expected), result in zip(config["routes"].items(), results):
+        name = check_url(url).hostname
+        if result is None:
             routes[url] = [0, None]
             failures.append(f"{name} unavailable or TLS verification failed")
+            continue
+        status, days, elapsed = result
+        routes[url] = [int(status == expected), elapsed]
+        checks[url] = [status, expected]
+        if status != expected:
+            if (local or config.get("hostChecks")) and status in (301, 302, 303, 307, 308):
+                reviews.append(url)
+            else:
+                failures.append(f"{name} HTTP {status}, expected {expected}")
+        if days <= 30:
+            severity = "critical" if days <= 7 else "urgent" if days <= 14 else "warning"
+            failures.append(f"{name} TLS {severity}, expires in {days} days")
     last = state / "backup-ok"
     if not local and config.get("checkLocalBackup", True) and (not last.is_file() or time.time()-last.stat().st_mtime > 36*3600):
         failures.append("No verified backup in 36 hours")

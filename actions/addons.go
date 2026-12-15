@@ -68,7 +68,10 @@ func ServiceAction(ctx context.Context, s models.Server, p models.Project, name,
 }
 
 func ServiceInstallReview(spec models.Plan) string {
-	var text string
+	text := "\nSet up local service monitoring after deployment. Preserve existing checks."
+	if spec.TLS {
+		text += " Include certificate renewal and the public HTTPS health endpoint when available."
+	}
 	if spec.Profile == ProductionProfile {
 		text += "\nCreate a dedicated MySQL database and persistent authenticated Redis instance."
 		if spec.PublicPreview {

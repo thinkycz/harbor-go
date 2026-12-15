@@ -2,6 +2,7 @@ package actions
 
 import (
 	"app/models"
+	"app/ops"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"os"
@@ -168,6 +169,40 @@ Path('input.json').write_text(json.dumps(args))
 		return result
 	}
 	result := deploy(token)
+	if last := result.Steps[len(result.Steps)-1]; last.Name != "Set up monitoring" || last.Status != "success" {
+		t.Fatal(result, vm(`
+from pathlib import Path
+report = Path("/var/lib/harbor-status/monitor.json")
+print(json.loads(report.read_bytes())["failures"] if report.exists() else "missing report")
+`))
+	}
+	vm(ops.DeploymentMonitoring + `
+from pathlib import Path
+import subprocess
+cfg = json.loads(Path("/etc/harbor/continuity.json").read_bytes())
+report = json.loads(Path("/var/lib/harbor-status/monitor.json").read_bytes())
+url = "https://invoice.test/up"
+assert cfg["routes"] == {url:200} and report["checks"][url] == [200,200]
+assert cfg["renewals"] == report["renewalHosts"] == ["invoice.test"]
+assert report["timerCovered"] and not report["failures"]
+assert {"nginx.service","php8.5-fpm.service","cron.service","mysql.service","certbot.timer",
+        "harbor-easyinvoice-worker-0.service","harbor-easyinvoice-redis.service"} <= set(report["serviceNames"])
+if "harbor-easyinvoice-mailpit.service" in cfg["services"]:
+    assert "harbor-easyinvoice-mailpit.service" in report["serviceNames"]
+subprocess.run(["systemctl","is-active","--quiet","harbor-monitor.timer"],check=True)
+config = Path("/etc/harbor/continuity.json")
+before = config.stat().st_ino
+monitor_deployment("invoice.test", ("/up", 200), [], True)
+assert config.stat().st_ino == before
+try:
+    monitor_deployment("invoice.test", ("/up", 204), ["systemd-journald.service"], True)
+except RuntimeError as err:
+    assert str(err) == "Health route not verified"
+else:
+    raise AssertionError("Conflicting route incorrectly verified")
+cfg["services"].append("systemd-journald.service")
+assert json.loads(config.read_bytes()) == cfg
+`)
 	data := map[string]any{"action": "status", "owner": spec.Owner, "token": token, "root": spec.Root, "current": result.Candidate, "domain": spec.Domain, "revision": d.Revision, "keys": configurationKeys(true)}
 	out := vm(encode(data) + nginxHelper + "\n" + productionScript + "\n" + launchScript)
 	var state ProductionStatus
@@ -181,6 +216,9 @@ Path('input.json').write_text(json.dumps(args))
 	}
 	p.Settings.V["current"] = result.Candidate
 	next := deploy(strings.Repeat("c", 32))
+	if last := next.Steps[len(next.Steps)-1]; last.Name != "Set up monitoring" || last.Status != "warning" {
+		t.Fatal("existing public check must flag private denial", next)
+	}
 	if next.Previous != result.Candidate || next.Candidate == result.Candidate {
 		t.Fatal(next)
 	}

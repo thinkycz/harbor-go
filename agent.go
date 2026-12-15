@@ -370,7 +370,11 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			return nil, unavailable
 		}
 		steps := []object{}
+		monitorWarning := false
 		for _, step := range o.Steps.V[max(0, len(o.Steps.V)-40):] {
+			if step.Name == "Set up monitoring" && step.Status == "warning" {
+				monitorWarning = true
+			}
 			label := "Step"
 			if regexp.MustCompile(`^[a-zA-Z0-9 ._-]{1,60}$`).MatchString(step.Name) {
 				label = step.Name
@@ -378,6 +382,9 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			steps = append(steps, object{"name": label, "status": step.Status, "at": step.At})
 		}
 		advice := o.RecoveryAdvice()
+		if monitorWarning && o.Status == "success" {
+			advice = "Release active. Check get_live_monitoring_config, get_monitoring_history and get_certificate_renewal_report. Preserve existing expectations."
+		}
 		if advice == "" {
 			if o.Status == "failed" || o.Status == "unknown" {
 				advice = "Review Activity in Harbor for private diagnostics."
@@ -556,6 +563,9 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			q.Summary += "\nSave an encrypted backup on this Mac before updating the release." + q.Release.MigrationSummary()
 		}
 		q.Summary += q.Release.SwitchSummary()
+		if name != "plan_rollback" && (p.Settings.V["provision"] != "" || p.Settings.V["interactive"] == "postgres") {
+			q.Summary += "\nAdd missing local health, service and TLS renewal checks after activation and verify monitoring."
+		}
 	case "plan_provision":
 		q.Site, err = agentSite(ctx, a, s)
 		if err != nil {

@@ -68,3 +68,15 @@ class ReleaseTest(unittest.TestCase):
             created,dropped=[x.args[0] for x in sql.call_args_list]
             self.assertRegex(created,r'^CREATE DATABASE "harbor_check_[a-f0-9]{16}" OWNER "example";$')
             self.assertEqual(dropped,"DROP DATABASE "+created.split()[2]+";")
+
+    def test_monitor_uses_stable_services_and_only_enabled_backup_timer(self):
+        for enabled in (True, False):
+            with patch.object(release, "monitor_deployment", create=True) as setup, \
+                 patch.object(release.subprocess, "run") as systemctl:
+                systemctl.return_value.returncode = 0 if enabled else 1
+                release.monitor()
+                units = ["postgresql.service", "harbor-example-web.service",
+                         "harbor-example-worker-0.service", "harbor-example-schedule.timer"]
+                if enabled:
+                    units.append("harbor-example-backup.timer")
+                setup.assert_called_once_with("example.org", ("/up", 200), units, True)

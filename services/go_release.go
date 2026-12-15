@@ -24,7 +24,7 @@ import (
 //go:embed go_release.py
 var goReleaseBody string
 
-var goReleaseScript = ops.Retention + "\n" + goReleaseBody
+var goReleaseScript = ops.EnrollmentScript + ops.DeploymentMonitoring + ops.Retention + "\n" + goReleaseBody
 
 // Only send committed source. The remote host never receives a repository credential.
 func GoRelease(ctx context.Context, c Connection, owner, domain, revision, mode string) error {

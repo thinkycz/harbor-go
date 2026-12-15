@@ -23,7 +23,7 @@ echo '127.0.0.1 invoice.test' >> /etc/hosts
 mkdir -p /mnt/mirror
 mount -t tmpfs -o mode=1777 tmpfs /mnt/mirror
 touch /mnt/mirror/.easyinvoice-backup-volume
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=invoice.test -addext subjectAltName=DNS:invoice.test -keyout /etc/ssl/private/test.key -out /usr/local/share/ca-certificates/test.crt 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 90 -subj /CN=invoice.test -addext subjectAltName=DNS:invoice.test -keyout /etc/ssl/private/test.key -out /usr/local/share/ca-certificates/test.crt 2>/dev/null
 update-ca-certificates >/dev/null
 # Simulate certificate issuance entirely inside the VM.
 cat >/usr/local/bin/certbot <<'CERT'
@@ -38,7 +38,8 @@ nginx -t
 systemctl reload nginx
 CERT
 chmod 755 /usr/local/bin/certbot
-printf '[Timer]\nOnCalendar=daily\nUnit=nginx.service\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/certbot.timer
+printf '[Service]\nType=oneshot\nExecStart=/bin/true\n' > /etc/systemd/system/certbot.service
+printf '[Timer]\nOnCalendar=daily\nUnit=certbot.service\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/certbot.timer
 systemctl enable --now certbot.timer
 VM
 go test ./actions -count=1 -timeout=20m -run '^TestDisposableProductionRelease$' -v

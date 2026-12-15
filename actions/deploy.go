@@ -27,7 +27,7 @@ var rebuildRunner string
 //go:embed remote/release.py
 var releaseBody string
 
-var runner = enrollmentScript + productionScript + "\n" + launchReview + "\n" + releaseBody
+var runner = ops.EnrollmentScript + ops.DeploymentMonitoring + productionScript + "\n" + launchReview + "\n" + releaseBody
 
 type outcome struct {
 	Status    string        `json:"status"`
@@ -308,6 +308,10 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 	})
 	if saveErr == nil {
 		for _, step := range result.Steps {
+			if step.Name == "Set up monitoring" && step.Status == "warning" {
+				services.Milestone(ctx, "warning", "Release active. Review monitoring configuration and incidents.")
+				continue
+			}
 			if text := releaseStages[step.Name]; text != "" {
 				services.Milestone(ctx, "done", text)
 			}
@@ -335,4 +339,4 @@ func reconcile(ctx context.Context, job models.Deployment) (failure error) {
 	return saveErr
 }
 
-var releaseStages = map[string]string{"Preflight": "Preflight", "Verify nginx and worker ownership": "Verify nginx and worker ownership", "Validate rollback": "Validate rollback", "Clone repository": "Clone repository", "Link shared files": "Link shared files", "Build": "Build the application", "Migrate": "Migrate", "Candidate health": "Candidate health", "Verify migration inputs": "Verify migration inputs", "Apply reviewed columns and verify migration history": "Apply reviewed columns and verify migration history", "Verify previous release against updated database": "Verify previous release against updated database", "Check Laravel migration status": "Check Laravel migration status", "Activation": "Switch traffic to the new release", "Live health": "Check live website health", "Post-deployment": "Post-deployment", "Retention": "Keep the latest three releases"}
+var releaseStages = map[string]string{"Set up monitoring": "Configure and verify local monitoring", "Preflight": "Preflight", "Verify nginx and worker ownership": "Verify nginx and worker ownership", "Validate rollback": "Validate rollback", "Clone repository": "Clone repository", "Link shared files": "Link shared files", "Build": "Build the application", "Migrate": "Migrate", "Candidate health": "Candidate health", "Verify migration inputs": "Verify migration inputs", "Apply reviewed columns and verify migration history": "Apply reviewed columns and verify migration history", "Verify previous release against updated database": "Verify previous release against updated database", "Check Laravel migration status": "Check Laravel migration status", "Activation": "Switch traffic to the new release", "Live health": "Check live website health", "Post-deployment": "Post-deployment", "Retention": "Keep the latest three releases"}

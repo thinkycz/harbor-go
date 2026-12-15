@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"app/models"
+	"app/ops"
 )
 
 func python(t *testing.T, source string) {
@@ -709,7 +710,7 @@ func TestCertificateEnrollment(t *testing.T) {
 			t.Fatal("TLS path missing enrollment")
 		}
 	}
-	script := strings.NewReplacer("/etc/", "etc/", "/var/lib/", "var/lib/", "path.resolve() != path", "path.resolve() != path.absolute()", "path.stat().st_uid != 0", "path.stat().st_uid != os.getuid()").Replace(enrollment)
+	script := strings.NewReplacer("/etc/", "etc/", "/var/lib/", "var/lib/", "path.resolve() != path", "path.resolve() != path.absolute()", "path.stat().st_uid != 0", "path.stat().st_uid != os.getuid()").Replace(ops.Enrollment)
 	python(t, script+`
 from pathlib import Path
 import json, hashlib, subprocess
@@ -760,6 +761,8 @@ with patch("subprocess.check_output", return_value="SAN\n DNS:invoice.test") as 
     other.clear()
     enroll_certificate(name)
     assert run.call_count == 5
+    enroll_certificate(name, retest=True)
+    assert run.call_count == 6
     registry.rename("real")
     registry.symlink_to(Path("real").absolute())
     rejected()

@@ -16,3 +16,6 @@ var Migrations string
 
 //go:embed renew.py
 var RenewalHook string
+
+//go:embed enroll.py
+var Enrollment string
