@@ -178,7 +178,7 @@ Site files are retained as manual backups. Use Backups to restore a separate enc
 
 ## Privately staged Laravel production sites
 
-Use an existing, connected administrator account. Ubuntu 26.04 supports reviewed software installation on amd64 and arm64. Fresh bootstrap remains limited to the versions in the SSH hosting guide. Software plans simulate package changes and reject removals, upgrades and higher PHP CLI versions that might change the default.
+Use an existing, connected administrator account. Ubuntu 26.04 supports reviewed software installation on amd64 and arm64. Fresh bootstrap remains limited to the versions in the SSH hosting guide. To install PHP 8.5 alongside 8.4, first verify that `update-alternatives --query php` reports `Status: manual` and `Value: /usr/bin/php8.4`. Review `php8.5` for the full runtime or `php8.5-fpm` for just the pool and its dependencies. Harbor checks the selected CLI before and after installation. If `/run/php/php-fpm.sock` points to another running pool in automatic mode, the review includes switching that socket to manual selection at its existing path. Harbor leaves the CLI selection mode alone. Plans can include forward updates to matching PHP builds for the secondary runtime while its FPM service is inactive. Removals, unrelated upgrades and changes to other PHP versions remain blocked.
 
 In Add Website detect the published checkout, choose Production, specify the PHP minor and select **Stage privately before public launch**. The equivalent repository defaults are optional.
 

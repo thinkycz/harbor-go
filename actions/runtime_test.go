@@ -101,6 +101,111 @@ for tag,amd,arm in releases.values():
 `)
 }
 
+func TestSideBySidePHPInstall(t *testing.T) {
+	definitions, _, _ := strings.Cut(softwareScript, "\ntry:\n    print(json.dumps(setup()))")
+	python(t, definitions+`
+from unittest.mock import patch
+default = "/usr/bin/php8.4"
+query = """Name: php
+Link: /usr/bin/php
+Status: manual
+Best: /usr/bin/php8.5
+Value: /usr/bin/php8.4
+
+Alternative: /usr/bin/php8.4
+Priority: 84"""
+state = "inactive"
+def run(*cmd):
+    if cmd == ("update-alternatives", "--query", "php"):
+        return query
+    if cmd == ("systemctl", "show", "-P", "ActiveState", "php8.5-fpm"):
+        return state
+    if cmd[:2] == ("dpkg","--compare-versions"):
+        assert cmd[3] == "lt"
+        if cmd[2] >= cmd[4]:
+            raise subprocess.CalledProcessError(1, cmd)
+        return ""
+    raise AssertionError(cmd)
+
+links = {"/usr/bin/php": "/etc/alternatives/php", "/etc/alternatives/php": default}
+with patch("os.readlink", side_effect=links.__getitem__), patch("os.access", return_value=True):
+    assert manual_php(default)
+    links["/etc/alternatives/php"] = "/usr/bin/php8.5"
+    assert not manual_php(default)
+    links["/etc/alternatives/php"] = default
+    query = query.replace("manual","auto")
+    assert not manual_php(default)
+
+assert resolve("php8.5-fpm") == ["php8.5-fpm"]
+new = "Inst php8.5-cli (8.5.13-5 [arm64])"
+upgrade = "Inst php8.5-cli:arm64 [8.5.12-1] (8.5.13-5 [arm64])"
+check_install(new, "php8.5", default, True)
+check_install(new, "php8.5", "", False)
+check_install(upgrade + "\nInst php8.5-fpm (8.5.13-5 [arm64])", "php8.5", default, True)
+def blocked(line, pinned=True):
+    try:
+        check_install(line, "php8.5", default, pinned)
+    except SetupBlocked:
+        return
+    raise AssertionError(line)
+blocked(new, False)
+blocked(upgrade, False)
+blocked("Inst php8.4-xml (8.4.28 [arm64])")
+blocked("Remv php8.4-cli [8.4.28]")
+blocked(upgrade.replace("php8.5-cli", "php-common"))
+blocked(upgrade.replace("8.5.13", "8.5.11"))
+blocked(upgrade.replace("8.5.13", "8.6.1"))
+state = "active"
+blocked(upgrade)
+`)
+}
+
+func TestReviewDefaultFPMSocket(t *testing.T) {
+	definitions, _, _ := strings.Cut(softwareScript, "\ntry:\n    print(json.dumps(setup()))")
+	python(t, definitions+`
+from unittest.mock import patch, mock_open
+args = {"software":"php8.5-fpm"}
+pool = "/run/php/php8.4-fpm.sock"
+mode = "auto"
+events = []
+def run(*cmd):
+    global mode
+    if cmd[0] == "dpkg":
+        return "arm64" if cmd[1] == "--print-architecture" else ""
+    if cmd[:2] == ("update-alternatives","--query"):
+        return "\n".join(["Name: php-fpm.sock","Link: " + fpm_link,"Status: " + mode,
+                          "Value: " + pool,"Alternative: " + pool])
+    if cmd == ("update-alternatives","--set","php-fpm.sock",pool):
+        events.append("preserve")
+        mode = "manual"
+        return ""
+    if cmd[0] == "apt-get":
+        if "-s" in cmd:
+            return "Inst php8.5-fpm (8.5.13 [arm64])"
+        events.append("install")
+        return ""
+    assert cmd == ("systemctl","is-active","php8.5-fpm"), cmd
+
+links = {fpm_link: "/etc/alternatives/php-fpm.sock", "/etc/alternatives/php-fpm.sock": pool}
+with patch("builtins.open", mock_open()), patch("fcntl.flock"), patch("os.readlink", side_effect=links.__getitem__), \
+     patch.object(Path,"exists",return_value=False), patch.object(Path,"is_symlink",return_value=True), \
+     patch.object(Path,"resolve",return_value=Path(pool)), patch.object(Path,"is_socket",return_value=True):
+    review = setup()
+    assert pool in review["summary"] and "automatic to manual" in review["summary"]
+    args["digest"] = review["digest"]
+    mode = "manual"
+    try:
+        setup()
+        raise AssertionError("accepted stale review")
+    except SetupBlocked as e:
+        assert "plan changed" in str(e)
+    assert not events
+    mode = "auto"
+    setup()
+    assert events == ["preserve","install"]
+`)
+}
+
 func TestProvisionReadinessGuards(t *testing.T) {
 	definitions, _, _ := strings.Cut(softwareScript, "\ntry:\n    print(json.dumps(setup()))")
 	python(t, definitions+`

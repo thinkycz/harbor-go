@@ -159,9 +159,86 @@ def resolve(name):
             name + "-" + x
             for x in ("cli", "fpm", "mbstring", "xml", "curl", "mysql", "sqlite3", "zip", "intl", "bcmath")
         ] + ["composer"]
-    if re.fullmatch(r"php8\.[0-9]-(?:gd|redis|xml|mbstring|zip|mysql|pgsql|soap|gmp|ldap|imagick)", name):
+    if re.fullmatch(r"php8\.[0-9]-(?:fpm|gd|redis|xml|mbstring|zip|mysql|pgsql|soap|gmp|ldap|imagick)", name):
         return [name]
     return packages[name]
+
+
+def alternative_mode(link, value):
+    name = Path(link).name
+    alternative = "/etc/alternatives/" + name
+    try:
+        lines = run("update-alternatives", "--query", name).splitlines()
+        required = {"Name: " + name, "Link: " + link, "Value: " + value, "Alternative: " + value}
+        if required.issubset(lines) and os.readlink(link) == alternative and os.readlink(alternative) == value:
+            for mode in ("manual", "auto"):
+                if "Status: " + mode in lines:
+                    return mode
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return ""
+
+
+def manual_php(default):
+    return bool(re.fullmatch(r"/usr/bin/php8\.[0-9]", default)
+                and alternative_mode("/usr/bin/php", default) == "manual" and os.access(default, os.X_OK))
+
+
+fpm_link = "/run/php/php-fpm.sock"
+
+
+def existing_pool(unit):
+    link = Path(fpm_link)
+    if not link.is_symlink() or link.resolve() == link.parent / (unit + ".sock"):
+        return "", ""
+    value = str(link.resolve())
+    if not link.is_socket():
+        return "", ""
+    mode = alternative_mode(fpm_link, value)
+    if not mode or not re.fullmatch(r"/run/php/php8\.\d-fpm\.sock", value):
+        raise SetupBlocked("Inspect the existing PHP-FPM socket alternative before adding another pool.")
+    return value, mode
+
+
+def php_build_update(target, package, change):
+    # FPM and bundled extensions depend on the exact build of phpX.Y-common.
+    suffix = package.partition("-")[2]
+    if suffix not in ("cli", "common", "opcache", "readline", "mbstring", "xml", "curl",
+                      "mysql", "sqlite3", "zip", "intl", "bcmath", "gd", "pgsql", "soap",
+                      "gmp", "ldap", "bz2", "enchant", "pspell", "snmp", "tidy"):
+        return False
+    versions = re.match(r"\[([^]]+)\] \((\S+)", change)
+    if not versions or not all(v.split(":")[-1].startswith(target[3:] + ".") for v in versions.groups()):
+        return False
+    try:
+        run("dpkg", "--compare-versions", versions[1], "lt", versions[2])
+    except subprocess.CalledProcessError:
+        return False
+    return True
+
+
+def check_install(simulation, target, default, pinned):
+    current = Path(default).name
+    for line in simulation.splitlines():
+        if line.startswith("Remv "):
+            raise SetupBlocked("Package simulation would remove installed software. Review dependencies.")
+        if not line.startswith("Inst "):
+            continue
+        _, package, change = line.split(maxsplit=2)
+        package = package.partition(":")[0]
+        runtime = package.partition("-")[0]
+        if re.fullmatch(r"php\d+\.\d+", runtime):
+            if target and runtime != target:
+                raise SetupBlocked("Installation would modify a different PHP runtime. Review package dependencies.")
+            if package == runtime + "-cli" and default and not (target and pinned):
+                if not re.fullmatch(r"php8\.\d", current) or runtime > current:
+                    raise SetupBlocked("A newer PHP CLI could change the default. Manually select the current PHP with update-alternatives --config php before retrying.")
+        if not change.startswith("["):
+            continue
+        if not (pinned and runtime == target and target != current and php_build_update(target, package, change)):
+            raise SetupBlocked("Package simulation would replace installed software. Review dependencies.")
+        if run("systemctl", "show", "-P", "ActiveState", target + "-fpm") != "inactive":
+            raise SetupBlocked("Package updates could affect a running PHP-FPM pool. Review the target runtime.")
 
 
 def node_install(major, arch, digest):
@@ -229,6 +306,7 @@ def protect_access():
 def setup():
     name = args["software"]
     apply = args.get("digest", "")
+    pool, pool_mode = "", ""
     if apply:
         lock = open("/run/harbor-install.lock", "a")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -311,6 +389,7 @@ def setup():
         unit = name[6:]
         if run("systemctl", "show", "-P", "LoadState", unit) != "loaded" or run("systemctl", "show", "-P", "ActiveState", unit) != "inactive":
             raise SetupBlocked("Refresh inventory and check the inactive PHP-FPM unit.")
+        pool, pool_mode = existing_pool(unit)
         plan = "Start " + unit + " and verify its socket without changing the default PHP version."
     elif name == "refresh":
         fresh()
@@ -325,33 +404,32 @@ def setup():
         if name.startswith("php") and "composer" in items and (Path("/usr/local/bin/composer").is_file() or shutil.which("composer")):
             items.remove("composer")
         apt = ["apt-get", "--no-remove", "--no-install-recommends"]
-        if name != "base":
+        default_php = ""
+        if name != "base" and Path("/usr/bin/php").exists():
+            default_php = str(Path("/usr/bin/php").resolve())
+        target = name.partition("-")[0] if name.startswith("php") else ""
+        pinned = bool(target and manual_php(default_php))
+        if name != "base" and not (pinned and target != Path(default_php).name):
             apt.append("--no-upgrade")
         cmd = ["install", *items]
         try:
             simulation = run(*apt, "-s", *cmd)
         except subprocess.CalledProcessError:
             raise SetupBlocked("No installable package set. Check dependencies and configured package repositories.")
-        default_php = ""
-        if name != "base" and Path("/usr/bin/php").exists():
-            default_php = str(Path("/usr/bin/php").resolve())
-            current = re.fullmatch(r"/usr/bin/php(8\.[0-9])", default_php)
-            for candidate in re.findall(r"^Inst php(8\.[0-9])-cli\b", simulation, re.M):
-                if not current or candidate > current[1]:
-                    raise SetupBlocked("Installing this PHP CLI could replace the existing system default. Review PHP alternatives first.")
-        if name.startswith("php") and any(
-                other != name[:6] for other in re.findall(r"^Inst (php8\.[0-9])-", simulation, re.M)):
-            raise SetupBlocked("Installation would modify a different PHP runtime. Review package dependencies.")
         if name == "base":
             simulation += "\n" + run(*apt, "-s", "upgrade")
-        if re.search(r"^Remv |^Inst \S+ \[", simulation, re.M) and name != "base":
-            raise SetupBlocked("Package simulation would replace or remove installed software. Review dependencies.")
+        else:
+            check_install(simulation, target, default_php, pinned)
+            if target and re.search(r"^Inst " + re.escape(target) + r"-fpm[: ]", simulation, re.M):
+                pool, pool_mode = existing_pool(target + "-fpm")
         plan = (
             "\n".join(line for line in simulation.splitlines() if line.startswith("Inst "))
             or "Packages already present"
         )
         if default_php:
             plan += "\nKeep the current PHP CLI at " + default_php
+            if pinned:
+                plan += " (manual selection)"
         if name == "base":
             plan += (
                 "\nRequire public-key SSH, disable root login after verifying administrator access and enable nginx, cron, Certbot, security updates, monitoring, time sync and UFW for SSH "
@@ -366,11 +444,17 @@ def setup():
                 raise ValueError()
             if shutil.which("ufw") and "Status: active" in run("ufw", "status"):
                 raise ValueError()
+    if pool:
+        plan += "\nKeep the default FPM socket at " + pool
+        if pool_mode == "auto":
+            plan += " (switch php-fpm.sock from automatic to manual selection before starting the new pool)"
     digest = hashlib.sha256((name + plan).encode()).hexdigest()
     if not apply:
         return dict(summary=plan, digest=digest)
     if digest != apply:
         raise SetupBlocked("The installation plan changed. Review current packages and versions again.")
+    if pool_mode == "auto":
+        run("update-alternatives", "--set", "php-fpm.sock", pool)
     if name.startswith("start-php"):
         progress("Start PHP service")
         run("systemctl", "start", unit)
@@ -402,9 +486,14 @@ def setup():
             progress("Apply reviewed operating system updates")
             run(*apt, "-y", "-o", "Dpkg::Options::=--force-confold", "upgrade")
         progress("Install reviewed dependencies")
-        run(*apt, "-y", *cmd)
-        if default_php and str(Path("/usr/bin/php").resolve()) != default_php:
-            raise SetupBlocked("PHP default changed unexpectedly. Inspect alternatives before continuing.")
+        if target:
+            os.environ["NEEDRESTART_MODE"] = "l"
+        try:
+            run(*apt, "-y", *cmd)
+        finally:
+            if default_php and (str(Path("/usr/bin/php").resolve()) != default_php
+                                or pinned and not manual_php(default_php)):
+                raise SetupBlocked("PHP default changed unexpectedly. Inspect alternatives before continuing.")
         check_packages()
         if name in ("mysql", "redis", "postgresql"):
             run(
@@ -416,8 +505,10 @@ def setup():
                 for line in run("ss", "-H", "-ltn", "sport", "=", ":" + str(port)).splitlines():
                     if not line.split()[3].startswith(("127.", "[::1]")):
                         raise ValueError()
-        if re.fullmatch(r"php8\.[0-9]", name):
-            run("systemctl", "is-active", name + "-fpm")
+        if target and target + "-fpm" in items:
+            run("systemctl", "is-active", target + "-fpm")
+            if not Path("/run/php", target + "-fpm.sock").is_socket():
+                raise SetupBlocked("PHP-FPM started without the expected socket. Inspect the pool configuration.")
         if name == "base":
             progress("Configure time synchronization, nginx and certificate renewal")
             run("timedatectl", "set-timezone", args["timezone"])
@@ -435,6 +526,8 @@ def setup():
             verify_access()
             for unit in ("nginx", "cron", "certbot.timer", "apt-daily-upgrade.timer"):
                 run("systemctl", "is-active", unit)
+    if pool and (alternative_mode(fpm_link, pool) != "manual" or not Path(fpm_link).is_socket()):
+        raise SetupBlocked("The default PHP-FPM socket changed unexpectedly. Inspect the active pools.")
     return dict(summary="Installation completed", reboot=Path("/run/reboot-required").exists())
 
 
