@@ -1,47 +1,87 @@
 import os, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
 
+def restore_package_links(release,links):
+    check_schema(isinstance(links,dict) and len(links)<=128)
+    for name,value in links.items():
+        link=release/name
+        target=release/value
+        check_schema(not Path(name).is_absolute() and ".." not in Path(name).parts and
+                     (name=="stubs" or Path(name).parts[0]=="vendor") and
+                     not Path(value).is_absolute() and ".." not in Path(value).parts and
+                     target.is_relative_to(release/"packages") and target!=release/"packages" and
+                     target.resolve(strict=True)==target and target.is_dir() and
+                     link.parent.resolve()==link.parent and not link.exists() and not link.is_symlink())
+        link.parent.mkdir(parents=True,exist_ok=True)
+        link.symlink_to(os.path.relpath(target,link.parent))
+        check_schema(link.resolve(strict=True)==target)
+
 def site_proof(dest):
     import re
     meta=dest/"harbor-site.json"
-    check_schema(meta.is_file() and meta.stat().st_size<1024)
+    check_schema(meta.is_file() and meta.stat().st_size<65536)
     manifest=json.loads(meta.read_bytes())
     binding=manifest["binding"]
     check_schema(re.fullmatch("[a-f0-9]{64}",binding))
     env=dest/"shared/.env"
-    app_key=False
-    if manifest["environment"]:
-        check_schema(env.is_file() and 0<env.stat().st_size<=1024*1024)
-        app_key=bool(re.search(rb"(?m)^APP_KEY=[^\s]{16,}",env.read_bytes()))
+    import hashlib
+    cached=manifest.get("cached",False)
+    app_key=matched=sync=False
+    config=dest/"release/bootstrap/cache/config.php" if cached else env
+    if manifest["environment"] or cached:
+        check_schema(not cached or (manifest["kind"]=="Laravel PHP" and not manifest["environment"]))
+        check_schema(config.is_file() and 0<config.stat().st_size<=8*1024**2)
+        raw=config.read_bytes()
+        if "configHash" in manifest:
+            matched=hashlib.sha256(raw).hexdigest()==manifest["configHash"]
+            check_schema(matched)
+        if cached:
+            # Treat the restored PHP file as data, never evaluate it.
+            check_schema(raw.startswith(b"<?php") and b"'database' =>" in raw)
+            app_key=bool(re.search(rb"'key'\s*=>\s*'base64:[A-Za-z0-9+/]{43}='",raw))
+            sync=bool(re.search(rb"'queue'\s*=>\s*array\s*\(\s*'default'\s*=>\s*'sync'",raw))
+        else:
+            sync=bool(re.search(rb"(?m)^QUEUE_CONNECTION=sync\s*$",raw)) and len(re.findall(rb"(?m)^QUEUE_CONNECTION=",raw))==1
+            app_key=bool(re.search(rb"(?m)^APP_KEY=[^\s]{16,}",raw))
     uploads=dest/"shared/uploads"
     uploads.mkdir(parents=True,exist_ok=True)
     check_schema(manifest["uploads"] and uploads.is_dir())
     release=dest/"release"
+    restore_package_links(release,manifest.get("packageLinks",{}))
     worker=schedule=False
+    def unit(name,expected):
+        p=dest/"units"/name
+        return p.is_file() and p.stat().st_size<=65536 and expected in p.read_bytes()
     if manifest["kind"]=="Laravel PHP":
         php_jobs=dest/"units/php.json"
         if php_jobs.is_file():
             check_schema(php_jobs.stat().st_size<=1024*1024)
             jobs=json.loads(php_jobs.read_bytes())
             worker=bool(jobs["workers"]) and all(v.get("command") and v.get("directory") and v.get("user") for v in jobs["workers"].values())
-            schedule=bool(jobs["schedules"]) and all("schedule:run" in v for v in jobs["schedules"])
+            schedule=bool(jobs["schedules"]) and all("schedule:run" in v or (
+                "/bin/bash provision/crontab/scheduler.sh" in v and (release/"provision/crontab/scheduler.sh").is_file()
+            ) for v in jobs["schedules"])
+        units=list((dest/"units").glob("worker-*.service"))
+        if units:
+            worker=all(unit(u.name,b"artisan queue:work") or (
+                unit(u.name,b"/bin/bash provision/supervisor/default.sh") and (release/"provision/supervisor/default.sh").is_file()
+            ) for u in units)
         entry=all((release/p).is_file() and (release/p).stat().st_size for p in ("artisan","public/index.php","vendor/autoload.php"))
     else:
         check_schema(manifest["kind"]=="Laravel Go")
         with (release/"app").open("rb") as f:
             entry=f.read(4)==bytes.fromhex("7f454c46")
-        def unit(name,expected):
-            p=dest/"units"/name
-            return p.is_file() and p.stat().st_size<=65536 and expected in p.read_bytes()
         worker=unit("worker-0.service",b"/app queue:work")
         schedule=unit("schedule.service",b"/app schedule:run") and unit("schedule.timer",b"OnCalendar=")
     check_schema(entry)
-    print(json.dumps(dict(binding=binding,environment=bool(manifest["environment"]),uploads=True,
+    print(json.dumps(dict(binding=binding,environment=bool(manifest["environment"] or cached),uploads=True,
+        configurationMatched=matched,cached=cached,synchronous=sync,
         applicationKey=app_key,entry=True,worker=worker,schedule=schedule)),flush=True)
 
 def restore_static(volume,site=False):
     import tarfile, shutil
-    dest=Path(volume,"website")
+    # Resolve the macOS /tmp alias before checking paths inside the encrypted mount.
+    dest=Path(volume).resolve(strict=True)/"website"
     dest.mkdir()
     files=0
     with tarfile.open(fileobj=sys.stdin.buffer,mode="r|") as archive:

@@ -24,13 +24,16 @@ import (
 var siteFilesScript string
 
 type SiteProof struct {
-	Binding        string `json:"binding"`
-	Environment    bool   `json:"environment"`
-	Uploads        bool   `json:"uploads"`
-	ApplicationKey bool   `json:"applicationKey"`
-	Worker         bool   `json:"worker"`
-	Schedule       bool   `json:"schedule"`
-	Entry          bool   `json:"entry"`
+	Binding              string `json:"binding"`
+	Environment          bool   `json:"environment"`
+	Uploads              bool   `json:"uploads"`
+	ConfigurationMatched bool   `json:"configurationMatched"`
+	Cached               bool   `json:"cached"`
+	Synchronous          bool   `json:"synchronous"`
+	ApplicationKey       bool   `json:"applicationKey"`
+	Worker               bool   `json:"worker"`
+	Schedule             bool   `json:"schedule"`
+	Entry                bool   `json:"entry"`
 }
 
 func SiteBinding(s models.Server, p models.Project, live models.Resource) string {

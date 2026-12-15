@@ -82,7 +82,7 @@ func RecoverySummary(s models.Server, targets []RestoreTarget) string {
 	lines := []string{s.Name + " · Test the latest local backups in isolation and discard temporary restores. No server changes. Application startup is separate."}
 	for _, t := range targets {
 		if t.Capture {
-			lines = append(lines, "Also read eligible sites from the server with administrator access. Save encrypted copies of release code, uploads, environment including application secrets, and managed job definitions on this Mac until manually removed. Keys stay on this Mac. No restored application code runs.")
+			lines = append(lines, "Also read eligible sites from the server with administrator access. Save encrypted copies of release code, uploads, environment including application secrets, and managed job and service definitions on this Mac until manually removed. Keys stay on this Mac. No restored application code runs.")
 			break
 		}
 	}
@@ -96,6 +96,9 @@ func RecoverySummary(s models.Server, targets []RestoreTarget) string {
 				detail += " · File capture unavailable. Check inventory and backup."
 			} else {
 				detail += " · Save files from " + t.Source["current"] + " and " + t.Source["storage"] + " · Environment: " + t.Source["environment"]
+				if t.Source["isolatedStorage"] != "" && t.Source["environment"] == "Missing" {
+					detail += " · Include private runtime settings and secrets from bootstrap/cache/config.php"
+				}
 			}
 		} else if t.Companion.File != "" {
 			detail += " · Test saved site files from " + t.Companion.Created.Local().Format(time.RFC1123)

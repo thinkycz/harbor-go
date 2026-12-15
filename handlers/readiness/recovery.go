@@ -136,9 +136,16 @@ func (b *Recovery) siteFiles(s models.Server, p models.Project, live models.Reso
 			switch c.Key {
 			case "environmentRestore":
 				c.Passed = proof.Environment
+				if c.Passed && proof.Cached {
+					c.Status, c.Manual = "healthy", false
+					c.Detail = "Restored cached runtime configuration. This isolated release has no environment file."
+					continue
+				}
 			case "secretRestore":
 				c.Detail = "Confirm independent recovery of all required application secrets."
-				if proof.ApplicationKey {
+				if proof.ConfigurationMatched && proof.Environment && proof.ApplicationKey {
+					c.Detail = "Restored configuration matches the source byte for byte, including the application key. Confirm external secrets separately."
+				} else if proof.ApplicationKey {
 					c.Detail = "Application key restored privately. Confirm any additional external secrets separately."
 				}
 			case "uploadsRestore":
@@ -147,6 +154,11 @@ func (b *Recovery) siteFiles(s models.Server, p models.Project, live models.Reso
 				c.Passed = proof.Schedule
 			case "workerRestore":
 				c.Passed = proof.Worker
+				if !c.Passed && proof.ConfigurationMatched && proof.Synchronous && live["workerInventory"] == "none" {
+					c.Passed, c.Manual, c.Status = true, false, "not_applicable"
+					c.Detail = "Synchronous queue configured. No associated Supervisor or systemd worker found."
+					continue
+				}
 			case "siteRestore":
 				if proof.Entry {
 					c.Detail = "Release files and entry point restored. Verify application startup in isolation before confirming full recovery."
@@ -159,4 +171,25 @@ func (b *Recovery) siteFiles(s models.Server, p models.Project, live models.Reso
 			}
 		}
 	}
+}
+
+// Missing inventory is never evidence that a worker is unnecessary.
+func noManagedWorker(p models.Project, inv map[string][]models.Resource) bool {
+	if p.Kind != "Laravel PHP" || p.Root == "" || p.Owner == "" || len(inv["supervisor"]) == 0 || len(inv["systemd"]) == 0 {
+		return false
+	}
+	for key := range p.Links.V {
+		if strings.HasPrefix(key, "supervisor:") || strings.HasPrefix(key, "systemd:") {
+			return false
+		}
+	}
+	for _, kind := range []string{"supervisor", "systemd"} {
+		for _, job := range inv[kind] {
+			dir := strings.TrimRight(job["directory"], "/")
+			if dir == p.Root || strings.HasPrefix(dir, p.Root+"/") || strings.HasPrefix(job["name"], "harbor-"+p.Owner+"-worker-") || kind == "supervisor" && dir == "" {
+				return false
+			}
+		}
+	}
+	return true
 }

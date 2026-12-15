@@ -174,9 +174,10 @@ func TestPrivateSiteRestore(t *testing.T) {
 		z := gzip.NewWriter(w)
 		tw := tar.NewWriter(z)
 		for file, body := range map[string]string{
-			"harbor-site.json": fmt.Sprintf(`{"binding":"%s","kind":"Laravel PHP","environment":true,"uploads":true}`, strings.Repeat("a", 64)),
+			"harbor-site.json": fmt.Sprintf(`{"binding":"%s","kind":"Laravel PHP","environment":true,"uploads":true,"packageLinks":{"vendor/example/core":"packages/example/core"}}`, strings.Repeat("a", 64)),
 			"shared/.env":      "APP_KEY=private-synthetic-test-key\n", "shared/uploads/fixture": "private-synthetic-data",
-			"release/vendor/autoload.php": "fixture", "release/public/index.php": "fixture", "release/artisan": "fixture",
+			"release/packages/example/core/src/file.php": "fixture",
+			"release/vendor/autoload.php":                "fixture", "release/public/index.php": "fixture", "release/artisan": "fixture",
 		} {
 			if err := tw.WriteHeader(&tar.Header{Name: file, Size: int64(len(body)), Mode: 0600}); err != nil {
 				return err

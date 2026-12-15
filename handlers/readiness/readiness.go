@@ -342,6 +342,9 @@ func Build(ctx context.Context, s models.Server) (Report, error) {
 		}
 		g.resources(p, live, monitor, inv, latest[p.ID]["schedule"], out.Observation.Active)
 		b.components(p, identity, published, live, records, now)
+		if noManagedWorker(p, inv) && live["owner"] == p.Owner {
+			live["workerInventory"] = "none"
+		}
 		b.siteFiles(s, p, live, files, now)
 		if p.Kind == "Laravel PHP" && latest[p.ID]["schedule"].State == "inactive" && slices.ContainsFunc(g.Checks, func(c Check) bool { return c.Key == "schedulePolicy" && c.Passed }) {
 			for i := range b.Components {

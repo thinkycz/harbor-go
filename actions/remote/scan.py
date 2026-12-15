@@ -300,12 +300,12 @@ def shared_releases(root, live, retained=False):
 def file_generation(live):
     try:
         version = []
-        for item in (live/".env",live/"storage"):
+        for item in (live/".env",live/"storage",live/"bootstrap/cache/config.php"):
             if not item.exists():
                 version.append(None)
             else:
                 st=item.stat()
-                version.append((st.st_dev,st.st_ino,st.st_mtime_ns if item.name==".env" else 0))
+                version.append((st.st_dev,st.st_ino,st.st_mtime_ns if item.name!="storage" else 0))
         return hashlib.sha256(str(version).encode()).hexdigest()
     except OSError:
         return ""

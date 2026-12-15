@@ -1,5 +1,5 @@
 # Runs as the mapped site owner. The archive is streamed into local age encryption.
-import io, json, os, re, sys, tarfile, hashlib
+import io, json, os, re, sys, tarfile, hashlib, subprocess
 from pathlib import Path
 
 def require(condition):
@@ -8,12 +8,12 @@ def require(condition):
 
 def generation(current):
     version=[]
-    for item in (current/".env",current/"storage"):
+    for item in (current/".env",current/"storage",current/"bootstrap/cache/config.php"):
         if not item.exists():
             version.append(None)
         else:
             st=item.stat()
-            version.append((st.st_dev,st.st_ino,st.st_mtime_ns if item.name==".env" else 0))
+            version.append((st.st_dev,st.st_ino,st.st_mtime_ns if item.name!="storage" else 0))
     return hashlib.sha256(str(version).encode()).hexdigest()
 
 def php_jobs(root,owner,programs=Path("/etc/supervisor/conf.d"),crontab=Path("/etc/crontab")):
@@ -36,13 +36,25 @@ def php_jobs(root,owner,programs=Path("/etc/supervisor/conf.d"),crontab=Path("/e
         if re.search(r"artisan\s+(?:queue:work|horizon)\b",section.get("command","")):
             workers[key]=dict(section)
     schedules=[]
-    if not crontab.is_symlink() and crontab.is_file() and os.access(crontab,os.R_OK):
-        for line in crontab.read_text(errors="replace").splitlines():
-            parts=line.split(None,6)
-            if len(parts)!=7 or parts[5]!=owner or line.lstrip().startswith("#"):
+    def select(lines,system):
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith("#"):
                 continue
-            if re.search(r"(?:^|\s)"+re.escape(str(root))+r"(?:/current)?/?(?:\s|/artisan)",parts[6]) and "schedule:run" in parts[6]:
+            parts=line.split(None,6 if system else 5)
+            if len(parts)!=(7 if system else 6) or system and parts[5]!=owner:
+                continue
+            command=parts[-1]
+            if re.search(r"(?:^|\s)"+re.escape(str(root))+r"(?:/current)?/?(?:\s|/artisan)",command) and (
+                    "schedule:run" in command or "/bin/bash provision/crontab/scheduler.sh" in command):
                 schedules.append(line)
+    tables=[crontab]+sorted((crontab.parent/"cron.d").glob("*"))
+    for table in tables:
+        if table.is_file() and not table.is_symlink() and os.access(table,os.R_OK) and re.fullmatch(r"[\w-]+",table.name):
+            select(table.read_text(errors="replace").splitlines(),True)
+    if crontab==Path("/etc/crontab") and Path("/usr/bin/crontab").is_file():
+        result=subprocess.run(["/usr/bin/crontab","-l"],capture_output=True,timeout=10)
+        if result.returncode==0:
+            select(result.stdout.decode().splitlines(),False)
     return dict(workers=workers,schedules=schedules)
 
 def capture(spec, output):
@@ -64,6 +76,13 @@ def capture(spec, output):
         require(str(env)==spec["environment"] and env.name==".env" and env.parent in (root,root/"shared",root.parent/spec["domain"]))
     else:
         require(not env.exists())
+    cached=bool(spec.get("isolatedStorage") and not has_env and spec["kind"]=="Laravel PHP")
+    config=current/"bootstrap/cache/config.php" if cached else env
+    config_hash=""
+    if cached or has_env:
+        require(config.resolve(strict=True)==config and config.is_file() and 0<config.stat().st_size<=8*1024**2)
+        config_hash=hashlib.sha256(config.read_bytes()).hexdigest()
+    links={}
     total=count=0
     with tarfile.open(fileobj=output,mode="w|") as archive:
         def add(src,name):
@@ -83,10 +102,16 @@ def capture(spec, output):
                 rel=Path(folder).relative_to(base)
                 for d in list(dirs):
                     item=rel/d
-                    if prefix=="release" and str(item) in (".git","storage","node_modules","public/storage","bootstrap/cache"):
+                    if prefix=="release" and str(item) in (".git",".antigravitycli","storage","node_modules","public/storage","bootstrap/cache"):
                         dirs.remove(d)
-                    else:
-                        require(not (base/item).is_symlink())
+                    elif (base/item).is_symlink():
+                        # Record only local Composer paths. Never walk through a link.
+                        require(prefix=="release" and (str(item)=="stubs" or item.parts[0]=="vendor"))
+                        target=(base/item).resolve(strict=True)
+                        require(target.is_relative_to(current/"packages") and target!=current/"packages"
+                                and target.is_dir() and len(links)<128)
+                        links[str(item)]=str(target.relative_to(current))
+                        dirs.remove(d)
                 for file in files:
                     item=rel/file
                     if prefix=="release" and (file.startswith(".env") or str(item) in (".git","storage")):
@@ -95,20 +120,24 @@ def capture(spec, output):
         walk(current,"release")
         if has_env:
             add(env,"shared/.env")
+        elif cached:
+            add(config,"release/bootstrap/cache/config.php")
         folder=storage/"app" if spec["kind"]=="Laravel PHP" else storage
         walk(folder,"shared/uploads")
-        if spec["kind"]=="Laravel Go":
-            for suffix in ("worker-0.service","schedule.service","schedule.timer"):
-                unit=Path("/etc/systemd/system","harbor-"+spec["owner"]+"-"+suffix)
-                if unit.is_file():
+        units=Path("/etc/systemd/system")
+        prefix="harbor-"+spec["owner"]+"-"
+        if root == Path("/var/www")/spec["owner"]/spec["owner"]:
+            for unit in sorted(units.glob(prefix+"*")):
+                suffix=unit.name[len(prefix):]
+                if re.fullmatch(r"(?:worker-[0-9]+|web|schedule|mailpit|redis|meilisearch)\.service|schedule\.timer",suffix):
                     add(unit,"units/"+suffix)
-        else:
+        if spec["kind"]=="Laravel PHP":
             jobs=json.dumps(php_jobs(root,spec["owner"])).encode()
             info=tarfile.TarInfo("units/php.json")
             info.size=len(jobs)
             archive.addfile(info,io.BytesIO(jobs))
         require(generation(current)==spec["generation"] and current==(root/"current").resolve(strict=True) and storage==(current/"storage").resolve(strict=True))
-        data=json.dumps(dict(binding=spec["binding"],kind=spec["kind"],environment=has_env,uploads=True)).encode()
+        data=json.dumps(dict(binding=spec["binding"],kind=spec["kind"],environment=has_env,uploads=True,cached=cached,configHash=config_hash,packageLinks=links)).encode()
         info=tarfile.TarInfo("harbor-site.json")
         info.size=len(data)
         archive.addfile(info,io.BytesIO(data))

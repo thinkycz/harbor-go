@@ -65,3 +65,84 @@ class SiteFilesTest(unittest.TestCase):
         self.spec["isolatedStorage"]="storage-hbnew"+"2"*16
         with self.assertRaises(ValueError):
             capture(self.spec,io.BytesIO())
+
+    def test_isolated_config_round_trip(self):
+        import contextlib, json
+        schema="storage-hbnew"+"a"*16
+        storage=self.root/schema
+        (self.root/"storage").rename(storage)
+        (self.current/"storage").unlink()
+        (self.current/"storage").symlink_to(storage)
+        (self.current/".env").unlink()
+        cache=self.current/"bootstrap/cache/config.php"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("<?php return ['database' => [], 'key' => 'base64:"+"a"*43+"=', 'queue' => array ('default' => 'sync')];")
+        for entry in ("public/index.php","vendor/autoload.php"):
+            f=self.current/entry
+            f.parent.mkdir()
+            f.write_text("fixture")
+        self.spec.update(storage=str(storage),isolatedStorage=schema,environment="Missing",generation=generation(self.current))
+        stream=io.BytesIO()
+        capture(self.spec,stream)
+        stream.seek(0)
+        dest=self.root/"restore"
+        with tarfile.open(fileobj=stream) as f:
+            for entry in f:
+                path=dest/entry.name
+                self.assertTrue(path.resolve().is_relative_to(dest))
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(f.extractfile(entry).read())
+        namespace={"json":json,"check_schema":self.assertTrue}
+        exec(Path(__file__).with_name("rehearsal.py").read_text().split("def restore_static")[0],namespace)
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            namespace["site_proof"](dest)
+        proof=json.loads(out.getvalue())
+        for field in ("environment","applicationKey","configurationMatched","synchronous","cached"):
+            self.assertTrue(proof[field])
+        self.assertNotIn("base64:",out.getvalue())
+        (dest/"release/bootstrap/cache/config.php").write_text("changed")
+        with self.assertRaises(AssertionError):
+            namespace["site_proof"](dest)
+        cache.write_text("changed")
+        with self.assertRaises(ValueError):
+            capture(self.spec,io.BytesIO())
+
+    def test_scoped_schedule_files(self):
+        folder=self.root/"cron.d"
+        folder.mkdir()
+        (folder/"harbor").write_text(f"* * * * * owner cd {self.root}/current && /bin/bash provision/crontab/scheduler.sh\n* * * * * other cd {self.root}/current && php artisan schedule:run\n")
+        jobs=php_jobs(self.root,"owner",self.root/"supervisor",self.root/"crontab")
+        self.assertEqual(len(jobs["schedules"]),1)
+
+    def test_package_links_are_internal_and_rebuilt_after_extraction(self):
+        import json
+        package=self.current/"packages/example/core"
+        package.mkdir(parents=True)
+        (package/"src").mkdir()
+        (package/"src/file.php").write_text("fixture")
+        link=self.current/"vendor/example/core"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(package)
+        (self.current/"stubs").symlink_to(package/"src")
+        stream=io.BytesIO()
+        capture(self.spec,stream)
+        stream.seek(0)
+        with tarfile.open(fileobj=stream) as f:
+            links=json.load(f.extractfile("harbor-site.json"))["packageLinks"]
+            self.assertNotIn("release/vendor/example/core",f.getnames())
+        namespace={"check_schema":self.assertTrue}
+        exec(Path(__file__).with_name("rehearsal.py").read_text().split("def site_proof")[0],namespace)
+        release=self.root/"restored"
+        (release/"packages/example/core/src").mkdir(parents=True)
+        restore=namespace["restore_package_links"]
+        restore(release,links)
+        self.assertEqual((release/"vendor/example/core").resolve(),release/"packages/example/core")
+        self.assertEqual((release/"stubs").resolve(),release/"packages/example/core/src")
+        for name,value in [("vendor/x","../outside"),("vendor/../../outside","packages/example"),("vendor/example/core/x","packages/example")]:
+            with self.assertRaises(AssertionError):
+                restore(release,{name:value})
+        link.unlink()
+        link.symlink_to(self.root/"storage")
+        with self.assertRaises(ValueError):
+            capture(self.spec,io.BytesIO())

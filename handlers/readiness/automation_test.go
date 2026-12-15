@@ -137,3 +137,24 @@ func TestPendingReviewsDoNotClaimSuccess(t *testing.T) {
 		t.Fatal(r.Insights)
 	}
 }
+
+func TestWorkerExclusionRequiresInventory(t *testing.T) {
+	p := models.Project{Kind: "Laravel PHP", Owner: "demo", Root: "/home/demo/site"}
+	inv := map[string][]models.Resource{"systemd": {{"name": "cron.service"}}}
+	if noManagedWorker(p, inv) {
+		t.Fatal("missing supervisor inventory")
+	}
+	inv["supervisor"] = []models.Resource{{"directory": p.Root + "-other/current"}}
+	if !noManagedWorker(p, inv) {
+		t.Fatal("different site matched")
+	}
+	inv["systemd"][0]["name"] = "harbor-demo-worker-0.service"
+	if noManagedWorker(p, inv) {
+		t.Fatal("missed worker unit")
+	}
+	inv["systemd"][0]["name"] = "cron.service"
+	inv["supervisor"][0]["directory"] = p.Root + "/current/"
+	if noManagedWorker(p, inv) {
+		t.Fatal("missed supervisor worker")
+	}
+}
