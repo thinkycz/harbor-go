@@ -101,6 +101,9 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 		}
 		revision = spec.Revision
 	}
+	if id != 0 && op.Status == "unknown" && phase != "check" && fromAgent {
+		return Preparation{ID: id, OperationID: op.ID, Message: "Previous setup outcome unknown. Verify the remote state before resuming."}, nil
+	}
 	if phase != "check" && phase != "prepare" && phase != "finish" {
 		return Preparation{Message: "Invalid provisioning phase."}, nil
 	}
@@ -136,9 +139,29 @@ func ProvisionPinned(ctx context.Context, s models.Server, spec models.Plan, id 
 	}
 	services.Stage(ctx, map[string]string{"check": "Verify website requirements", "prepare": "Prepare website directories and repository access", "finish": "Verify the revision and configure website services"}[phase])
 	var res Preparation
-	err = privilegedWithin(ctx, s, mysqlHelper+"\n"+addonScript+"\n"+provisionScript, map[string]any{"gitHost": pin.entry, "revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}, &res, 10*time.Minute)
+	payload := map[string]any{"gitHost": pin.entry, "revision": revision, "phase": phase, "token": attempt.Token, "spec": spec}
+	if spec.Profile != "" && phase == "finish" {
+		if services.From(ctx).Administrator.Status(s) != "unlocked" {
+			return res, services.ErrLocked
+		}
+		values, e := privateValues(ctx, spec.Domain, spec.InvoiceBackup)
+		if e != nil {
+			return res, e
+		}
+		password, e := services.Dialog(ctx, "Private preview · "+spec.Domain, "Save a password for the preview user. Enter 16–128 letters, digits or . _ ~ - from your password manager.", "secret")
+		if e != nil {
+			return res, e
+		}
+		defer clear(password)
+		if !regexp.MustCompile(`^[a-zA-Z0-9._~-]{16,128}$`).Match(password) {
+			return res, fmt.Errorf("Invalid preview password format")
+		}
+		payload["preview"] = string(password)
+		payload["values"] = values
+	}
+	err = privilegedWithin(ctx, s, mysqlHelper+"\n"+addonScript+"\n"+productionScript+"\n"+provisionScript, payload, &res, 10*time.Minute)
 	if err != nil {
-		res = Preparation{Message: "No verified response. Check sudo access and retry the same plan."}
+		res = Preparation{Message: "No verified response. Inspect Activity and remote state before resuming."}
 	}
 	if phase == "check" {
 		return res, nil
@@ -206,7 +229,11 @@ func newProject(p models.Plan) (models.Project, models.Resource) {
 		if p.Kind == "Laravel PHP" {
 			command = "php" + p.PHP + " artisan"
 		}
-		hash := sha256.Sum256([]byte("* * * * * cd " + p.Root + "/current && " + command + " schedule:run"))
+		entry := "* * * * * cd " + p.Root + "/current && " + command + " schedule:run"
+		if p.SchedulerScript {
+			entry = "* * * * * cd " + p.Root + "/current && PATH=/opt/harbor/sites/" + p.Owner + "/bin:/usr/bin:/bin /bin/bash provision/crontab/scheduler.sh"
+		}
+		hash := sha256.Sum256([]byte(entry))
 		links["projectCron:"+p.Owner+":"+hex.EncodeToString(hash[:8])] = "exclusive"
 	}
 	if p.Static {
@@ -242,6 +269,23 @@ func newProject(p models.Plan) (models.Project, models.Resource) {
 		php := "php" + p.PHP
 		settings["build"] = php + " \"$(command -v composer)\" install --no-dev --no-interaction --prefer-dist --optimize-autoloader\n" + frontend + "\n" + php + " artisan optimize\n" + php + " artisan storage:link"
 		settings["migrate"] = php + " artisan migrate --force"
+		if p.Profile != "" {
+			settings["profile"] = p.Profile
+			if p.Health != "" {
+				settings["health"] = p.Health
+			}
+			if p.InvoiceBackup {
+				settings["invoiceBackup"] = "yes"
+			}
+			if p.SchedulerScript {
+				settings["schedulerScript"] = "yes"
+			}
+			if p.WorkerScript {
+				settings["workerScript"] = "yes"
+			}
+			settings["build"] = productionBuild(p)
+			links["managed:harbor-"+p.Owner+"-redis.service"] = "exclusive"
+		}
 	case "Laravel Go":
 		settings["health"] = "/up"
 		settings["build"] = frontend + "\ngo build -o app ."

@@ -40,7 +40,11 @@ func satisfies(raw, constraint string) bool {
 }
 
 func DetectCompatible(ctx context.Context, dir string, s models.Server, domain, environment string) (Detection, error) {
-	d, e := DetectForServer(dir, s, domain, environment)
+	return DetectSelected(ctx, dir, s, domain, environment, "", "")
+}
+
+func DetectSelected(ctx context.Context, dir string, s models.Server, domain, environment, php, profile string) (Detection, error) {
+	d, e := detectSite(dir, s, domain, environment, php, profile)
 	if e != nil {
 		return d, e
 	}
@@ -99,7 +103,7 @@ func (d *Detection) resolve(o models.Observation) {
 	}
 	if p.Kind == "Laravel PHP" {
 		selected := ""
-		for _, state := range []string{"Installed", "Missing"} {
+		for _, state := range []string{"Ready", "Installed", "Missing"} {
 			for _, name := range php {
 				if d.fixedPHP && name != "php"+p.PHP {
 					continue
@@ -109,7 +113,8 @@ func (d *Detection) resolve(o models.Observation) {
 				if state == "Missing" {
 					v = x["available"]
 				}
-				if x["state"] == state && satisfies(v, d.phpConstraint) {
+				ready := x["state"] == "Installed" && x["fpm"] == "yes" && (x["service"] == "active" || x["service"] == "")
+				if (x["state"] == state || state == "Ready" && ready) && satisfies(v, d.phpConstraint) {
 					selected = name
 					break
 				}
@@ -123,8 +128,10 @@ func (d *Detection) resolve(o models.Observation) {
 		} else {
 			p.PHP = selected[3:]
 			x := installed[selected]
-			if x["state"] == "Installed" && x["fpm"] == "no" && x["service"] == "inactive" {
-				add(selected, x["version"], "blocked", "", "Start the PHP-FPM pool before provisioning.")
+			if x["state"] == "Installed" && x["service"] == "inactive" && x["unit"] != "not-found" {
+				add(selected, x["version"], "missing", "start-"+selected+"-fpm", "Review starting the inactive PHP-FPM service.")
+			} else if x["state"] == "Installed" && x["unit"] != "not-found" && (x["service"] != "" && x["service"] != "active" || x["service"] == "active" && x["fpm"] != "yes") {
+				add(selected, x["version"], "blocked", "", "Check the PHP-FPM service and its socket.")
 			} else if x["state"] != "Installed" || x["fpm"] != "yes" {
 				add(selected, x["available"], "missing", selected, "Includes PHP-FPM and Composer.")
 			} else {
@@ -133,8 +140,28 @@ func (d *Detection) resolve(o models.Observation) {
 			modules := "," + x["extensions"] + ","
 			for _, req := range d.Requirements {
 				ext, found := strings.CutPrefix(req, "ext-")
-				if !found || strings.Contains(modules, ","+ext+",") {
+				if !found {
 					continue
+				}
+				if p.Profile != "" && x["state"] == "Installed" && x["modulesChecked"] != "yes" {
+					add(req, "", "unverified", "", "Refresh inventory to inspect CLI and FPM extensions.")
+					continue
+				}
+				if strings.Contains(modules, ","+ext+",") && (ext == "pcntl" || x["modulesChecked"] != "yes" || strings.Contains(","+x["fpmExtensions"]+",", ","+ext+",")) {
+					continue
+				}
+				if p.Profile != "" {
+					pkg := map[string]string{"pdo_mysql": "mysql", "dom": "xml", "mbstring": "mbstring", "zip": "zip"}[ext]
+					if pkg != "" || ext == "pcntl" {
+						if x["state"] == "Installed" {
+							if ext == "pcntl" {
+								add(req, "", "blocked", "", "Enable PCNTL on the selected CLI.")
+							} else {
+								add(req, "", "missing", selected+"-"+pkg, "Check CLI and FPM modules.")
+							}
+						}
+						continue
+					}
 				}
 				switch ext {
 				case "gd", "redis", "pgsql", "soap", "gmp", "ldap", "imagick":
@@ -146,10 +173,21 @@ func (d *Detection) resolve(o models.Observation) {
 			}
 		}
 		if installed["composer"]["state"] == "Installed" || installed[selected]["fpm"] == "yes" {
-			check("composer", "composer", "")
+			constraint := ""
+			if p.Profile != "" {
+				constraint = "^2.0"
+			}
+			check("composer", "composer", constraint)
 		}
 		if p.Database {
-			check("mysql", "mysql", "")
+			constraint := ""
+			if p.Profile != "" {
+				constraint = "^8.0"
+				if installed["redis-server"]["state"] != "Installed" {
+					add("redis-server", "", "missing", "redis", "Required for the dedicated instance.")
+				}
+			}
+			check("mysql", "mysql", constraint)
 		}
 	}
 	if strings.HasPrefix(p.Kind, "Laravel Go") {
@@ -171,7 +209,7 @@ func (d *Detection) resolve(o models.Observation) {
 		// npm is part of each verified Node archive. A new Node selection must satisfy both pins.
 		bundledNPM := map[string]string{"24.24.0": "11.21.3", "22.24.0": "10.9.9"}
 		matches := func(version, npm string) bool {
-			return satisfies(version, d.nodeConstraint) && satisfies(version, d.nodeEngines) && satisfies(version, p.Node) && (p.PackageManager != "npm" || satisfies(npm, d.managerConstraint))
+			return (p.Profile == "" || satisfies(version, ">=22.12.0")) && satisfies(version, d.nodeConstraint) && satisfies(version, d.nodeEngines) && satisfies(version, p.Node) && (p.PackageManager != "npm" || satisfies(npm, d.managerConstraint))
 		}
 		for _, key := range []string{"node", "node-24", "node-22"} {
 			x := installed[key]

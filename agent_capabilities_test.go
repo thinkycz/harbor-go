@@ -53,6 +53,7 @@ func TestOperationalRouteCoverage(t *testing.T) {
 		}
 	}
 	mapped := map[string]string{
+		"production.Store":     "plan_launch",
 		"commandreviews.Store": "plan_acknowledge_command", "backups.Check": "plan_recovery_verification", "setup.Store": "plan_software_install", "setup.Server": "plan_server_provision", "setup.Service": "plan_service_action",
 		"activity.Cancel": "cancel_operation", "activity.Result": "get_operation_events",
 		"provisions.Detect": "detect_project", "provisions.Postgres": "plan_provision",
@@ -361,6 +362,78 @@ func TestAgentRejectsImplicitOrChangedArguments(t *testing.T) {
 	} {
 		if _, err := parseToolArguments(name, json.RawMessage(input)); err == nil {
 			t.Fatal(name)
+		}
+	}
+}
+
+func TestProductionProvisionProtocol(t *testing.T) {
+	args, err := parseToolArguments("plan_provision", json.RawMessage(`{"serverId":1,"path":"/tmp/site","domain":"example.test","php":"8.3","profile":"laravel-production-v1"}`))
+	if err != nil || args.PHP != "8.3" || args.Profile != actions.ProductionProfile {
+		t.Fatal(args, err)
+	}
+	for _, name := range []string{"plan_launch", "plan_restrict_access", "plan_project_configuration", "get_project_configuration_status", "get_launch_readiness"} {
+		if _, err := parseToolArguments(name, json.RawMessage(`{"projectId":1,"password":"never"}`)); err == nil {
+			t.Fatal(name)
+		}
+		if _, err := parseToolArguments(name, json.RawMessage(`{"projectId":1}`)); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	out := compatibilityResponse(args, actions.Detection{Spec: models.Plan{PHP: "8.3"}, Compatibility: []actions.Requirement{
+		{Name: "php8.3", State: "missing", Install: "start-php8.3-fpm"},
+		{Name: "ext-gd", State: "missing", Install: "php8.3-gd"},
+	}})
+	steps := out["blockers"].([]object)
+	if steps[0]["tool"] != "plan_runtime_action" || steps[1]["tool"] != "plan_software_install" || out["resume"].(object)["arguments"].(object)["profile"] != actions.ProductionProfile {
+		t.Fatal(out)
+	}
+}
+
+func TestDesktopAndAgentProductionSelection(t *testing.T) {
+	c := tests.New(t)
+	ctx := c.Context()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := home + "/Developer/billing"
+	for path, body := range map[string]string{
+		".git/config": "[remote \"origin\"]\n url = https://github.com/example/billing.git\n", ".git/HEAD": "ref: refs/heads/main", ".git/refs/heads/main": strings.Repeat("a", 40),
+		"artisan": "php", "composer.json": `{"require":{"laravel/framework":"*","php":"^8.3"}}`, "composer.lock": `{"packages":[{"require":{"ext-soap":"*"}}]}`,
+		"package.json": "{}", "package-lock.json": "{}", "bootstrap/app.php": "health: '/up'", ".env.example": "MAIL_PASSWORD=not-for-clients",
+	} {
+		path = root + "/" + path
+		if err := os.MkdirAll(path[:strings.LastIndex(path, "/")], 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := date.Now(ctx)
+	s := models.Server{Name: "fixture", CheckedAt: now, OS: "Ubuntu 26.04.1 LTS"}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	row := models.Observation{ServerID: s.ID, Kind: "runtimes", CheckedAt: &now, Items: db.NewJSON([]models.Resource{
+		{"name": "php8.5", "state": "Installed", "version": "8.5.12", "service": "inactive", "fpm": "no"},
+		{"name": "php8.4", "state": "Installed", "version": "8.4.28", "service": "active", "fpm": "yes"},
+		{"name": "php8.3", "state": "Missing", "available": "8.3.37"},
+		{"name": "composer", "state": "Installed", "version": "2.8.0"}, {"name": "node", "state": "Installed", "version": "24.22.1"},
+		{"name": "npm", "state": "Installed"}, {"name": "mysql", "state": "Installed", "version": "8.4.11", "service": "active"},
+		{"name": "redis-server", "state": "Installed"}, {"name": "nginx", "state": "Installed"}, {"name": "certbot", "state": "Installed"},
+	})}
+	if err := model.Create(ctx, &row); err != nil {
+		t.Fatal(err)
+	}
+	c.PostJSON("/servers/1/detect", object{"path": root, "profile": actions.ProductionProfile, "php": "8.3", "environment": "production"}).AssertOK().AssertSee("php8.3-soap").AssertSee("php8.3-gd").AssertDontSee("not-for-clients")
+	params := toolArgs{Server: s.ID, Path: root, Profile: actions.ProductionProfile, PHP: "8.3", Environment: "production", Domain: "invoice.test"}
+	for _, tool := range []string{"check_project_compatibility", "plan_provision"} {
+		out, err := callAgent(ctx, tool, params)
+		if err != nil || out["status"] != "requires_configuration" || out["ticket"] != nil {
+			t.Fatal(out, err)
+		}
+		spec := out["detection"].(actions.Detection).Spec
+		if spec.Health != "/up" || spec.PHP != "8.3" || !spec.Database || spec.Workers != 1 || !spec.Scheduler {
+			t.Fatal(spec)
 		}
 	}
 }

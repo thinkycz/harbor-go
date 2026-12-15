@@ -21,6 +21,7 @@ import (
 	"app/handlers/monitoring"
 	"app/handlers/navigation"
 	"app/handlers/operations"
+	"app/handlers/production"
 	"app/handlers/projectadoptions"
 	"app/handlers/projectchecks"
 	"app/handlers/projects"
@@ -43,6 +44,7 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Get("/servers/{server}/setup-prerequisites", setup.Prerequisites)
 	route.Post("/servers/{server}/server-provisions", setup.Server)
 	route.Get("/servers/{server}/server-provisions", setup.Status)
+	route.Post("/projects/{project}/production", production.Store)
 	route.Post("/projects/{project}/managed-services", setup.Service)
 	route.Post("/activity/cancel", activity.Cancel)
 	route.Post("/activity/results", activity.Result)

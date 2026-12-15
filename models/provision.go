@@ -7,6 +7,12 @@ import (
 )
 
 type Plan struct {
+	Health          string `json:"health,omitempty"`
+	Profile         string `json:"profile,omitempty"`
+	WorkerScript    bool   `json:"workerScript,omitempty"`
+	SchedulerScript bool   `json:"schedulerScript,omitempty"`
+	InvoiceBackup   bool   `json:"invoiceBackup,omitempty"`
+
 	GoVersion      string `json:"goVersion,omitempty"`
 	Revision       string `json:"revision,omitempty"`
 	Environment    string `json:"environment,omitempty"`

@@ -26,13 +26,31 @@ type HostReadiness struct {
 }
 
 func FreshProbe(ctx context.Context, s models.Server) (HostReadiness, error) {
-	out, err := runSSH(ctx, serverConn(s), os.Getenv("HARBOR_SSH_CONFIG"), freshCommand("probe"), "", 20*time.Second)
+	return hostProbe(ctx, s, "probe")
+}
+
+func SoftwareProbe(ctx context.Context, s models.Server) (HostReadiness, error) {
+	return hostProbe(ctx, s, "software")
+}
+
+func hostProbe(ctx context.Context, s models.Server, mode string) (HostReadiness, error) {
+	out, err := runSSH(ctx, serverConn(s), os.Getenv("HARBOR_SSH_CONFIG"), freshCommand(mode), "", 20*time.Second)
 	f := strings.Fields(string(out))
+	if len(f) == 1 {
+		switch f[0] {
+		case "unsupported":
+			return HostReadiness{}, errors.New("Unsupported operating system for this operation. Check the Ubuntu or Debian release.")
+		case "architecture":
+			return HostReadiness{}, errors.New("Unsupported processor. Use amd64 or arm64.")
+		case "needadmin":
+			return HostReadiness{}, errors.New("Software installation requires an existing non-root administrator with Python 3 and sudo.")
+		}
+	}
 	if len(f) == 1 && f[0] == "occupied" {
 		return HostReadiness{}, errors.New("Existing workloads detected. Use Connect an existing server.")
 	}
 	if err != nil || len(f) != 10 || len(f[0]) != 64 || f[4] != s.RemoteUser {
-		return HostReadiness{}, errors.New("Check SSH identity and supported Ubuntu or Debian version")
+		return HostReadiness{}, errors.New("Could not verify the saved SSH account, host keys and connection. Check SSH access.")
 	}
 	if f[9] == "needroot" {
 		return HostReadiness{}, errors.New("This administrator has no sudo. Connect as root for the initial bootstrap.")

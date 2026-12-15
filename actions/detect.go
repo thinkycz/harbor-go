@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -27,7 +28,12 @@ func Detect(dir string, server int64, domain string) (Detection, error) {
 	return DetectForServer(dir, models.Server{ID: server}, domain, "")
 }
 
+const ProductionProfile = "laravel-production-v1"
+
 func DetectForServer(dir string, s models.Server, domain, environment string) (Detection, error) {
+	return detectSite(dir, s, domain, environment, "", "")
+}
+func detectSite(dir string, s models.Server, domain, environment, php, profile string) (Detection, error) {
 	server := s.ID
 	var d Detection
 	invalid := errors.New("Choose a local Git repository with a supported runtime, branch and SSH origin")
@@ -125,6 +131,8 @@ func DetectForServer(dir string, s models.Server, domain, environment string) (D
 			seen[k] = true
 			switch {
 			case k == "version" && v == "1":
+			case k == "profile" && v == ProductionProfile:
+				p.Profile = v
 			case k == "domain" && regexp.MustCompile(`^[a-z0-9.-]+$`).MatchString(v):
 				if p.Domain == "" {
 					p.Domain = v
@@ -166,10 +174,45 @@ func DetectForServer(dir string, s models.Server, domain, environment string) (D
 			p.Mailpit = p.Environment == "development" || p.Environment == "staging"
 		}
 	}
+	if php != "" {
+		if p.Kind != "Laravel PHP" || !regexp.MustCompile(`^8\.[0-9]$`).MatchString(php) || d.fixedPHP && p.PHP != php {
+			return d, errors.New("Check PHP selection against harbor.yaml")
+		}
+		p.PHP = php
+		d.fixedPHP = true
+	}
+	if profile != "" {
+		p.Profile = profile
+	}
+	if p.Profile == "" && p.Kind == "Laravel PHP" && read("provision/supervisor/default.sh") != "" && read("provision/crontab/scheduler.sh") != "" {
+		d.Requirements = append(d.Requirements, "Worker and scheduler scripts detected. Review the laravel-production-v1 profile for private production staging.")
+	}
+	if p.Profile == ProductionProfile {
+		if p.Environment == "" {
+			p.Environment = "production"
+		}
+		if !seen["workers"] {
+			p.Workers = 1
+		}
+		if !seen["scheduler"] {
+			p.Scheduler = true
+		}
+		if regexp.MustCompile(`health\s*:\s*['"]/up['"]`).MatchString(read("bootstrap/app.php")) {
+			p.Health = "/up"
+			d.Health = p.Health
+		}
+		p.WorkerScript = read("provision/supervisor/default.sh") != ""
+		p.SchedulerScript = read("provision/crontab/scheduler.sh") != ""
+		p.InvoiceBackup = strings.Contains(read("config/filesystems.php"), "INVOICE_BACKUP_PASSWORD")
+		if !existsRegular(root, "composer.lock") || !existsRegular(root, "package-lock.json") {
+			return d, errors.New("Production requires composer.lock and package-lock.json")
+		}
+		d.Requirements = append(d.Requirements, "Composer 2", "Node.js >=22.12", "MySQL 8", "Dedicated persistent Redis", "Private HTTPS preview", "SMTP")
+	}
 	if err := runtimeRequirements(&d, &p, read); err != nil {
 		return Detection{}, err
 	}
-	if !seen["php"] && p.Kind == "Laravel PHP" {
+	if !d.fixedPHP && p.Kind == "Laravel PHP" {
 		for os, php := range map[string]string{"Ubuntu 24.04": "8.3", "Ubuntu 22.04": "8.1", "Debian GNU/Linux 12": "8.2", "Debian GNU/Linux 13": "8.4"} {
 			if strings.HasPrefix(s.OS, os) {
 				for _, r := range d.Requirements {
@@ -183,9 +226,21 @@ func DetectForServer(dir string, s models.Server, domain, environment string) (D
 			}
 		}
 	}
+	if p.Profile != "" {
+		for _, ext := range []string{"gd", "dom", "redis", "zip", "mbstring", "pdo_mysql", "pcntl"} {
+			if !slices.Contains(d.Requirements, "ext-"+ext) {
+				d.Requirements = append(d.Requirements, "ext-"+ext)
+			}
+		}
+	}
 	if !validRuntime(p) {
 		return Detection{}, invalid
 	}
 	d.Spec = p
 	return d, nil
+}
+
+func existsRegular(root *os.Root, name string) bool {
+	info, err := root.Lstat(name)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }

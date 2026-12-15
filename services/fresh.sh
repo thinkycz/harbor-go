@@ -2,11 +2,12 @@ set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C DEBIAN_FRONTEND=noninteractive
 . /etc/os-release
 arch=$(dpkg --print-architecture)
-case "$ID:$VERSION_ID" in ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) ;; *) echo unsupported; exit 0;; esac
-case "$arch" in amd64|arm64) ;; *) echo unsupported; exit 0;; esac
+case "$ID:$VERSION_ID" in ubuntu:22.04|ubuntu:24.04|debian:12|debian:13) ;; ubuntu:26.04) if [ "$1" != software ]; then echo unsupported; exit 0; fi;; *) echo unsupported; exit 0;; esac
+case "$arch" in amd64|arm64) ;; *) echo architecture; exit 0;; esac
 port=$(printf '%s\n' "$SSH_CONNECTION" | awk '{print $4}')
 case "$port" in ''|*[!0-9]*) exit 1;; esac
-if [ "$1" = probe ]; then
+if [ "$1" = probe ] || [ "$1" = software ]; then
+ if [ "$1" = software ] && { [ "$(id -u)" = 0 ] || [ ! -x /usr/bin/python3 ]; }; then echo needadmin; exit 0; fi
  if [ "$(id -u)" = 0 ] || [ ! -x /usr/bin/python3 ]; then
   for x in /var/www/* /srv/* /home/*/public_html /home/*/apps /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf /var/lib/mysql /var/lib/postgresql /var/lib/docker /var/lib/containers /etc/apache2 /etc/kubernetes /var/lib/harbor/projects; do
    if [ -e "$x" ] || [ -L "$x" ]; then echo occupied; exit 0; fi

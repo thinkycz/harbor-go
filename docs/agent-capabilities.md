@@ -75,4 +75,5 @@ Use get_attention_items, diagnose_incident and get_maintenance_recommendations w
 | Result | Tools | Evidence |
 |---|---|---|
 | Verified | get_attention_items, get_recovery_coverage, get_maintenance_recommendations, diagnose_incident, get_verification_progress | Packaged MCP fixture and shared report tests |
+| Partial | get_provision_status, plan_runtime_action, get_project_configuration_status, plan_project_configuration, get_launch_readiness, plan_launch, plan_restrict_access | Production profile, protocol and approval checks. Live launch requires the Mac owner. |
 | Partial | plan_recovery_verification | Fixture proposal and local restore tests. Human Mac approval required. |

@@ -86,7 +86,7 @@ func inventoryTool(ctx context.Context, name string, a toolArgs) (object, error)
 			continue
 		}
 		if kind == "runtimes" {
-			list = append(list, object{"name": v["name"], "state": v["state"], "version": v["version"], "available": v["available"], "service": v["service"], "websites": dependencies[v["name"]]})
+			list = append(list, object{"name": v["name"], "state": v["state"], "version": v["version"], "available": v["available"], "service": v["service"], "fpm": v["fpm"], "cliExtensions": v["extensions"], "fpmExtensions": v["fpmExtensions"], "websites": dependencies[v["name"]]})
 			continue
 		}
 		if name == "plan_adoption" && (a.Domain == "" || !strings.Contains(" "+v["domains"]+" ", " "+a.Domain+" ")) {

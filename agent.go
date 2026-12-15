@@ -27,6 +27,8 @@ type object = map[string]any
 var revisionPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 type toolArgs struct {
+	PHP                 string `json:"php"`
+	Profile             string `json:"profile"`
 	IncludeSiteFiles    bool   `json:"includeSiteFiles"`
 	DatabaseCheckDigest string `json:"databaseCheckDigest"`
 	MonitorRevision     string `json:"monitorRevision"`
@@ -64,6 +66,7 @@ type toolArgs struct {
 	Provision int64  `json:"provisionId"`
 }
 type proposal struct {
+	Production           actions.ProductionStatus
 	GitHost              actions.GitHost
 	Setup                actions.ServerSetup
 	Tool, Scope, Summary string
@@ -79,10 +82,12 @@ type proposal struct {
 var proposals sync.Map
 var unavailable = errors.New("Resource unavailable. Refresh Harbor and verify the selected server, website and administrator access.")
 var toolsList = map[string]string{
+	"get_provision_status": "serverId provisionId", "plan_runtime_action": "serverId php action",
+	"get_project_configuration_status": "projectId", "plan_project_configuration": "projectId", "get_launch_readiness": "projectId", "plan_launch": "projectId", "plan_restrict_access": "projectId",
 	"plan_restore_backup":   "projectId snapshot",
 	"plan_server_provision": "serverId timezone?", "get_server_provision_status": "serverId", "get_server_readiness": "serverId", "plan_software_install": "serverId software", "plan_service_action": "projectId service action class?",
-	"check_project_compatibility": "serverId path environment?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId? includeSiteFiles?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
-	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
+	"check_project_compatibility": "serverId path environment? php? profile?", "match_project": "serverId path", "get_server_capabilities": "serverId", "discover_websites": "serverId", "plan_adoption": "serverId domain", "list_backups": "serverId", "plan_recovery_verification": "serverId projectId? includeSiteFiles?", "plan_verify_backup": "projectId snapshot", "get_deployment_history": "projectId", "get_recovery_status": "projectId", "compare_revisions": "projectId",
+	"list_active_operations": "serverId", "get_operation_events": "operationId? task?", "list_servers": "", "get_server_health": "serverId", "list_projects": "serverId", "inspect_project": "projectId", "detect_project": "path", "plan_provision": "serverId path domain provisionId? environment? mailpit? meilisearch? php? profile?", "plan_backup": "projectId", "plan_rebuild": "projectId liveRevision candidateRevision", "plan_deployment": "projectId", "plan_rollback": "projectId", "list_issues": "serverId", "plan_fix": "projectId fix", "execute_approved_operation": "ticket", "get_operation": "operationId", "get_logs": "operationId", "verify_project": "projectId",
 }
 
 func toolSchemas() []object {
@@ -120,6 +125,15 @@ func toolSchemas() []object {
 			}
 			if key == "fix" {
 				properties[key] = object{"type": "string", "enum": []string{"test_renewal", "renew_if_due", "local_backups_only"}}
+			}
+			if key == "profile" {
+				properties[key] = object{"type": "string", "enum": []string{actions.ProductionProfile}}
+			}
+			if key == "php" {
+				properties[key] = object{"type": "string", "pattern": `^8\.[0-9]$`}
+			}
+			if key == "action" && name == "plan_runtime_action" {
+				properties[key] = object{"type": "string", "enum": []string{"start"}}
 			}
 			if key == field {
 				required = append(required, key)
@@ -300,16 +314,40 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 			list = append(list, projectInfo(p))
 		}
 		return object{"projects": list}, nil
+	case "get_provision_status":
+		draft, e := model.Query[models.Provision]().WhereEq("server_id", a.Server).Find(ctx, a.Provision)
+		if e != nil {
+			return nil, unavailable
+		}
+		op, e := model.Find[models.Operation](ctx, draft.OperationID)
+		if e != nil {
+			return nil, unavailable
+		}
+		next := "Review Activity before resuming the saved provisioning step."
+		out := object{"provisionId": draft.ID, "operationId": op.ID, "operationStatus": op.Status, "phase": draft.Status, "spec": draft.Spec.V, "publicKey": draft.PublicKey}
+		if draft.Status == "finish" && op.Status == "waiting" {
+			next = "Register the public deploy key. Resume plan_provision with the original checkout and this provisionId."
+		}
+		if draft.Status == "complete" {
+			dep, err := model.Query[models.Deployment]().WhereEq("request_id", draft.Token).First(ctx)
+			if err == nil {
+				out["projectId"] = dep.ProjectID
+				out["deploymentOperationId"] = dep.OperationID
+				next = "Check the deployment with get_operation before verification."
+			}
+		}
+		out["nextAction"] = next
+		return out, nil
 	case "check_project_compatibility":
 		s, e := model.Find[models.Server](ctx, a.Server)
 		if e != nil {
 			return nil, unavailable
 		}
-		d, e := actions.DetectCompatible(ctx, a.Path, s, "", a.Environment)
+		d, e := actions.DetectSelected(ctx, a.Path, s, "", a.Environment, a.PHP, a.Profile)
 		if e != nil {
 			return nil, e
 		}
-		return object{"serverId": s.ID, "status": d.CompatibilityStatus(), "nextAction": compatibilityAdvice(d.CompatibilityStatus()), "detection": d}, nil
+		return compatibilityResponse(a, d), nil
 	case "detect_project":
 		d, e := actions.Detect(a.Path, 0, "")
 		if e != nil {
@@ -358,7 +396,7 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	switch name {
 	case "get_deployment_history", "get_recovery_status", "compare_revisions":
 		return projectHistory(ctx, name, p)
-	case "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rebuild", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
+	case "plan_runtime_action", "plan_launch", "plan_project_configuration", "plan_restrict_access", "plan_server_provision", "plan_software_install", "plan_service_action", "plan_backup", "plan_deployment", "plan_rebuild", "plan_rollback", "plan_fix", "verify_project", "plan_provision":
 		title := strings.ReplaceAll(name, "_", " ") + " · " + s.Name
 		if name == "plan_deployment" || name == "plan_rebuild" {
 			title = "Prepare deployment · " + p.Domain
@@ -389,13 +427,47 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	switch name {
 	case "get_server_provision_status", "get_server_readiness":
 		return setupStatus(ctx, s.ID, name == "get_server_provision_status")
-	case "plan_server_provision", "plan_software_install":
-		if (name == "plan_software_install") != (a.Software != "") {
+	case "get_launch_readiness", "get_project_configuration_status", "plan_launch", "plan_project_configuration", "plan_restrict_access":
+		q.Production, err = actions.Production(ctx, s, p, "status", "")
+		if errors.Is(err, services.ErrLocked) {
+			locked := setupLocked(a)
+			locked["resume"] = object{"tool": name, "arguments": object{"projectId": p.ID}}
+			return locked, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(name, "get_") || name == "plan_launch" && (len(q.Production.Blockers) > 0 || q.Production.Access != "private") {
+			return productionResponse(q.Production), nil
+		}
+		q.Summary, err = actions.ProductionReview(p, productionAction(name), q.Production)
+		if err != nil {
+			return nil, err
+		}
+	case "plan_server_provision", "plan_software_install", "plan_runtime_action":
+		if name == "plan_runtime_action" {
+			if a.Action != "start" || !regexp.MustCompile(`^8\.[0-9]$`).MatchString(a.PHP) {
+				return nil, unavailable
+			}
+			a.Software = "start-php" + a.PHP + "-fpm"
+		}
+		if (name != "plan_server_provision") != (a.Software != "") {
 			return nil, unavailable
 		}
 		q.Setup, err = actions.PlanSetup(ctx, s, a.Software, a.Timezone)
 		if errors.Is(err, services.ErrLocked) {
-			return setupLocked(a), nil
+			locked := setupLocked(a)
+			args := object{"serverId": s.ID}
+			if name == "plan_runtime_action" {
+				args["action"] = "start"
+				args["php"] = a.PHP
+			} else if a.Software != "" {
+				args["software"] = a.Software
+			} else if a.Timezone != "" {
+				args["timezone"] = a.Timezone
+			}
+			locked["resume"] = object{"tool": name, "arguments": args}
+			return locked, nil
 		}
 		if err != nil {
 			return nil, err
@@ -463,11 +535,14 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		q.Summary += q.Release.SwitchSummary()
 	case "plan_provision":
 		q.Site, err = agentSite(ctx, a, s)
-		if err != nil || !actions.ValidSite(q.Site.Spec) {
+		if err != nil {
+			return nil, err
+		}
+		if !actions.ValidSite(q.Site.Spec) {
 			return nil, errors.New("Check the repository, domain and runtime in Add Website.")
 		}
 		if status := q.Site.CompatibilityStatus(); status != "ready" {
-			return object{"status": status, "requirements": q.Site.Compatibility, "nextAction": compatibilityAdvice(status)}, nil
+			return compatibilityResponse(a, q.Site), nil
 		}
 		if a.Provision != 0 {
 			draft, e := model.Find[models.Provision](ctx, a.Provision)
@@ -608,6 +683,10 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 			out["nextAction"] = "Compare the running release with the published commit in Deployments. No Harbor deployment record yet."
 		}
 	}
+	if p.Settings.V["profile"] != "" && verify && out["httpStatus"] == "401" {
+		out["status"] = "verification_required"
+		out["nextAction"] = "Check authenticated preview health and the release with get_launch_readiness before opening public traffic."
+	}
 	out["issues"] = actions.Attention(rows, time.Now())
 	return out, nil
 }
@@ -634,7 +713,7 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 	if _, ok := extensions[q.Tool]; ok {
 		return executeAdditional(ctx, q)
 	}
-	if q.Tool == "plan_recovery_verification" && a.IncludeSiteFiles || q.Tool == "plan_provision" || q.Tool == "plan_service_action" || q.Tool == "plan_software_install" || (q.Tool == "plan_server_provision" && q.Setup.Software != "bootstrap") {
+	if q.Tool == "plan_recovery_verification" && a.IncludeSiteFiles || q.Tool == "plan_provision" || q.Tool == "plan_service_action" || q.Tool == "plan_runtime_action" || productionAction(q.Tool) != "" || q.Tool == "plan_software_install" || (q.Tool == "plan_server_provision" && q.Setup.Software != "bootstrap") {
 		server, err := model.Find[models.Server](ctx, a.Server)
 		if err != nil {
 			return nil, unavailable
@@ -695,7 +774,13 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			}
 		}
 		return object{"status": state, "archives": rows, "nextAction": "Read get_recovery_coverage for components outside each archive."}, nil
-	case "plan_server_provision", "plan_software_install":
+	case "plan_launch", "plan_project_configuration", "plan_restrict_access":
+		state, e := actions.Production(ctx, s, p, productionAction(q.Tool), q.Production.Revision)
+		if e != nil {
+			return nil, e
+		}
+		return productionResponse(state), nil
+	case "plan_server_provision", "plan_software_install", "plan_runtime_action":
 		message, e := actions.ApplySetup(ctx, s, q.Setup)
 		if e != nil {
 			return nil, e
@@ -758,12 +843,30 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 			return nil, unavailable
 		}
 		status, next := "queued", "Follow operationId with get_operation. After deployment succeeds, use verify_project to check the revision and public route."
+		if d.Spec.Profile != "" {
+			next = "Follow get_operation, then get_provision_status and get_launch_readiness. The website remains private."
+		}
 		if !result.OK {
 			status, next = "review_required", "Check the operation in Activity before resuming."
 		} else if phase == "prepare" {
 			status, next = "requires_configuration", "Register the read-only public deploy key, then call plan_provision with the same selections and provisionId."
 		}
-		return object{"status": status, "nextAction": next, "deployKeysURL": d.DeployKeysURL, "operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}, nil
+		response := object{"status": status, "nextAction": next, "deployKeysURL": d.DeployKeysURL, "operationId": result.OperationID, "provisionId": result.ID, "publicKey": result.PublicKey, "ok": result.OK, "message": result.Message, "phase": phase}
+		if result.OK && phase == "prepare" {
+			args := siteArguments(a)
+			args["domain"] = a.Domain
+			args["provisionId"] = result.ID
+			if a.Mailpit != nil {
+				args["mailpit"] = *a.Mailpit
+			}
+			if a.Meilisearch != nil {
+				args["meilisearch"] = *a.Meilisearch
+			}
+			response["resume"] = object{"tool": "plan_provision", "arguments": args}
+		} else if result.OperationID > 0 {
+			response["resume"] = object{"tool": "get_operation", "arguments": object{"operationId": result.OperationID}}
+		}
+		return response, nil
 	case "plan_fix":
 		if a.Fix == "local_backups_only" && p.Settings.V["interactive"] == "postgres" {
 			name, err := services.SaveBackup(ctx, s, p, 0)
@@ -888,10 +991,10 @@ func releaseBlocked(ctx context.Context, tool string, a toolArgs, err error) (ob
 }
 
 func serverTool(name string) bool {
-	return name == "plan_recovery_verification" || name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status" || name == "get_server_readiness"
+	return name == "plan_runtime_action" || name == "plan_recovery_verification" || name == "plan_provision" || name == "plan_server_provision" || name == "plan_software_install" || name == "get_server_provision_status" || name == "get_server_readiness"
 }
 func agentSite(ctx context.Context, a toolArgs, s models.Server) (actions.Detection, error) {
-	d, e := actions.DetectCompatible(ctx, a.Path, s, a.Domain, a.Environment)
+	d, e := actions.DetectSelected(ctx, a.Path, s, a.Domain, a.Environment, a.PHP, a.Profile)
 	if e != nil {
 		return d, e
 	}

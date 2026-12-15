@@ -78,6 +78,8 @@ def runtime(spec):
     if spec["scheduler"]:
         command = "php" + spec["php"] + " artisan" if kind == "Laravel PHP" else "./app"
         entry = "* * * * * cd " + str(root / "current") + " && " + command + " schedule:run"
+        if spec.get("schedulerScript"):
+            entry = "* * * * * cd " + str(root / "current") + " && PATH=/opt/harbor/sites/"+owner+"/bin:/usr/bin:/bin /bin/bash provision/crontab/scheduler.sh"
         expected.add("projectCron:" + owner + ":" + hashlib.sha256(entry.encode()).hexdigest()[:16])
     if cron != (entry + "\n" if entry else "") or schedule_dependencies(root, owner):
         reply["message"] = "Scheduled jobs changed or another job references this path. Review before retiring."

@@ -175,3 +175,32 @@ Open Operational health → Website recovery. Verify recovery checks the latest 
 For an eligible Laravel site, select the optional application files checkbox to save a new private archive alongside an existing database backup. This requires a fresh scan, administrator access and a Mac review. Harbor first checks the database archive. It then reads the selected release as the site owner, stores the application code, local uploads, available environment and recognized job definitions in a separate encrypted archive, and reconstructs the files on an encrypted temporary volume. The code is never executed. No crontab, service or worker is started. The release and database snapshots may have different timestamps. Confirm application compatibility and any external object storage or secrets before relying on them.
 
 Site files are retained as manual backups. Use Backups to restore a separate encrypted image on this Mac. Secure the keys independently. Missing environment files, links outside the expected layout, inaccessible job definitions or incomplete files can leave specific checks open. Harbor never treats a successful extraction as a dynamic application startup test.
+
+## Privately staged Laravel production sites
+
+Use an existing, connected administrator account. Ubuntu 26.04 supports reviewed software installation on amd64 and arm64. Fresh bootstrap remains limited to the versions in the SSH hosting guide. Software plans simulate package changes and reject removals, upgrades and higher PHP CLI versions that might change the default.
+
+In Add Website detect the published checkout, choose Production, specify the PHP minor and select **Stage privately before public launch**. The equivalent repository defaults are optional.
+
+```yaml
+version: 1
+profile: laravel-production-v1
+environment: production
+php: 8.3
+workers: 1
+scheduler: true
+```
+
+For MCP pass the same `php` and `profile` to `check_project_compatibility` and `plan_provision`. Review the returned blockers individually. Use `plan_runtime_action` with `action=start` for an installed inactive FPM unit, and `plan_software_install` for missing packages. Refresh inventory and check again. Register the public deploy key after approval and resume with the original options and provisionId. Inspect `get_provision_status` for the deployment operation and project ID. Never repeat an uncertain operation.
+
+The profile requires Composer 2, both Composer and npm lockfiles, Node 22.12 or later, MySQL 8 and Redis. Harbor creates an authenticated loopback Redis instance with append-only persistence, a dedicated database and a private shared environment. The build uses npm ci with development dependencies and install-links, validates the configuration and leaves migrations to the release runner. Harbor recognizes provision/supervisor/default.sh and provision/crontab/scheduler.sh. Inspect these scripts and dependency hooks before approval. The worker timeout is 300 seconds and the Redis retry interval must exceed it.
+
+Enter SMTP and application settings only in Harbor's native dialogs. Save the preview password in your password manager and use the username **preview** over HTTPS. Applications declaring INVOICE_BACKUP_PASSWORD in config/filesystems.php require the independently retained encryption password and a writable mounted mirror directory with an empty .easyinvoice-backup-volume marker. Provision the mount separately. A mounted directory alone cannot prove off-site replication.
+
+Use **Production access** on the project or `get_launch_readiness` to check the revision, authenticated application, anonymous denial, HTTPS, worker, scheduler and Redis persistence. A private route intentionally returns HTTP 401. A declared Laravel /up endpoint can serve the release check while the homepage redirects to a same-site editor. Inspect configured names using `get_project_configuration_status`. Use `plan_project_configuration` while restricted to replace private values, refresh cached configuration and restart workers. Keep the existing backup password.
+
+Test registration and queued mail, guest invoices, PDF access from a second browser, and recovery from an independently retained backup. Confirm operator and privacy disclosures. Review `plan_launch` and approve on the Mac only after those checks pass. Harbor verifies the route after opening access and restores preview protection on a failed check. Verify the actual result with fresh inventory and `verify_project`. Use `plan_restrict_access` to restore password protection. An interrupted launch requires a fresh inspection.
+
+### Disposable verification
+
+Run `bash scripts/acceptance.sh ubuntu-26.04` for the existing-host probe, PHP-FPM installation and startup, dedicated Redis persistence and preview authentication. Run `bash scripts/invoice-lab.sh /absolute/path/to/easyinvoice` with the original EasyInvoice v1 checkout on an ARM64 Mac for the PHP 8.3 release. This uses a local Git bundle, synthetic secrets, a temporary mirror, local SMTP capture and an isolated test certificate. Real DNS, provider deploy-key registration, public certificate issuance and an off-site restore remain owner checks.

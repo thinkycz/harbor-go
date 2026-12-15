@@ -59,12 +59,20 @@ func storeProposal(ticket string, q proposal) {
 
 func capabilityDescription(name string) string {
 	help := map[string]string{
-		"get_attention_items":             "Prioritized operator decisions and observed problems.",
-		"get_recovery_coverage":           "Component evidence and outstanding restore tests for each website.",
-		"get_maintenance_recommendations": "Inspect maintenance from saved inventory without opening SSH.",
-		"diagnose_incident":               "Group current findings with possible causes and verification steps.",
-		"get_verification_progress":       "Read unattended monitoring, renewal and restore progress.",
-		"plan_recovery_verification":      "Test latest encrypted archives on this Mac. Optional projectId selects one site. Only set includeSiteFiles with a specific owner request to read and encrypt site code, uploads and private environment on this Mac with administrator access and Mac approval.",
+		"plan_runtime_action":              "Start an installed inactive PHP-FPM unit with php (for example 8.3) and action start.",
+		"get_provision_status":             "Inspect a saved website plan and the initial deployment without replaying it.",
+		"get_launch_readiness":             "Verify private HTTPS, active revision, dedicated Redis, workers, scheduler and configuration. Owner checks require personal review.",
+		"get_project_configuration_status": "List required and configured names only. Never request private values.",
+		"plan_project_configuration":       "Update private settings for a restricted website through native Mac dialogs. Rebuild configuration and restart workers.",
+		"plan_launch":                      "Open traffic after successful automated checks and personal owner confirmation of all manual checks.",
+		"plan_restrict_access":             "Restore the production website's HTTPS preview password.",
+		"check_project_compatibility":      "Select php such as 8.3 and profile laravel-production-v1 to check a production Laravel application.",
+		"get_attention_items":              "Prioritized operator decisions and observed problems.",
+		"get_recovery_coverage":            "Component evidence and outstanding restore tests for each website.",
+		"get_maintenance_recommendations":  "Inspect maintenance from saved inventory without opening SSH.",
+		"diagnose_incident":                "Group current findings with possible causes and verification steps.",
+		"get_verification_progress":        "Read unattended monitoring, renewal and restore progress.",
+		"plan_recovery_verification":       "Test latest encrypted archives on this Mac. Optional projectId selects one site. Only set includeSiteFiles with a specific owner request to read and encrypt site code, uploads and private environment on this Mac with administrator access and Mac approval.",
 
 		"get_operational_health":         "Read operational checks across sites, recovery, renewal and unattended monitoring. Refresh stale inventory first.",
 		"get_independence_report":        "Inspect independent releases, triggers, ownership and recovery evidence. Owner reviews are recorded on the Mac.",
@@ -72,7 +80,7 @@ func capabilityDescription(name string) string {
 		"get_recovery_report":            "Check the latest snapshot scope, key availability and restore verification. Verify environment and uploads separately.",
 		"get_observation_status":         "Read seven-day monitoring progress and the separate one-hour Harbor-offline review.",
 
-		"plan_provision":             "Prepare a deploy key, then resume with the same arguments and provisionId after repository access is available. Follow a queued deployment with get_operation and verify_project.",
+		"plan_provision":             "Select optional php and profile laravel-production-v1 for private production staging with persistent Redis, SMTP, worker and scheduler. Prepare a deploy key, then resume with the same arguments and provisionId after repository access is available. Follow a queued deployment with get_operation and verify_project.",
 		"plan_verify_backup":         "Use a snapshot from list_backups for this project with keyAvailable true. A successful test discards the temporary restore.",
 		"plan_fix":                   "Review certificate renewal testing or a due renewal. Check the operation and refreshed certificate inventory. local_backups_only requires a PostgreSQL website and changes its backup timer.",
 		"plan_rebuild":               "Use exact liveRevision and candidateRevision from a rewritten-history blocker. Requires a rehearsal and separate approval. The replacement starts with empty data.",
@@ -346,7 +354,7 @@ func parseToolArguments(name string, data json.RawMessage) (toolArgs, error) {
 	if json.Unmarshal(data, &args) != nil {
 		return args, errors.New("Check the input types in tools/list.")
 	}
-	if fields, strict := extensions[name]; strict || name == "execute_approved_operation" || name == "plan_recovery_verification" {
+	if fields, strict := extensions[name]; strict || productionAction(name) != "" || slices.Contains([]string{"plan_provision", "check_project_compatibility", "get_provision_status", "get_launch_readiness", "get_project_configuration_status", "plan_runtime_action"}, name) || name == "execute_approved_operation" || name == "plan_recovery_verification" {
 		if !strict {
 			fields = toolsList[name]
 		}

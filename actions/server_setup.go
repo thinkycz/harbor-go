@@ -95,7 +95,11 @@ func PlanSetup(ctx context.Context, s models.Server, software, zone string) (Ser
 	if _, err := time.LoadLocation(zone); err != nil {
 		return p, err
 	}
-	f, e := services.FreshProbe(ctx, s)
+	probe := services.FreshProbe
+	if software != "" {
+		probe = services.SoftwareProbe
+	}
+	f, e := probe(ctx, s)
 	if e != nil {
 		return p, e
 	}
@@ -155,7 +159,7 @@ func PlanSetup(ctx context.Context, s models.Server, software, zone string) (Ser
 			}
 			return p, nil
 		}
-	} else if !regexp.MustCompile(`^(mysql|postgresql|redis|go|go-1\.27\.5|composer|node|node-22|node-24|pnpm|yarn|yarn-modern|php8\.[0-9](-(gd|redis|pgsql|soap|gmp|ldap|imagick))?)$`).MatchString(software) {
+	} else if !regexp.MustCompile(`^(start-php8\.[0-9]-fpm|mysql|postgresql|redis|go|go-1\.27\.5|composer|node|node-22|node-24|pnpm|yarn|yarn-modern|php8\.[0-9](-(gd|redis|xml|mbstring|zip|mysql|pgsql|soap|gmp|ldap|imagick))?)$`).MatchString(software) {
 		return p, errors.New("Unsupported software selection")
 	}
 	res, e := setupRemote(ctx, s, p)
@@ -189,7 +193,12 @@ func ApplySetup(ctx context.Context, s models.Server, p ServerSetup) (message st
 	if e != nil || previous != p.previous {
 		return "", errors.New("Another setup ran. Prepare a new plan")
 	}
-	f, e := services.FreshProbe(ctx, s)
+	probe := services.SoftwareProbe
+	switch p.Software {
+	case "base", "bootstrap", "refresh", "recover", "reboot":
+		probe = services.FreshProbe
+	}
+	f, e := probe(ctx, s)
 	if e != nil || f.Boot != p.Boot || f.Port != p.Port || f.HostKeys != p.hostKeys {
 		return "", errors.New("Server changed. Prepare a new plan")
 	}

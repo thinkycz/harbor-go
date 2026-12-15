@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-    all|app|codex|bootstrap|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
+    all|app|codex|bootstrap|ubuntu-26.04|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
     *) echo 'Choose app, codex, bootstrap, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
 esac
 [[ $(uname -sm) == 'Darwin arm64' ]]
@@ -31,6 +31,29 @@ start_guest() {
         --set='.ssh.overVsock = false | .portForwards = [{"guestPortRange":[1,65535],"ignore":true}]' "template:$2"
     [[ $(limactl shell "$1" -- hostname) == "lima-$1" ]]
 }
+if [[ $1 == ubuntu-26.04 || $1 == all ]]; then
+    start_guest harbor-bootstrap ubuntu-26.04 2
+    vm=harbor-bootstrap
+    [[ $(limactl shell "$vm" -- sh -s probe < services/fresh.sh) == unsupported ]]
+    limactl shell "$vm" -- sh -s software < services/fresh.sh | xargs | grep 'ubuntu 26.04 .* prepared$'
+    limactl shell "$vm" -- sudo bash -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y redis-server nginx'
+    { sed '/^try:$/,$d' actions/remote/software.py; cat <<'PHP_TEST'
+import socket
+assert socket.gethostname() == "lima-harbor-bootstrap"
+args = {"software":"php8.5"}
+args["digest"] = setup()["digest"]
+setup()
+run("systemctl", "stop", "php8.5-fpm")
+args = {"software":"start-php8.5-fpm"}
+args["digest"] = setup()["digest"]
+setup()
+assert run("systemctl", "is-active", "nginx") == "active"
+PHP_TEST
+    } | limactl shell "$vm" -- sudo python3 -IB -
+    cat actions/remote/production.py scripts/production-fixture.py | limactl shell "$vm" -- sudo python3 -IB -
+    remove_guest "$vm"
+    if [[ $1 == ubuntu-26.04 ]]; then exit 0; fi
+fi
 check_release() {
     local vm=harbor-debian node=22 php
     case "$1" in

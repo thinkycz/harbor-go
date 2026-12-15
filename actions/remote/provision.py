@@ -101,6 +101,15 @@ def validate():
         require(
             Path("/run/php/php" + spec["php"] + "-fpm.sock").is_socket(), "Selected PHP-FPM socket missing."
         )
+    if spec.get("profile"):
+        required += ["redis-server", "openssl"]
+        needed = {"gd", "mbstring", "dom", "pdo_mysql", "zip", "redis"}
+        require(needed | {"pcntl"} <= extensions, "Check PHP CLI modules including PCNTL, GD, ZIP and Redis.")
+        fpm = run("/usr/sbin/php-fpm" + spec["php"], "-m").splitlines()
+        require(needed <= set(fpm), "Check the selected PHP-FPM extensions.")
+        require(run("systemctl", "is-active", "php"+spec["php"]+"-fpm") == "active", "Start PHP-FPM.")
+        require(re.match(r"^8\.", run("mysql", "-NBe", "SELECT VERSION()")), "MySQL 8 is required.")
+        require("Composer version 2." in run("php"+spec["php"], shutil.which("composer"), "--no-plugins", "--no-scripts", "--version"), "Install Composer 2.")
     if kind == "Laravel Go":
         if spec.get("goVersion")=="1.27.5":
             require(Path("/opt/go1.27.5/bin/go").is_file(),"Install Go 1.27.5 in Software.")
@@ -117,6 +126,8 @@ def validate():
             folder="yarn-modern" if spec.get("modernYarn") else manager
             os.environ["PATH"]="/opt/harbor/"+folder+"/bin:"+os.environ["PATH"]
         required += ["node",manager]
+        if spec.get("profile"):
+            require(tuple(map(int, run("node","-v").lstrip("v").split("."))) >= (22,12,0), "Node 22.12 or later required.")
     if spec["tls"]:
         required += ["certbot"]
         require(
@@ -253,6 +264,27 @@ def setup():
     as_user("mkdir", "-p", str(root / "releases"), str(root / "shared"))
     completed.append("Release and shared directories ready")
     service_env=""
+    preview = ""
+    if spec.get("profile"):
+        values = args["values"]
+        extra = production_values(values, spec.get("invoiceBackup"))
+        if (metadata / "preview.curl").exists():
+            require(json.loads((metadata / "preview.curl").read_text().split("=",1)[1]) == "preview:"+args["preview"],
+                    "Resume with the original preview password.")
+        preview = setup_preview(metadata, owner, args["preview"], run, write_once)
+        service_env = dedicated_redis(metadata, owner, run, write_once)
+        service_env += ("MAIL_DRIVER=smtp\nMAIL_MAILER=smtp\nQUEUE_DRIVER=redis\nQUEUE_CONNECTION=redis\n"
+                        "CACHE_STORE=redis\nSESSION_DRIVER=redis\nREDIS_QUEUE_RETRY_AFTER=360\nDB_PORT=3306\n" + extra)
+        bindir = Path("/opt/harbor/sites") / owner / "bin"
+        bindir.mkdir(parents=True, exist_ok=True)
+        for directory in (bindir, *bindir.parents):
+            require(not directory.is_symlink() and directory.stat().st_uid == 0 and not directory.stat().st_mode & 0o022,
+                    "Check ownership of the PHP runtime directory.")
+        php = bindir / "php"
+        if not php.is_symlink():
+            php.symlink_to("/usr/bin/php"+spec["php"])
+        require(php.resolve() == Path("/usr/bin/php"+spec["php"]), "PHP binding changed.")
+        completed.append("Private preview and dedicated persistent Redis prepared")
     if spec.get("mailpit") or spec.get("meilisearch"):
         install_lock=open("/run/harbor-install.lock","a")
         fcntl.flock(install_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -312,6 +344,9 @@ def setup():
                 )
             as_user("sh", "-c", 'umask 077; set -C; cat > "$1"', "sh", str(root / "shared/.env"), data=env)
             write_once(metadata / "environment", "ready")
+        elif spec.get("profile"):
+            saved = as_user("cat", str(root / "shared/.env"))
+            require(all(line in saved.splitlines() for line in service_env.splitlines()), "Resume with the original private configuration.")
         completed.append("Shared environment ready")
     settings = ""
     if proxy:
@@ -359,6 +394,7 @@ def setup():
         + str(root / "current")
         + suffix
         + ";\nindex index.html index.php;\nlocation ~ /\\.(?!well-known) { deny all; }\n"
+        + preview
         + location
         + "\n}\n"
     )
@@ -383,6 +419,7 @@ def setup():
                 "certbot",
                 "--nginx",
                 "--non-interactive",
+                *(["--redirect"] if spec.get("profile") else []),
                 "--preferred-challenges",
                 "http",
                 "--keep-until-expiring",
@@ -395,6 +432,9 @@ def setup():
                 "TLS setup incomplete. The nginx site is staged. Check DNS, Certbot and any issued "
                 "certificate before resuming this plan."
             )
+        if spec.get("profile"):
+            require(preview in site.read_text(), "Review nginx preview protection.")
+            (metadata / "site.sha256").write_text(hashlib.sha256(site.read_bytes()).hexdigest())
         write_once(metadata / "tls", "ready")
     if spec["tls"]:
         completed.append("TLS setup recorded")
@@ -404,6 +444,11 @@ def setup():
             if kind == "Laravel PHP"
             else str(root / "current/app") + " queue:work"
         )
+        if spec.get("profile"):
+            binary += " redis --timeout=300 --tries=3 --sleep=3 --max-time=3600"
+            if spec.get("workerScript"):
+                binary = "/bin/bash provision/supervisor/default.sh redis 3 3 128 300"
+            binary += "\nEnvironment=PATH=/opt/harbor/sites/"+owner+"/bin:/usr/bin:/bin\nTimeoutStopSec=330"
         for i in range(spec["workers"]):
             unit = "harbor-" + owner + "-worker-" + str(i) + ".service"
             write_once(

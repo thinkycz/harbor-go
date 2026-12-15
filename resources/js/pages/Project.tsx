@@ -1,3 +1,4 @@
+import { Production } from '../components/Production';
 import { ManagedServices } from '../components/Software';
 import DeployNow from '../components/DeployNow';
 import { HelperStatus } from '../components/SudoSession';
@@ -142,6 +143,9 @@ export default function Detail({
                         );
                     })}
                 </section>
+            )}
+            {['overview', 'services'].includes(tab) && p.settings.profile === 'laravel-production-v1' && (
+                <Production project={p} server={server} />
             )}
             {['overview', 'services'].includes(tab) && <ManagedServices project={p} server={server} />}
             {['overview', 'deployments'].includes(tab) &&

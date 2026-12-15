@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
 
 var major = regexp.MustCompile(`^v?([1-9][0-9])(?:\.[0-9]+){0,2}$`)
 var managerName = regexp.MustCompile(`^(npm|pnpm|yarn)(?:@([0-9]+)\.[0-9]+\.[0-9]+(?:\+sha[0-9]+\.[a-f0-9]+)?)?$`)
+var extensionName = regexp.MustCompile(`^ext-[a-z0-9_]{1,32}$`)
 var envKey = regexp.MustCompile(`^[A-Z][A-Z_0-9]{0,80}$`)
 var versionConstraint = regexp.MustCompile(`^[0-9vXx.*~^<>=| ,+-]{1,80}$`)
 
@@ -112,12 +114,29 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 				p.PHP = m[1]
 			}
 		}
-		if regexp.MustCompile(`^ext-[a-z0-9_]{1,32}$`).MatchString(k) {
+		if extensionName.MatchString(k) {
 			ext = append(ext, k)
 		}
 	}
 	if p.PHP == "" {
 		p.PHP = "8.4"
+	}
+	if p.Profile == ProductionProfile {
+		var lock struct {
+			Packages []struct{ Require map[string]string }
+		}
+		if raw := read("composer.lock"); raw != "" {
+			if json.Unmarshal([]byte(raw), &lock) != nil {
+				return errors.New("Invalid composer.lock")
+			}
+			for _, pkg := range lock.Packages {
+				for key := range pkg.Require {
+					if extensionName.MatchString(key) && !slices.Contains(ext, key) {
+						ext = append(ext, key)
+					}
+				}
+			}
+		}
 	}
 	sort.Strings(ext)
 	d.Requirements = append(d.Requirements, ext...)
@@ -135,6 +154,16 @@ func runtimeRequirements(d *Detection, p *models.Plan, read func(string) string)
 }
 
 func validRuntime(p models.Plan) bool {
+	if p.Health != "" && (p.Profile == "" || p.Health != "/up") {
+		return false
+	}
+	if p.Profile != "" {
+		if p.Profile != ProductionProfile || p.Kind != "Laravel PHP" || p.Environment != "production" || !p.Database || !p.TLS || p.Workers < 1 || !p.Scheduler || p.PackageManager != "npm" || !shaPattern.MatchString(p.Revision) {
+			return false
+		}
+	} else if p.WorkerScript || p.SchedulerScript || p.InvoiceBackup {
+		return false
+	}
 	if p.GoVersion != "" && (p.GoVersion != "1.27.5" || !strings.HasPrefix(p.Kind, "Laravel Go")) {
 		return false
 	}
@@ -198,6 +227,9 @@ func ProjectSoftware(p models.Project) []string {
 		if cfg[name] == "yes" {
 			tools = append(tools, name)
 		}
+	}
+	if cfg["profile"] == ProductionProfile {
+		tools = append(tools, "redis-server")
 	}
 	if p.Links.V["mysql:"+p.Owner] != "" {
 		tools = append(tools, "mysql")

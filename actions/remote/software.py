@@ -159,7 +159,7 @@ def resolve(name):
             name + "-" + x
             for x in ("cli", "fpm", "mbstring", "xml", "curl", "mysql", "sqlite3", "zip", "intl", "bcmath")
         ] + ["composer"]
-    if re.fullmatch(r"php8\.[0-9]-(?:gd|redis|pgsql|soap|gmp|ldap|imagick)", name):
+    if re.fullmatch(r"php8\.[0-9]-(?:gd|redis|xml|mbstring|zip|mysql|pgsql|soap|gmp|ldap|imagick)", name):
         return [name]
     return packages[name]
 
@@ -307,6 +307,11 @@ def setup():
         version, arm, x64 = nodes[major]
         checksum = arm if arch == "arm64" else x64
         plan = f"Node.js {version} from nodejs.org for {arch} · SHA256 {checksum}"
+    elif re.fullmatch(r"start-php8\.[0-9]-fpm", name):
+        unit = name[6:]
+        if run("systemctl", "show", "-P", "LoadState", unit) != "loaded" or run("systemctl", "show", "-P", "ActiveState", unit) != "inactive":
+            raise SetupBlocked("Refresh inventory and check the inactive PHP-FPM unit.")
+        plan = "Start " + unit + " and verify its socket without changing the default PHP version."
     elif name == "refresh":
         fresh()
         plan = "Refresh distribution package indexes"
@@ -317,19 +322,36 @@ def setup():
     else:
         check_packages()
         items = resolve(name)
+        if name.startswith("php") and "composer" in items and (Path("/usr/local/bin/composer").is_file() or shutil.which("composer")):
+            items.remove("composer")
         apt = ["apt-get", "--no-remove", "--no-install-recommends"]
         if name != "base":
             apt.append("--no-upgrade")
         cmd = ["install", *items]
-        simulation = run(*apt, "-s", *cmd)
+        try:
+            simulation = run(*apt, "-s", *cmd)
+        except subprocess.CalledProcessError:
+            raise SetupBlocked("No installable package set. Check dependencies and configured package repositories.")
+        default_php = ""
+        if name != "base" and Path("/usr/bin/php").exists():
+            default_php = str(Path("/usr/bin/php").resolve())
+            current = re.fullmatch(r"/usr/bin/php(8\.[0-9])", default_php)
+            for candidate in re.findall(r"^Inst php(8\.[0-9])-cli\b", simulation, re.M):
+                if not current or candidate > current[1]:
+                    raise SetupBlocked("Installing this PHP CLI could replace the existing system default. Review PHP alternatives first.")
+        if name.startswith("php") and any(
+                other != name[:6] for other in re.findall(r"^Inst (php8\.[0-9])-", simulation, re.M)):
+            raise SetupBlocked("Installation would modify a different PHP runtime. Review package dependencies.")
         if name == "base":
             simulation += "\n" + run(*apt, "-s", "upgrade")
         if re.search(r"^Remv |^Inst \S+ \[", simulation, re.M) and name != "base":
-            raise ValueError()
+            raise SetupBlocked("Package simulation would replace or remove installed software. Review dependencies.")
         plan = (
             "\n".join(line for line in simulation.splitlines() if line.startswith("Inst "))
             or "Packages already present"
         )
+        if default_php:
+            plan += "\nKeep the current PHP CLI at " + default_php
         if name == "base":
             plan += (
                 "\nRequire public-key SSH, disable root login after verifying administrator access and enable nginx, cron, Certbot, security updates, monitoring, time sync and UFW for SSH "
@@ -349,7 +371,13 @@ def setup():
         return dict(summary=plan, digest=digest)
     if digest != apply:
         raise SetupBlocked("The installation plan changed. Review current packages and versions again.")
-    if name == "refresh":
+    if name.startswith("start-php"):
+        progress("Start PHP service")
+        run("systemctl", "start", unit)
+        run("systemctl", "is-active", unit)
+        if not Path("/run/php", unit + ".sock").is_socket():
+            raise SetupBlocked("PHP-FPM started without the expected socket. Inspect the pool configuration.")
+    elif name == "refresh":
         progress("Refresh package indexes")
         run("apt-get", "update", "--error-on=any")
     elif name == "reboot":
@@ -375,6 +403,8 @@ def setup():
             run(*apt, "-y", "-o", "Dpkg::Options::=--force-confold", "upgrade")
         progress("Install reviewed dependencies")
         run(*apt, "-y", *cmd)
+        if default_php and str(Path("/usr/bin/php").resolve()) != default_php:
+            raise SetupBlocked("PHP default changed unexpectedly. Inspect alternatives before continuing.")
         check_packages()
         if name in ("mysql", "redis", "postgresql"):
             run(

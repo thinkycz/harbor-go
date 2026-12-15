@@ -128,6 +128,13 @@ export function Software({
                         </span>
                         <span className="text-right">
                             {t.version || t.state}
+                            {/^php8\.\d$/.test(t.name) && t.service === 'inactive' && t.unit === 'loaded' && (
+                                <InstallSoftware
+                                    server={server}
+                                    software={'start-' + t.name + '-fpm'}
+                                    label="Review starting FPM"
+                                />
+                            )}
                             {t.service && t.state === 'Installed' && <small className="block">{t.service}</small>}
                             {t.state === 'Missing' && t.available && (
                                 <small className="block">Available {t.available}</small>

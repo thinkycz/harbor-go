@@ -73,6 +73,8 @@ def runtime_path():
     if manager in ("pnpm","yarn"):
         folder="yarn-modern" if project["settings"].get("modernYarn")=="yes" else manager
         path="/opt/harbor/"+folder+"/bin:"+path
+    if project["settings"].get("profile"):
+        path="/opt/harbor/sites/"+owner+"/bin:"+path
     return path
 
 def check_runtime():
@@ -192,6 +194,12 @@ def verify(port=None):
         "Host: " + domain,
         url,
     ]
+    if project["settings"].get("profile"):
+        key = project["settings"]["provision"]
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError()
+        if (Path("/etc/nginx/harbor") / (owner+".access")).read_text():
+            args[2:2] = ["--config", "/var/lib/harbor/projects/"+key+"/preview.curl"]
     for _ in range(10):
         check = subprocess.run(args, capture_output=True, text=True)
         if check.returncode == 0 and check.stdout.startswith("2"):
@@ -609,6 +617,8 @@ try:
     if cfg.get("scheduler") == "yes" and not prior:
         command = "php" + cfg["php"] + " artisan" if project["kind"] == "Laravel PHP" else "./app"
         entry = "* * * * * cd " + str(current) + " && " + command + " schedule:run"
+        if project["settings"].get("schedulerScript") == "yes":
+            entry = "* * * * * cd " + str(current) + " && PATH=/opt/harbor/sites/"+owner+"/bin:/usr/bin:/bin /bin/bash provision/crontab/scheduler.sh"
         old = subprocess.run(["crontab", "-u", owner, "-l"], capture_output=True, text=True)
         if old.returncode and "no crontab for" not in old.stderr:
             raise ValueError()

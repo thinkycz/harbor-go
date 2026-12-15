@@ -79,8 +79,14 @@ def runtime_inventory(items):
             package = name + "-fpm"
             units[name] = package
             item["fpm"] = "yes" if Path("/run/php/" + package + ".sock").is_socket() else "no"
-            directory = Path("/etc/php") / name[3:] / "cli/conf.d"
-            item["extensions"] = ",".join(sorted(re.sub(r"^\d+-", "", f.stem) for f in directory.glob("*.ini")))
+            try:
+                item["unit"] = run("systemctl", "show", "-P", "LoadState", package).strip()
+                for key, binary in (("extensions", "/usr/bin/"+name), ("fpmExtensions", "/usr/sbin/php-fpm"+name[3:])):
+                    modules = run(binary, "-m").lower().splitlines() if Path(binary).exists() else []
+                    item[key] = ",".join(sorted(set(x for x in modules if re.fullmatch("[a-z0-9_]+", x))))
+                item["modulesChecked"] = "yes"
+            except (OSError, subprocess.SubprocessError):
+                item["modulesChecked"] = "no"
         if name in units:
             active = subprocess.run(["systemctl", "is-active", units[name]], capture_output=True, text=True, timeout=4)
             item["service"] = active.stdout.strip() or "unknown"
@@ -151,6 +157,14 @@ def runtime_tools():
                 package = run("dpkg-query", "-S", str(Path(binary).resolve())).split(":", 1)[0]
                 version = run("dpkg-query", "-W", "-f=${Version}", package)
             except (subprocess.CalledProcessError, FileNotFoundError):
+                pass
+        if binary and tool in ("npm","composer","node"):
+            try:
+                flags = ["--no-plugins", "--no-scripts"] if tool == "composer" else []
+                match = re.search(r"\b(\d+\.\d+\.\d+)", run(binary, *flags, "--version").lstrip("v"))
+                if match:
+                    version = match[1]
+            except (OSError, subprocess.SubprocessError):
                 pass
         yield dict(name=tool, state="Installed" if binary else "Missing", path=binary or "", version=version)
 

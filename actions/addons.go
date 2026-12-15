@@ -69,6 +69,19 @@ func ServiceAction(ctx context.Context, s models.Server, p models.Project, name,
 
 func ServiceInstallReview(spec models.Plan) string {
 	var text string
+	if spec.Profile == ProductionProfile {
+		text += "\nStage privately behind HTTPS authentication. Create a dedicated MySQL database and persistent authenticated Redis instance. Collect SMTP and preview credentials only in native dialogs. Public launch requires a separate approval."
+		if spec.InvoiceBackup {
+			text += "\nProvide the independently retained backup key and mounted mirror directory."
+		}
+		if spec.WorkerScript {
+			text += "\nRun provision/supervisor/default.sh as the site account with Redis and a 300-second timeout."
+		}
+		if spec.SchedulerScript {
+			text += "\nRun provision/crontab/scheduler.sh every minute as the site account."
+		}
+		text += "\nBuild as the site account, then run one controlled migration step.\n" + productionBuild(spec) + "\nphp" + spec.PHP + " artisan migrate --force"
+	}
 	if spec.Mailpit {
 		text += "\nInstall verified Mailpit v1.35.1 from GitHub with private authenticated SMTP and inbox."
 	}

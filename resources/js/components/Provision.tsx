@@ -19,6 +19,11 @@ function defaults(serverId: number) {
         branch: 'main',
         revision: '',
         php: '8.4',
+        profile: '',
+        health: '',
+        workerScript: false,
+        schedulerScript: false,
+        invoiceBackup: false,
         output: '',
         sqlite: false,
         workers: 0,
@@ -80,6 +85,8 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
             }>('/servers/' + spec.serverId + '/detect', {
                 path: directory,
                 environment: refresh ? spec.environment : '',
+                php: refresh && spec.kind === 'Laravel PHP' ? spec.php : '',
+                profile: refresh ? spec.profile : '',
             });
             compare(d.compatibility ?? []);
             setMissingKeys(d.missingKeys ?? []);
@@ -99,7 +106,12 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                     ...spec,
                     node: d.spec.node || '',
                     goVersion: d.spec.goVersion || '',
-                    php: spec.php,
+                    php: d.spec.php || spec.php,
+                    profile: d.spec.profile || '',
+                    health: d.spec.health || '',
+                    workerScript: !!d.spec.workerScript,
+                    schedulerScript: !!d.spec.schedulerScript,
+                    invoiceBackup: !!d.spec.invoiceBackup,
                 });
             } else
                 set({
@@ -147,6 +159,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
             if ('webkit' in window) await unlock(spec.serverId);
             const res = await postLocal<Result>('/servers/' + spec.serverId + '/provisions', {
                 spec,
+                path: directory,
                 id: plan?.id ?? 0,
                 phase,
                 confirm: phase !== 'check',
@@ -293,7 +306,11 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                         spec.revision &&
                         (!requirements.length ||
                             requirements.some(
-                                (r) => r.state === 'blocked' || r.state === 'missing' || r.name === 'Inventory',
+                                (r) =>
+                                    r.state === 'blocked' ||
+                                    r.state === 'missing' ||
+                                    r.name === 'Inventory' ||
+                                    (!!spec.profile && r.state === 'unverified'),
                             ))
                     ) {
                         explain('Resolve outstanding requirements and check again before continuing.');
@@ -373,6 +390,10 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                         set({
                                             ...spec,
                                             kind: e.target.value,
+                                            profile: '',
+                                            workerScript: false,
+                                            schedulerScript: false,
+                                            invoiceBackup: false,
                                             environment: e.target.value === 'Laravel PHP' ? 'production' : '',
                                             mailpit: false,
                                             meilisearch: false,
@@ -429,6 +450,10 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                                 set({
                                                     ...spec,
                                                     environment: e.target.value,
+                                                    profile: '',
+                                                    workerScript: false,
+                                                    schedulerScript: false,
+                                                    invoiceBackup: false,
                                                     mailpit: e.target.value !== 'production',
                                                     meilisearch: false,
                                                     database: true,
@@ -440,6 +465,37 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                             ))}
                                         </select>
                                     </label>
+                                    {spec.environment === 'production' && spec.revision && directory && (
+                                        <label className="col-span-full">
+                                            <span className="flex items-center gap-2">
+                                                <input
+                                                    type="checkbox"
+                                                    className="w-4"
+                                                    checked={!!spec.profile}
+                                                    onChange={(e) => {
+                                                        compare([]);
+                                                        set({
+                                                            ...spec,
+                                                            profile: e.target.checked ? 'laravel-production-v1' : '',
+                                                            database: true,
+                                                            tls: true,
+                                                            scheduler: e.target.checked,
+                                                            workers: e.target.checked ? 1 : 0,
+                                                            workerScript: false,
+                                                            schedulerScript: false,
+                                                            invoiceBackup: false,
+                                                        });
+                                                    }}
+                                                />
+                                                Stage privately before public launch
+                                            </span>
+                                            <small>
+                                                Requires MySQL 8, dedicated Redis, SMTP, npm, a queue worker and a
+                                                scheduler. Choose PHP 8.3 for EasyInvoice. Credentials stay in native
+                                                dialogs.
+                                            </small>
+                                        </label>
+                                    )}
                                     {['development', 'staging'].includes(spec.environment) && (
                                         <>
                                             {toggle('mailpit', 'Capture outgoing mail with Mailpit')}
@@ -449,14 +505,24 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                             </p>
                                         </>
                                     )}
-                                    {(!spec.environment || spec.environment === 'production') &&
+                                    {!spec.profile &&
+                                        (!spec.environment || spec.environment === 'production') &&
                                         toggle('database', 'Create MySQL database')}
                                 </>
                             )}
                             {laravel && (
                                 <>
-                                    {number('workers', 'Queue workers (0 disables)', 0, 16)}
-                                    {toggle('scheduler', 'Enable scheduler')}
+                                    {number(
+                                        'workers',
+                                        spec.profile ? 'Redis workers' : 'Queue workers (0 disables)',
+                                        spec.profile ? 1 : 0,
+                                        16,
+                                    )}
+                                    {spec.profile ? (
+                                        <p>Schedule every minute · 300 second worker timeout</p>
+                                    ) : (
+                                        toggle('scheduler', 'Enable scheduler')
+                                    )}
                                 </>
                             )}
                             {spec.kind === 'Next.js' && toggle('static', 'Static export')}
@@ -494,7 +560,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                         <InstallSoftware
                                             server={selected}
                                             software={item.install}
-                                            label={'Review ' + item.install}
+                                            label={'Review ' + item.install.replace('start-', 'starting ')}
                                         />
                                     ) : (
                                         <span>{item.state}</span>
@@ -537,7 +603,7 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                     {step === 5 && (
                         <>
                             {field('domain', 'Domain', 'example.com')}
-                            {!postgres && toggle('tls', 'Request a TLS certificate')}
+                            {!postgres && !spec.profile && toggle('tls', 'Request a TLS certificate')}
                             <div className="col-span-full space-y-2">
                                 <strong>Configuration</strong>
                                 <p>
@@ -549,6 +615,15 @@ export default function Provision({ servers, plans }: { servers: Machine[]; plan
                                     <p>
                                         Harbor generates the application key and managed credentials. Debug mode stays
                                         off.
+                                    </p>
+                                )}
+                                {spec.profile && (
+                                    <p>
+                                        Harbor will request SMTP settings and a password for the preview user on this
+                                        Mac.{' '}
+                                        {spec.invoiceBackup && 'Prepare your backup encryption key and mounted mirror.'}{' '}
+                                        {spec.workerScript && 'Worker uses provision/supervisor/default.sh.'}{' '}
+                                        {spec.schedulerScript && 'Scheduler uses provision/crontab/scheduler.sh.'}
                                     </p>
                                 )}
                                 {missingKeys.length > 0 && (

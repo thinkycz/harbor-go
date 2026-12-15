@@ -19,6 +19,7 @@ type request struct {
 	ID      int64       `json:"id"`
 	Spec    models.Plan `json:"spec"`
 	Confirm bool        `json:"confirm"`
+	Path    string      `json:"path"`
 }
 
 func Store(r *web.Request) *web.Response {
@@ -43,6 +44,12 @@ func Store(r *web.Request) *web.Response {
 				return nil, err
 			}
 			spec = draft.Spec.V
+		}
+		if spec.Profile != "" && form.ID == 0 {
+			d, e := actions.DetectSelected(ctx, form.Path, server, spec.Domain, spec.Environment, spec.PHP, spec.Profile)
+			if e != nil || d.CompatibilityStatus() != "ready" || d.Spec.Revision != spec.Revision || d.Spec.Repo != spec.Repo || d.Spec.Branch != spec.Branch || d.Spec.Health != spec.Health || d.Spec.WorkerScript != spec.WorkerScript || d.Spec.SchedulerScript != spec.SchedulerScript || d.Spec.InvoiceBackup != spec.InvoiceBackup || d.Spec.Node != spec.Node {
+				return actions.Preparation{Message: "Review checkout, production profile and software again."}, nil
+			}
 		}
 		if form.Phase != "check" && (os.Getenv("HARBOR_DESKTOP") == "1" || spec.Mailpit || spec.Meilisearch || spec.Environment != "") {
 			spec.Repo = actions.Repository(spec.Repo)
@@ -81,11 +88,13 @@ func Detect(r *web.Request) *web.Response {
 	form, err := r.Validate[struct {
 		Path        string `json:"path"`
 		Environment string `json:"environment"`
+		PHP         string `json:"php"`
+		Profile     string `json:"profile"`
 	}]()
 	if err != nil {
 		return web.Fail(err)
 	}
-	d, err := actions.DetectCompatible(r, form.Path, s, "", form.Environment)
+	d, err := actions.DetectSelected(r, form.Path, s, "", form.Environment, form.PHP, form.Profile)
 	if err != nil {
 		return web.Abort(422)
 	}
