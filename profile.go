@@ -23,7 +23,7 @@ func runtimeDirectory(config string) (string, error) {
 			if err := os.Mkdir(dir, 0700); err != nil {
 				return "", errors.New("cannot create a new live profile here")
 			}
-			return dir, nil
+			return dir, os.Setenv("HARBOR_DATA_DIR", dir)
 		}
 		if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
 			return "", errors.New("existing Harbor directory required")
@@ -37,7 +37,7 @@ func runtimeDirectory(config string) (string, error) {
 				return "", errors.New("existing Harbor profile required")
 			}
 		}
-		return dir, nil
+		return dir, os.Setenv("HARBOR_DATA_DIR", dir)
 	}
 	if err := os.Setenv("HARBOR_MODE", "lab"); err != nil {
 		return "", err

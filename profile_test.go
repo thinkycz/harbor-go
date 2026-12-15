@@ -56,6 +56,9 @@ func TestLiveProfileRequiresExistingHarbor(t *testing.T) {
 	if actual, err := runtimeDirectory(root); err != nil || actual != dir {
 		t.Fatal(actual, err)
 	}
+	if os.Getenv("HARBOR_DATA_DIR") != dir {
+		t.Fatal("live readiness cannot read desktop lifecycle intervals")
+	}
 	t.Setenv("HARBOR_DATA_DIR", filepath.Join(root, "Harbor Dev"))
 	if _, err := runtimeDirectory(root); err == nil {
 		t.Fatal("accepted profile override")
@@ -82,6 +85,9 @@ func TestNewLiveProfileRequiresDesktopConsentAndAbsentDirectory(t *testing.T) {
 	dir, err := runtimeDirectory(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("HARBOR_DATA_DIR") != dir {
+		t.Fatal("new desktop profile unavailable to readiness")
 	}
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
 		t.Fatal(st, err)
