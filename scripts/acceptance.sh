@@ -37,7 +37,7 @@ if [[ $1 == ubuntu-26.04 || $1 == all ]]; then
     [[ $(limactl shell "$vm" -- sh -s probe < services/fresh.sh) == unsupported ]]
     limactl shell "$vm" -- sh -s software < services/fresh.sh | xargs | grep 'ubuntu 26.04 .* prepared$'
     limactl shell "$vm" -- sudo bash -ec 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y redis-server nginx'
-    { sed '/^try:$/,$d' actions/remote/software.py; cat <<'PHP_TEST'
+    { sed '/^try:$/,$d' actions/remote/software.py; cat scripts/php-solver-fixture.py; cat <<'PHP_TEST'
 import socket
 assert socket.gethostname() == "lima-harbor-bootstrap"
 args = {"software":"php8.5"}

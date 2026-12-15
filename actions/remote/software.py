@@ -217,6 +217,32 @@ def php_build_update(target, package, change):
     return True
 
 
+def php_preferences(target, installed):
+    excluded = ["apache2*", "libapache2-*"]
+    excluded.extend(f"php8.{i}*" for i in range(10) if f"php8.{i}" != target)
+    rules = []
+    for package, version in re.findall(r"^(php-common|php-json) installed (\S+)$", installed, re.M):
+        rules.append(f"Package: {package}\nPin: version {version}\nPin-Priority: 1000")
+        excluded.append(package)
+    rules.append("Package: " + " ".join(excluded) + "\nPin: version *\nPin-Priority: -1")
+    return "\n\n".join(rules) + "\n"
+
+
+def install_packages(apt, flag, cmd, preferences):
+    if not preferences:
+        return run(*apt, flag, *cmd)
+    import tempfile
+
+    # APT still reads preferences.d. Preserve its main preferences file too.
+    with tempfile.NamedTemporaryFile() as temporary:
+        original = Path("/etc/apt/preferences")
+        if original.is_file():
+            temporary.write(original.read_bytes() + b"\n\n")
+        temporary.write(preferences.encode())
+        temporary.flush()
+        return run(*apt, "-o", "Dir::Etc::preferences=" + temporary.name, flag, *cmd)
+
+
 def check_install(simulation, target, default, pinned):
     current = Path(default).name
     for line in simulation.splitlines():
@@ -226,6 +252,8 @@ def check_install(simulation, target, default, pinned):
             continue
         _, package, change = line.split(maxsplit=2)
         package = package.partition(":")[0]
+        if target and package.startswith(("apache2", "libapache2-")):
+            raise SetupBlocked("Installation would add Apache. Check PHP-FPM dependencies.")
         runtime = package.partition("-")[0]
         if re.fullmatch(r"php\d+\.\d+", runtime):
             if target and runtime != target:
@@ -412,9 +440,15 @@ def setup():
         if name != "base" and not (pinned and target != Path(default_php).name):
             apt.append("--no-upgrade")
         cmd = ["install", *items]
+        preferences = ""
+        if target:
+            installed = run("dpkg-query", "-W", "-f=${Package} ${db:Status-Status} ${Version}\n")
+            preferences = php_preferences(target, installed)
         try:
-            simulation = run(*apt, "-s", *cmd)
+            simulation = install_packages(apt, "-s", cmd, preferences)
         except subprocess.CalledProcessError:
+            if target:
+                raise SetupBlocked(f"No compatible {target} package set without Apache, another PHP runtime or shared PHP upgrades. Check configured repositories for matching builds.")
             raise SetupBlocked("No installable package set. Check dependencies and configured package repositories.")
         if name == "base":
             simulation += "\n" + run(*apt, "-s", "upgrade")
@@ -426,6 +460,8 @@ def setup():
             "\n".join(line for line in simulation.splitlines() if line.startswith("Inst "))
             or "Packages already present"
         )
+        if preferences:
+            plan += "\nUse only " + target + " without Apache or shared PHP upgrades."
         if default_php:
             plan += "\nKeep the current PHP CLI at " + default_php
             if pinned:
@@ -489,7 +525,7 @@ def setup():
         if target:
             os.environ["NEEDRESTART_MODE"] = "l"
         try:
-            run(*apt, "-y", *cmd)
+            install_packages(apt, "-y", cmd, preferences)
         finally:
             if default_php and (str(Path("/usr/bin/php").resolve()) != default_php
                                 or pinned and not manual_php(default_php)):

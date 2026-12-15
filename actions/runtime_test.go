@@ -150,6 +150,9 @@ def blocked(line, pinned=True):
     raise AssertionError(line)
 blocked(new, False)
 blocked(upgrade, False)
+blocked("Inst php8.6-cli (8.6.1 [arm64])")
+blocked("Inst apache2-bin (2.4.1 [arm64])")
+blocked("Inst libapache2-mod-php8.5 (8.5.13 [arm64])")
 blocked("Inst php8.4-xml (8.4.28 [arm64])")
 blocked("Remv php8.4-cli [8.4.28]")
 blocked(upgrade.replace("php8.5-cli", "php-common"))
@@ -172,6 +175,8 @@ def run(*cmd):
     global mode
     if cmd[0] == "dpkg":
         return "arm64" if cmd[1] == "--print-architecture" else ""
+    if cmd[0] == "dpkg-query":
+        return "php-common installed 2:99\nphp-json installed 2:8.4\nphp8.4-cli installed 8.4.28"
     if cmd[:2] == ("update-alternatives","--query"):
         return "\n".join(["Name: php-fpm.sock","Link: " + fpm_link,"Status: " + mode,
                           "Value: " + pool,"Alternative: " + pool])
@@ -180,6 +185,11 @@ def run(*cmd):
         mode = "manual"
         return ""
     if cmd[0] == "apt-get":
+        policy = Path(cmd[cmd.index("-o")+1].split("=",1)[1]).read_text()
+        assert "Package: php-common\nPin: version 2:99\n" in policy
+        assert "Package: php-json\nPin: version 2:8.4\n" in policy
+        assert "php8.6*" in policy and "php8.5*" not in policy
+        assert "apache2*" in policy and "libapache2-*" in policy
         if "-s" in cmd:
             return "Inst php8.5-fpm (8.5.13 [arm64])"
         events.append("install")
