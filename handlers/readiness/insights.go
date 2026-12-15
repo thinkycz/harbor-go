@@ -60,8 +60,9 @@ func (r *Report) analyze(s models.Server, rows []models.Observation, inv map[str
 				msg = "Backup folder unavailable."
 			case b.Latest == nil:
 				msg = "No local archive."
-			case b.Failed:msg="The most recent restore test failed. Review Activity before retrying."
- case !b.Key:
+			case b.Failed:
+				msg = "The most recent restore test failed. Review Activity before retrying."
+			case !b.Key:
 				msg = "Recovery key unavailable."
 			}
 			x.Attention = append(x.Attention, Finding{b.Domain, msg, "Review backups", base + "/backups"})
@@ -82,8 +83,14 @@ func (r *Report) analyze(s models.Server, rows []models.Observation, inv map[str
 			switch c.Key {
 			case "database":
 				x.Attention = append(x.Attention, Finding{g.Name, "Database permissions need verification for this release.", "Review permissions", url + "?tab=databases"})
-			case "recovery", "resources", "independent":
-				x.Maintenance = append(x.Maintenance, Finding{g.Name, c.Label + " · " + c.Detail, "Review evidence", health})
+			case "recovery":
+				x.Maintenance = append(x.Maintenance, Finding{g.Name, c.Detail, "Review releases", url + "?tab=deployments"})
+			case "resources":
+				if !slices.ContainsFunc(g.Checks, func(check Check) bool { return check.Key == "database" && !check.Passed }) {
+					x.Maintenance = append(x.Maintenance, Finding{g.Name, "Check persistent storage, workers and scheduled tasks for the current release.", "Review services", url + "?tab=services"})
+				}
+			case "independent":
+				x.Maintenance = append(x.Maintenance, Finding{g.Name, "Check whether another system can deploy this site automatically.", "Review evidence", health})
 			case "monitor", "serviceCoverage":
 				x.Attention = append(x.Attention, Finding{g.Name, c.Detail, "Compare monitoring", base + "?tab=monitoring"})
 			}

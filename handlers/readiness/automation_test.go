@@ -114,3 +114,26 @@ func TestPrivateEvidenceDoesNotReplaceDatabaseOrProveBoot(t *testing.T) {
 		t.Fatal("missing key marked verified")
 	}
 }
+
+func TestPendingReviewsDoNotClaimSuccess(t *testing.T) {
+	now := time.Now()
+	g := Group{ID: 5, Name: "Shop", Scope: "site"}
+	g.review("recovery", "Rollback and shared files verified", "release", nil, now)
+	g.review("resources", "Application data, workers and schedules verified", "current", []models.HandoverCheck{{ProjectID: 5, Criterion: "resources", Scope: "old", Reference: "Runtime verified", CreatedAt: now}}, now)
+	for _, c := range g.Checks {
+		if c.Passed || strings.Contains(c.Label, "verified") {
+			t.Fatal(c)
+		}
+	}
+	r := Report{Groups: []Group{g}}
+	r.analyze(models.Server{}, nil, nil, nil, now)
+	if len(r.Insights.Maintenance) != 2 || r.Insights.Maintenance[0].URL != "/projects/5?tab=deployments" || strings.Contains(r.Insights.Maintenance[1].Detail, "Runtime verified") {
+		t.Fatal(r.Insights)
+	}
+	g.add("database", "Database permissions", false, "Review")
+	r = Report{Groups: []Group{g}}
+	r.analyze(models.Server{}, nil, nil, nil, now)
+	if len(r.Insights.Attention) != 1 || len(r.Insights.Maintenance) != 1 || r.Insights.Attention[0].URL != "/projects/5?tab=databases" {
+		t.Fatal(r.Insights)
+	}
+}

@@ -73,6 +73,11 @@ func (g *Group) review(key, label, expected string, records []models.HandoverChe
 		}
 		break
 	}
+	if !c.Passed {
+		for _, suffix := range []string{" verified", " tested", " reviewed"} {
+			c.Label = strings.TrimSuffix(c.Label, suffix)
+		}
+	}
 	g.Checks = append(g.Checks, c)
 }
 func scope(v ...any) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintln(v...)))) }
