@@ -73,14 +73,46 @@ def verify_rebuild_storage(schema, source, target, record):
                     "Retained storage changed")
 
 
-def check_storage_pair():
-    schema = rebuilt or switch_schema
+def storage_receipt(schema):
     require(re.fullmatch("hbnew[a-f0-9]{16}", schema), "Unknown isolated database")
     receipt = VAULT / (identity(str(root), schema) + ".json")
     require(receipt.resolve(strict=True) == receipt and receipt.is_file() and not receipt.stat().st_uid
             and not receipt.stat().st_mode & 0o077, "Unsafe receipt")
+    return json.loads(receipt.read_text())
+
+
+def rollback_storage_pin(record, legacy):
+    require(rebuilt == cfg["runtimeSchema"] and switch_schema and switch_schema != rebuilt
+            and args["rollback"] == str(candidate) and prior != candidate
+            and (root/"current").is_symlink() and (root/"current").resolve(strict=True) == prior,
+            "Release pair changed")
+    for release in (prior, candidate):
+        require(release.parent == root/"releases" and release.resolve(strict=True) == release
+                and release.is_dir() and release.owner() == owner, "Invalid release")
+    key = identity(str(root), rebuilt)
+    require(record["runtime"][0] == key and record["migration"][0] == key+"_ddl", "Wrong account")
+    binding = dict(root=str(root), owner=owner, revision=cfg["sourceRevision"],
+                   previousRevision=cfg["switchRevision"], legacyRebuild=legacy and "previousSchema" not in record)
+    if "previousSchema" not in record:
+        require(cfg["legacyAnchor"] == str(candidate), "Unexpected retained release")
+    storage, previous = verified_storage_pair(record, binding, rebuilt, switch_schema, lambda _: None)
+    # Normalize in memory only. Never upgrade or replace a historical receipt.
+    verify_rebuild_storage(rebuilt, rebuilt, switch_schema,
+                           dict(record, storage=storage, previousStorage=previous, previousSchema=switch_schema))
+    payload = [binding, str(prior), str(candidate), rebuilt, switch_schema, storage, previous,
+               "previousSchema" in record]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def check_storage_pair():
+    if cfg.get("storagePin"):
+        # A missing mapping is accepted only with the matching history-backed plan.
+        require(rollback_storage_pin(storage_receipt(rebuilt), True) == cfg["storagePin"],
+                "Reviewed storage changed")
+        return
+    schema = rebuilt or switch_schema
     verify_rebuild_storage(schema, cfg["runtimeSchema"], switch_schema or cfg["runtimeSchema"],
-                           json.loads(receipt.read_text()))
+                           storage_receipt(schema))
 
 
 def rebuild_database(schema, recipe):

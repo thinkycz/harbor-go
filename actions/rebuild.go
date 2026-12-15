@@ -2,6 +2,8 @@ package actions
 
 import (
 	"app/models"
+	"app/ops"
+	"app/services"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -114,7 +116,11 @@ func (plan ReleasePlan) SwitchSummary() string {
 		return "\nSwitch traffic to a new empty MySQL database " + plan.NewSchema + " and private storage after backup and verification. Existing accounts and content will disappear from the website. No data will be imported. Rollback restores the old release and its database together.\nLive " + plan.Live + "\nRehearsal " + plan.Scope[:16]
 	}
 	if plan.SwitchSchema != "" {
-		return "\nSwitch back to the retained database " + plan.SwitchSchema + " with its release. Newer writes stay on the other database."
+		detail := "\nTarget revision " + plan.SwitchRevision
+		if plan.StoragePin != "" {
+			detail += "\nVerified retained storage pairing " + plan.StoragePin[:16]
+		}
+		return detail + "\nSwitch back to the retained database " + plan.SwitchSchema + " with its release. Newer writes stay on the other database."
 	}
 	return ""
 }
@@ -132,3 +138,65 @@ func saveBinding(ctx context.Context, s models.Server, p models.Project) error {
 	review := models.ProjectReview{ProjectID: p.ID, ServerID: s.ID, Area: "database", Scope: models.ReviewScope(s, p), State: "verified", DatabaseName: schema, Runtime: runtime, Migration: runtime + "_ddl"}
 	return model.Create(ctx, &review)
 }
+
+// Earlier rebuilds verified both database logins but did not record the storage pair.
+// Only accept that format when the two successful deployments agree on the source.
+func LegacyRebuild(ctx context.Context, p models.Project, d models.Deployment) bool {
+	cfg := d.Settings.V
+	if cfg["sourceSchema"] == "" || cfg["sourceSchema"] != cfg["runtimeSchema"] || cfg["switchSchema"] == "" ||
+		cfg["switchSchema"] != p.Settings.V["rebuildSchema"] || d.Previous == "" || d.Previous != p.Settings.V["legacyAnchor"] {
+		return false
+	}
+	prior, err := model.Query[models.Deployment]().WhereEq("project_id", p.ID).WhereEq("status", "success").WhereEq("candidate", d.Previous).OrderByDesc("id").First(ctx)
+	if err != nil || prior.ID >= d.ID || prior.Revision == "" || prior.Revision != cfg["sourceRevision"] {
+		return false
+	}
+	op, err := model.Find[models.Operation](ctx, d.OperationID)
+	if err != nil || op.Status != "success" || op.ServerID != p.ServerID {
+		return false
+	}
+	verified := false
+	for _, step := range op.Steps.V {
+		switch step.Name {
+		case "Verify retained storage and database pairing":
+			return false
+		case "Verify runtime database identity":
+			verified = step.Status == "success"
+		}
+	}
+	return verified
+}
+
+// Run only the storage check, without loading the activation script.
+func verifyRollbackStorage(ctx context.Context, s models.Server, p models.Project, last models.Deployment, plan ReleasePlan) (string, error) {
+	if services.From(ctx).Administrator.Status(s) != "unlocked" {
+		return "", services.ErrLocked
+	}
+	db, err := ops.Assets.ReadFile("database.py")
+	if err != nil {
+		return "", err
+	}
+	input := map[string]any{
+		"root": p.Root, "owner": p.Owner, "current": last.Candidate, "rollback": plan.Target,
+		"schema": p.Settings.V["rebuildSchema"], "target": plan.SwitchSchema,
+		"sourceRevision": plan.Live, "switchRevision": plan.SwitchRevision,
+		"legacyAnchor": p.Settings.V["legacyAnchor"], "legacy": LegacyRebuild(ctx, p, last),
+	}
+	var pin string
+	services.Stage(ctx, "Verify retained database and storage pairing")
+	if err := privileged(ctx, s, string(db)+"\n"+rebuildRunner+"\n"+storagePreflight, input, &pin); err != nil {
+		return "", fmt.Errorf("verify retained storage pairing: %w", err)
+	}
+	if len(pin) != 64 || !shaPattern.MatchString(pin) {
+		return "", checkFailure("rollback")
+	}
+	return pin, nil
+}
+
+const storagePreflight = `
+root, owner = Path(args["root"]), args["owner"]
+prior, candidate = Path(args["current"]), Path(args["rollback"])
+rebuilt, switch_schema = args["schema"], args["target"]
+cfg = dict(args, runtimeSchema=rebuilt)
+print(json.dumps(rollback_storage_pin(storage_receipt(rebuilt), args["legacy"])))
+`

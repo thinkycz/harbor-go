@@ -30,7 +30,7 @@ func PrepareDatabaseCheck(ctx context.Context, s models.Server, p models.Project
 	if err != nil || d.Status != "success" || d.Candidate == "" || !managed && d.Previous == "" || d.Candidate != p.Settings.V["current"] {
 		return DatabaseCheck{}, errors.New("Refresh inventory and check the current and previous releases before verifying access.")
 	}
-	legacy := legacyRebuild(ctx, p, d)
+	legacy := actions.LegacyRebuild(ctx, p, d)
 	scope := "Check runtime access, migration account lock and both releases."
 	if legacy {
 		scope += " For older receipts, corroborate the source against deployment history and both storage directories."
@@ -87,32 +87,4 @@ func runDatabaseCheck(ctx context.Context, s models.Server, check DatabaseCheck)
 		review = reviews[0]
 	}
 	return task.saveDatabase(ctx, s, check.target.Project, review, err)
-}
-
-// Earlier rebuilds verified both database logins but did not record the storage pair.
-// Only accept that format when the two successful deployments agree on the source.
-func legacyRebuild(ctx context.Context, p models.Project, d models.Deployment) bool {
-	cfg := d.Settings.V
-	if cfg["sourceSchema"] == "" || cfg["sourceSchema"] != cfg["runtimeSchema"] || cfg["switchSchema"] == "" ||
-		cfg["switchSchema"] != p.Settings.V["rebuildSchema"] || d.Previous == "" || d.Previous != p.Settings.V["legacyAnchor"] {
-		return false
-	}
-	prior, err := model.Query[models.Deployment]().WhereEq("project_id", p.ID).WhereEq("status", "success").WhereEq("candidate", d.Previous).OrderByDesc("id").First(ctx)
-	if err != nil || prior.ID >= d.ID || prior.Revision == "" || prior.Revision != cfg["sourceRevision"] {
-		return false
-	}
-	op, err := model.Find[models.Operation](ctx, d.OperationID)
-	if err != nil || op.Status != "success" || op.ServerID != p.ServerID {
-		return false
-	}
-	verified := false
-	for _, step := range op.Steps.V {
-		switch step.Name {
-		case "Verify retained storage and database pairing":
-			return false
-		case "Verify runtime database identity":
-			verified = step.Status == "success"
-		}
-	}
-	return verified
 }

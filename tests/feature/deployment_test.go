@@ -237,7 +237,9 @@ func TestRebuildPairsDatabaseWithActiveRelease(t *testing.T) {
 		target, previous, active, rev := "", old, newPath, newRev
 		if i == 1 {
 			plan, e := actions.PrepareRelease(ctx, p, true)
-			must(e)
+			if !errors.Is(e, services.ErrLocked) || plan.StoragePin != "" || plan.Scope != "" {
+				t.Fatal("cannot approve a database switch without inspecting storage", e)
+			}
 			if plan.Target != old || plan.SwitchSchema != "legacy" || plan.SwitchRevision != oldRev || plan.Live != newRev {
 				t.Fatal("lost rollback pairing")
 			}

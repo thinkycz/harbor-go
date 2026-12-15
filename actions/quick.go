@@ -17,10 +17,10 @@ import (
 )
 
 type ReleasePlan struct {
-	Initial                                                  bool
-	Live, Blueprint, NewSchema, SwitchSchema, SwitchRevision string
-	ProjectID                                                int64
-	Revision, Target, Scope, Migrations                      string
+	Initial                                                              bool
+	Live, Blueprint, NewSchema, SwitchSchema, SwitchRevision, StoragePin string
+	ProjectID                                                            int64
+	Revision, Target, Scope, Migrations                                  string
 }
 
 var shaPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
@@ -115,8 +115,17 @@ func PrepareRelease(ctx context.Context, p models.Project, rollback bool) (Relea
 		plan.SwitchSchema = last.Settings.V["sourceSchema"]
 		plan.SwitchRevision = last.Settings.V["sourceRevision"]
 		plan.Live = last.Revision
+		if cfg["rebuildSchema"] == review.DatabaseName && cfg["rebuildSchema"] != "" {
+			if runtimeFor(p.Root, review.DatabaseName) != review.Runtime {
+				return plan, DatabaseCheckRequired()
+			}
+			plan.StoragePin, err = verifyRollbackStorage(ctx, s, p, last, plan)
+			if err != nil {
+				return plan, err
+			}
+		}
 	}
-	plan.Scope = models.PlanDigest(s, p, []any{plan.Migrations, plan.Revision, plan.Target, review.ID, last.ID})
+	plan.Scope = models.PlanDigest(s, p, []any{plan.Migrations, plan.Revision, plan.Target, review.ID, last.ID, plan.StoragePin})
 	return plan, nil
 }
 
@@ -147,6 +156,7 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 		settings["initial"] = "yes"
 	}
 	delete(settings, "execution")
+	delete(settings, "storagePin")
 	delete(settings, "migrationReview")
 	if plan.Migrations != "" {
 		if !agent {
@@ -192,6 +202,9 @@ func RunRelease(ctx context.Context, plan ReleasePlan, agent bool) (int64, error
 		settings["sourceRevision"] = plan.Live
 		settings["switchSchema"] = plan.SwitchSchema
 		settings["switchRevision"] = plan.SwitchRevision
+		if plan.StoragePin != "" {
+			settings["storagePin"] = plan.StoragePin
+		}
 		if plan.NewSchema != "" {
 			settings["blueprint"] = plan.Blueprint
 			settings["switchSchema"] = plan.NewSchema

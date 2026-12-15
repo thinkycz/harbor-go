@@ -79,3 +79,68 @@ for release in (old,new):
     link.symlink_to(original)
 `)
 }
+
+func TestLegacyRollbackPreflightAndActivationGuard(t *testing.T) {
+	db, err := ops.Assets.ReadFile("database.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	python(t, string(db)+"\n"+rebuildRunner+"\n"+`
+root = Path.cwd()
+old, new = root/"releases"/"old", root/"releases"/"new"
+schema = "hbnew0123456789abcdef"
+for release, directory in ((old, root/"storage"), (new, root/("storage-"+schema))):
+    release.mkdir(parents=True)
+    directory.mkdir()
+    (release/"storage").symlink_to(directory)
+(root/"current").symlink_to(new)
+key = identity(str(root), schema)
+record = dict(root=str(root), owner=new.owner(), schema=schema, state="verified",
+              runtime=[key], migration=[key+"_ddl"])
+def storage_receipt(s):
+    assert s == schema
+    return record.copy()
+args = dict(root=str(root), owner=new.owner(), current=str(new), rollback=str(old),
+            schema=schema, target="legacy", sourceRevision="b"*40, switchRevision="a"*40,
+            legacyAnchor=str(old), legacy=True)
+import contextlib, io
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+`+"    "+strings.ReplaceAll(strings.TrimSpace(storagePreflight), "\n", "\n    ")+`
+cfg["storagePin"] = json.loads(out.getvalue())
+check_storage_pair()
+assert "previousSchema" not in record
+def reject(fn):
+    try:
+        fn()
+    except (ValueError, KeyError):
+        return
+    raise AssertionError("Unsafe rollback accepted")
+reject(lambda: rollback_storage_pin(record, False))
+modern = dict(record, previousSchema="legacy", storage=storage_identity(new), previousStorage=storage_identity(old))
+legacy_pin = cfg["storagePin"]
+cfg["storagePin"] = rollback_storage_pin(modern, False)
+record, saved = modern, record
+check_storage_pair()
+record = saved
+reject(check_storage_pair)
+cfg["storagePin"] = legacy_pin
+for k,v in (("previousSchema","other"), ("previousSchema","legacy"), ("storage",[]), ("state","pending")):
+    record[k] = v
+    reject(check_storage_pair)
+    del record[k]
+    record["state"] = "verified"
+for k in ("switchRevision", "legacyAnchor", "storagePin"):
+    original = cfg[k]
+    cfg[k] = "c"*40
+    reject(check_storage_pair)
+    cfg[k] = original
+check_storage_pair()
+(root/"storage").rename(root/"original")
+(root/"storage").mkdir()
+reject(check_storage_pair)
+(old/"storage").unlink()
+(old/"storage").symlink_to(root/("storage-"+schema))
+reject(check_storage_pair)
+`)
+}
