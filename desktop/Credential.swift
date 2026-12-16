@@ -45,6 +45,11 @@ struct SudoCredential {
   }
 
   func readSilently() throws -> Data? {
+    // A locked file-based keychain can prompt despite LAContext.interactionNotAllowed.
+    var state: SecKeychainStatus = 0
+    let status = SecKeychainGetStatus(store, &state)
+    guard status == errSecSuccess else { throw failure(status) }
+    guard state & UInt32(kSecUnlockStateStatus) != 0 else { throw failure(errSecInteractionNotAllowed) }
     let context = LAContext()
     context.interactionNotAllowed = true
     defer { context.invalidate() }

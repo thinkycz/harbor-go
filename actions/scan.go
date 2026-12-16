@@ -202,6 +202,14 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 	policy := retiredResources(s)
 	var notices []string
 	err = db.Transaction(ctx, func(ctx context.Context) error {
+		var retired map[string]retirementWindow
+		if op != nil {
+			windows, e := retirementWindows(ctx, s.ID)
+			if e != nil {
+				return e
+			}
+			retired = windows
+		}
 		now := date.Now(ctx)
 		warnings := 0
 		locked := 0
@@ -238,8 +246,14 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 			removed := reconcileInventory(&obs, &result)
 			if result.Issue == "" {
 				reconcileRetired(&obs, policy, data)
-				for _, m := range obs.Missing.V {
-					if kind != "systemd" && m.Resolution != "" && obs.CheckedAt != nil && m.LastSeen.Equal(*obs.CheckedAt) && removed > 0 {
+				for i := range obs.Missing.V {
+					m := &obs.Missing.V[i]
+					resolved := kind != "systemd" && m.Resolution != ""
+					if w := retired[kind+":"+m.NativeID]; m.Resolution == "" && w.covers(m.LastSeen) {
+						m.Resolution = "Retired website · " + w.domain
+						resolved = true
+					}
+					if resolved && obs.CheckedAt != nil && m.LastSeen.Equal(*obs.CheckedAt) && removed > 0 {
 						removed--
 					}
 				}

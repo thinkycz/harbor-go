@@ -221,3 +221,40 @@ func TestDeploymentBlockersAndResume(t *testing.T) {
 		t.Fatal("plan queued without approval")
 	}
 }
+
+func TestProvisionStatusDuringResume(t *testing.T) {
+	ctx := tests.New(t).Context()
+	s := models.Server{Name: "fixture", Host: "fixture.test", RemoteUser: "owner", CheckedAt: date.Now(ctx)}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	op := models.Operation{ServerID: s.ID, Kind: "Provision", Status: "waiting"}
+	if err := model.Create(ctx, &op); err != nil {
+		t.Fatal(err)
+	}
+	draft := models.Provision{ServerID: s.ID, OperationID: op.ID, Status: "finish", Token: "testing", Root: "/var/www/fixture"}
+	if err := model.Create(ctx, &draft); err != nil {
+		t.Fatal(err)
+	}
+	b := newFixtureBridge(t, ctx)
+	args := object{"serverId": s.ID, "provisionId": draft.ID}
+	if result := b.call("get_provision_status", args); result["operationStatus"] != "waiting" {
+		t.Fatal(result)
+	}
+	task := services.Begin(ctx, s.ID, op.ID, "Codex", "Finish provisioning")
+	defer services.Finish(task, nil)
+	if result := b.call("get_provision_status", args); result["operationStatus"] != "running" || strings.Contains(result["nextAction"].(string), "Register") {
+		t.Fatal(result)
+	}
+}
+
+func TestVerificationDuringInventoryRefresh(t *testing.T) {
+	ctx := tests.New(t).Context()
+	s := models.Server{ID: 9811}
+	task := services.BeginScan(ctx, s.ID, 9812, "Refresh")
+	defer services.Finish(task, nil)
+	result, err := agentStatus(ctx, s, models.Project{ID: 9813}, true)
+	if err != nil || result["latestReleaseVerified"] != false || result["resume"].(object)["tool"] != "verify_project" || result["revision"] != nil {
+		t.Fatal(result, err)
+	}
+}

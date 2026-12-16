@@ -336,7 +336,12 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 		next := "Review Activity before resuming the saved provisioning step."
 		out := object{"provisionId": draft.ID, "operationId": op.ID, "operationStatus": op.Status, "phase": draft.Status, "spec": draft.Spec.V, "publicKey": draft.PublicKey}
 		if draft.Status == "finish" && op.Status == "waiting" {
-			next = "Register the public deploy key. Resume plan_provision with the original checkout and this provisionId."
+			if len(services.Tasks(a.Server, op.ID, true)) > 0 {
+				out["operationStatus"] = "running"
+				next = "Provisioning is in progress. Poll get_provision_status before taking further action."
+			} else {
+				next = "Register the public deploy key. Resume plan_provision with the original checkout and this provisionId."
+			}
 		}
 		if draft.Status == "complete" {
 			dep, err := model.Query[models.Deployment]().WhereEq("request_id", draft.Token).First(ctx)
@@ -626,7 +631,21 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	return response, nil
 }
 
+func inventoryRunning(server int64) bool {
+	for _, task := range services.Tasks(server, 0, true) {
+		if task.Background {
+			return true
+		}
+	}
+	return false
+}
+
 func agentStatus(ctx context.Context, s models.Server, p models.Project, verify bool) (object, error) {
+	if verify && inventoryRunning(s.ID) {
+		return object{"serverId": s.ID, "status": "verification_required", "latestReleaseVerified": false,
+			"nextAction": "Wait for the inventory refresh in list_active_operations, then call verify_project again.",
+			"resume":     object{"tool": "verify_project", "arguments": object{"projectId": p.ID}}}, nil
+	}
 	rows, err := model.Query[models.Observation]().WhereEq("server_id", s.ID).Get(ctx)
 	if err != nil {
 		return nil, unavailable
@@ -689,7 +708,14 @@ func agentStatus(ctx context.Context, s models.Server, p models.Project, verify 
 		out["nextAction"] = "Use verify_project to check the live release."
 		if !servicesHealthy {
 			out["status"] = "verification_required"
-			out["nextAction"] = "Unlock administrator access and check managed service health."
+			switch out["administrator"] {
+			case "busy":
+				out["nextAction"] = "Wait for the active operation to finish and check managed service health again."
+			case "unlocked":
+				out["nextAction"] = "Check managed service health with plan_service_action."
+			default:
+				out["nextAction"] = "Unlock administrator access and check managed service health."
+			}
 		}
 	}
 	if verify {

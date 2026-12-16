@@ -2,8 +2,10 @@ package actions
 
 import (
 	"app/models"
+	"context"
 	"encoding/json"
 	"go.laravel.com/db"
+	"go.laravel.com/model"
 	"maps"
 	"os"
 	"path/filepath"
@@ -231,4 +233,63 @@ func historicalResource(kind, id string, policy map[string]string, data map[stri
 		}
 	}
 	return ""
+}
+
+type retirementWindow struct {
+	domain           string
+	created, retired time.Time
+}
+
+// A retirement receipt covers only resources removed by delete.py. Databases
+// and certificate files are retained and must still alert if they disappear.
+func retirementWindows(ctx context.Context, server int64) (map[string]retirementWindow, error) {
+	ops, err := model.Query[models.Operation]().WhereEq("server_id", server).WhereEq("kind", "Delete from server").WhereEq("status", "success").Get(ctx)
+	if err != nil || len(ops) == 0 {
+		return nil, err
+	}
+	drafts, err := model.Query[models.Provision]().WhereEq("server_id", server).WhereEq("status", "complete").Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return matchedRetirements(ops, drafts), nil
+}
+
+func matchedRetirements(ops []models.Operation, drafts []models.Provision) map[string]retirementWindow {
+	receipts := map[string]models.Operation{}
+	for _, op := range ops {
+		receipts[op.Summary] = op
+	}
+	windows := map[string]retirementWindow{}
+	for _, draft := range drafts {
+		op, ok := receipts["Site retired. Recovery files in /var/lib/harbor/projects/"+draft.Token+"/retired"]
+		if !ok || op.FinishedAt == nil || op.Target != draft.Spec.V.Name || draft.CreatedAt.IsZero() {
+			continue
+		}
+		project, _ := newProject(draft.Spec.V)
+		window := retirementWindow{project.Domain, draft.CreatedAt, *op.FinishedAt}
+		add := func(key string) {
+			if windows[key].retired.Before(window.retired) {
+				windows[key] = window
+			}
+		}
+		add("projects:" + project.Root)
+		add("publicHTTP:" + project.Domain)
+		for link, scope := range project.Links.V {
+			if scope != "exclusive" {
+				continue
+			}
+			kind, id, _ := strings.Cut(link, ":")
+			switch kind {
+			case "nginx", "systemd", "projectCron":
+				add(link)
+			case "managed":
+				add("systemd:" + id)
+			}
+		}
+	}
+	return windows
+}
+
+func (w retirementWindow) covers(seen time.Time) bool {
+	return w.domain != "" && !seen.Before(w.created) && !seen.After(w.retired)
 }

@@ -39,6 +39,14 @@ struct CredentialTest {
     guard try item.read() == second else { fatalError("Update failed") }
     try item.forget()
     guard try item.read() == nil else { fatalError("Deletion failed") }
+    try item.save(first)
+    guard SecKeychainLock(keychain) == errSecSuccess else { fatalError("Lock failed") }
+    do {
+      _ = try item.readSilently()
+      fatalError("Read a locked keychain")
+    } catch {
+      precondition((error as NSError).code == Int(errSecInteractionNotAllowed))
+    }
     print("PASS: isolated Keychain create, read, scope, replace and forget")
   }
 }

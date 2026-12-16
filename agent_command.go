@@ -52,8 +52,14 @@ func runAgentCommand(ctx context.Context, s models.Server, q proposal) (object, 
 		return nil, e
 	}
 	admin := services.From(ctx).Administrator
-	if a.Elevated && admin.Status(s) != "unlocked" {
-		return nil, services.ErrLocked
+	if a.Elevated {
+		switch admin.Status(s) {
+		case "busy":
+			return nil, actions.ErrBusy
+		case "unlocked":
+		default:
+			return nil, services.ErrLocked
+		}
 	}
 	if !services.AwaitStart(ctx, 3*time.Second) {
 		return object{"status": "cancelled"}, nil
@@ -107,16 +113,8 @@ func runAgentCommand(ctx context.Context, s models.Server, q proposal) (object, 
 		raw, err = services.From(ctx).Remote(run, s, customProgram, input)
 	}
 	stop()
-	var result commandOutput
-	op.Status = "unknown"
-	op.Summary = "Outcome unknown. Inspect the server before any new request."
-	if err == nil && json.Unmarshal(raw, &result) == nil && result.ExitCode != nil && !result.TimedOut {
-		op.Status = "success"
-		if *result.ExitCode != 0 {
-			op.Status = "failed"
-		}
-		op.Summary = fmt.Sprintf("Custom command exited with code %d.", *result.ExitCode)
-	}
+	result, status, summary := commandOutcome(a.Elevated, raw, err)
+	op.Status, op.Summary = status, summary
 	end := date.Now(ctx)
 	op.FinishedAt = &end
 	op.Steps.V = append(op.Steps.V, models.Step{Name: "Remote execution", Status: op.Status, At: end, Detail: op.Summary})
@@ -126,7 +124,10 @@ func runAgentCommand(ctx context.Context, s models.Server, q proposal) (object, 
 	}
 	answer := object{"operationId": op.ID, "status": op.Status, "summary": op.Summary, "truncated": result.Truncated}
 	services.Milestone(ctx, op.Status, op.Summary)
-	if op.Status == "unknown" {
+	if result.ExitCode == nil && op.Status == "failed" {
+		answer["status"] = "requires_authentication"
+		answer["nextAction"] = "Resume administrator access in Harbor, then request a new plan. The command did not start."
+	} else if op.Status == "unknown" {
 		answer["retrySafe"] = false
 		answer["nextAction"] = "Inspect the server independently before plan_acknowledge_command. Do not retry."
 	} else {
@@ -146,4 +147,20 @@ func commandResult(ctx context.Context, id int64) (object, error) {
 		return nil, unavailable
 	}
 	return object{"operationId": op.ID, "serverId": op.ServerID, "status": op.Status, "summary": op.Summary, "finishedAt": op.FinishedAt, "outputStored": false, "retrySafe": false}, nil
+}
+
+// AdminSession returns ErrLocked only before sending the program to the helper.
+func commandOutcome(elevated bool, raw []byte, err error) (commandOutput, string, string) {
+	var result commandOutput
+	if elevated && errors.Is(err, services.ErrLocked) {
+		return result, "failed", "Administrator access unavailable. The command did not start."
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.ExitCode == nil || result.TimedOut {
+		return commandOutput{}, "unknown", "Outcome unknown. Inspect the server before any new request."
+	}
+	status := "success"
+	if *result.ExitCode != 0 {
+		status = "failed"
+	}
+	return result, status, fmt.Sprintf("Custom command exited with code %d.", *result.ExitCode)
 }

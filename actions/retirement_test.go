@@ -95,3 +95,26 @@ func TestRedirectReviewHistoryRequiresFreshVerification(t *testing.T) {
 		t.Fatal(h)
 	}
 }
+
+func TestRetirementCoversOnlyDedicatedResourcesDuringSiteLifetime(t *testing.T) {
+	now := time.Now()
+	spec := models.Plan{Name: "demo", Owner: "demo", Domain: "demo.test", Root: "/var/www/demo/demo", Kind: "Laravel PHP", Workers: 1, Mailpit: true, Database: true, TLS: true}
+	draft := models.Provision{Token: "receipt", CreatedAt: now.Add(-time.Hour), Spec: db.NewJSON(spec)}
+	op := models.Operation{Target: "demo", Summary: "Site retired. Recovery files in /var/lib/harbor/projects/receipt/retired", FinishedAt: &now}
+	windows := matchedRetirements([]models.Operation{op}, []models.Provision{draft})
+	for _, key := range []string{"projects:" + spec.Root, "nginx:demo.test", "publicHTTP:demo.test", "systemd:harbor-demo-mailpit.service", "systemd:harbor-demo-worker-0.service"} {
+		w := windows[key]
+		if !w.covers(now.Add(-time.Minute)) || w.covers(now.Add(time.Second)) || w.covers(now.Add(-2*time.Hour)) {
+			t.Fatal(key, w)
+		}
+	}
+	for _, key := range []string{"mysql:demo", "certificates:demo.test", "systemd:harbor-demo-worker-1.service", "nginx:other.test"} {
+		if windows[key].covers(now) {
+			t.Fatal(key)
+		}
+	}
+	draft.Token = "unrelated"
+	if len(matchedRetirements([]models.Operation{op}, []models.Provision{draft})) != 0 {
+		t.Fatal("unmatched receipt")
+	}
+}
