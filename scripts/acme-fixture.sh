@@ -3,8 +3,9 @@
 set -euo pipefail
 [[ ${HARBOR_MODE:-} == lab && "$LIMA_HOME" == /tmp/harbor-check.*/vms ]]
 vm=harbor-lab-secondary
-[[ $(limactl shell "$vm" -- hostname) == lima-harbor-lab-secondary ]]
-limactl shell "$vm" -- sudo bash -se <<'VM'
+if [[ ${1:-} == lifecycle ]]; then vm=harbor-bootstrap; fi
+[[ $(limactl shell "$vm" -- hostname) == "lima-$vm" ]]
+limactl shell "$vm" -- sudo bash -se -- "$vm" <<'VM'
 set -eu
 DEBIAN_FRONTEND=noninteractive apt-get install -y pebble certbot python3-certbot-nginx
 cd /root
@@ -38,8 +39,14 @@ echo '{"provision.test":["provision.test"]}' > /etc/harbor/renewals.json
 echo '{}' > /var/lib/harbor-status/tls-provision.test.json
 git init -b main -q /srv/provision-origin
 cd /srv/provision-origin
-echo 'Harbor provisioned' > index.html
-git add index.html
+if [[ $1 == harbor-bootstrap ]]; then
+    cp -r /opt/larafixture/. .
+    printf 'version: 1\nenvironment: development\nworkers: 1\nscheduler: true\nmailpit: true\nnode: 22\n' > harbor.yaml
+    echo first > version.txt
+else
+    echo 'Harbor provisioned' > index.html
+fi
+git add .
 git -c user.email=lab@example.test -c user.name=Lab commit -qm initial
 git bundle create /tmp/fixture.bundle main
 useradd -m -s /bin/bash git

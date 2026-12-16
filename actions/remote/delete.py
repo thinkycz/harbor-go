@@ -8,6 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import subprocess
+import tempfile
 
 p = args["project"]
 form = args["form"]
@@ -67,10 +68,13 @@ def read_cron():
 def runtime(spec):
     owner = p["owner"]
     kind = spec["kind"]
-    if spec["tls"]:
-        reply["message"] = "Active renewal depends on this nginx site. Review the certificate separately."
-        raise ValueError()
     expected = {"nginx:" + p["domain"]}
+    if spec["tls"]:
+        certificate = "certificates:" + p["domain"]
+        if p["links"].get(certificate) != "exclusive" or not (meta / "tls").is_file():
+            reply["message"] = "Cannot verify exclusive certificate renewal ownership."
+            raise ValueError()
+        expected.add(certificate)
     if spec["database"]:
         expected.add("mysql:" + owner)
     cron = read_cron()
@@ -99,6 +103,11 @@ def runtime(spec):
             managed[unit]="harbor-"+hashlib.sha256(unit.encode()).hexdigest()[:16]
             expected.add("managed:"+unit)
             units[unit]=(meta/(unit+".sha256")).read_text()
+    if spec.get("profile") == "laravel-production-v1":
+        unit = "harbor-" + owner + "-redis.service"
+        expected.add("managed:" + unit)
+        units[unit] = (meta / (unit + ".sha256")).read_text()
+        managed[unit] = unit.removesuffix(".service")
     if p["links"] != {link: "exclusive" for link in expected}:
         raise ValueError()
     if kind == "Laravel PHP":
@@ -133,7 +142,7 @@ def runtime(spec):
             continue
         directory = p["settings"]["current"] if unit.startswith("harbor-web-") else str(root / "current")
         if unit in managed:
-            directory="/var/lib/"+managed[unit]
+            directory = "" if unit.endswith("-redis.service") else "/var/lib/" + managed[unit]
         if (info["User"] != managed.get(unit,owner) or info["WorkingDirectory"] != directory or info.get("DropInPaths")
                 or info["ActiveState"] != "active" or info["UnitFileState"] != "enabled"):
             raise ValueError()
@@ -142,6 +151,55 @@ def runtime(spec):
     if not services.strip() or seen != set(units) or any(digest(path) != expected_hash for path, expected_hash in files.items()):
         raise ValueError()
     return files, list(units), cron, pool_service
+
+
+def review_registries(spec, files, units):
+    domain = p["domain"]
+    changes = {}
+    if spec["tls"]:
+        reply["message"] = "Cannot verify a dedicated single-name renewal. Review the certificate separately."
+        lineage = Path("/etc/letsencrypt/live") / domain
+        renewal = Path("/etc/letsencrypt/renewal") / (domain + ".conf")
+        registry = Path("/etc/harbor/renewals.json")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]+", domain) or lineage.resolve() != lineage:
+            raise ValueError()
+        files[renewal] = digest(renewal)
+        if "cert = " + str(lineage / "cert.pem") not in renewal.read_text().splitlines():
+            raise ValueError()
+        names = subprocess.check_output(["openssl", "x509", "-in", str(lineage/"cert.pem"), "-noout",
+                                         "-ext", "subjectAltName"], text=True, timeout=10).splitlines()
+        if len(names) != 2 or names[1].strip() != "DNS:" + domain:
+            raise ValueError()
+        revision = digest(registry)
+        entries = json.loads(registry.read_bytes())
+        if entries.pop(domain, None) != [domain] or any(domain in names for names in entries.values()):
+            raise ValueError()
+        changes[registry] = (revision, entries)
+        for name in ("tls-" + domain + ".json", "leaf-" + domain + ".pem"):
+            path = Path("/var/lib/harbor-status") / name
+            files[path] = digest(path)
+    config = Path("/etc/harbor/continuity.json")
+    if config.exists():
+        revision = digest(config)
+        original = json.loads(config.read_bytes())
+        if original.get("mode") == "local":
+            updated = dict(original)
+            updated["services"] = [u for u in original["services"] if u not in units]
+            updated["renewals"] = [d for d in original["renewals"] if d != domain]
+            updated["routes"] = {url: code for url, code in original["routes"].items()
+                                 if not url.startswith("https://" + domain + "/")}
+            if original != updated:
+                if updated.get("observationEnabled") and not updated["renewals"]:
+                    reply["message"] = "Review the last observed renewal before retiring this website."
+                    raise ValueError()
+                changes[config] = (revision, updated)
+    return changes
+
+
+def replace_config(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, path)
 
 
 def review():
@@ -171,6 +229,8 @@ def review():
             if other in [link, site] or not other.is_file():
                 continue
             references = [str(root), "harbor_" + key, "harbor-" + p["owner"] + ".sock"]
+            if spec["tls"]:
+                references.append("/etc/letsencrypt/live/" + p["domain"] + "/")
             if any(ref in other.read_text() for ref in references) or other.resolve() == site:
                 raise ValueError()
     current = root / "current"
@@ -202,6 +262,11 @@ def review():
         plan+="\nRetain private service data in systemd StateDirectory storage. Shared binaries remain installed."
     if pool_service:
         plan += "\nReload " + pool_service + " after retiring the dedicated pool."
+    changes = review_registries(spec, files, units)
+    if spec["tls"]:
+        plan += "\nDisable this site’s dedicated renewal. Retain certificate and key material for recovery."
+    if changes:
+        plan += "\nRemove this website’s checks from " + ", ".join(map(str, changes))
     for path in sorted(files):
         if path.stat().st_dev != meta.stat().st_dev:
             raise ValueError()
@@ -209,6 +274,7 @@ def review():
     evidence = [
         token,
         site_digest,
+        {str(path): value for path, value in changes.items()},
         {str(path): checksum for path, checksum in files.items()},
         plan,
         p["settings"]["current"],
@@ -218,10 +284,10 @@ def review():
         link.lstat().st_ctime_ns,
         site.stat().st_ctime_ns,
     ]
-    return plan, hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), files, units, cron, pool_service
+    return plan, hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(), files, units, cron, pool_service, changes
 
 
-def retire(plan, files, units, cron, pool_service):
+def retire(plan, files, units, cron, pool_service, changes):
     archive.mkdir(mode=0o700)
     reply["message"] = "Incomplete retirement. Inspect " + str(archive)
     (archive / "plan.txt").write_text(plan)
@@ -229,6 +295,7 @@ def retire(plan, files, units, cron, pool_service):
         (archive / "schedule").write_text(cron)
     old_link = os.readlink(link)
     moved = []
+    replaced = []
     schedule_removed = False
     disabled = False
     detached = False
@@ -260,9 +327,19 @@ def retire(plan, files, units, cron, pool_service):
             run("systemctl", "daemon-reload")
         if read_cron() or (root / "current").resolve(strict=True) != Path(p["settings"]["current"]):
             raise ValueError()
+        for path, (revision, updated) in changes.items():
+            if digest(path) != revision:
+                raise ValueError()
+            previous = path.read_bytes()
+            (archive / path.name).write_bytes(previous)
+            replaced.append((path, previous))
+            replace_config(path, json.dumps(updated).encode())
         site.rename(archive / "site.conf")
         root.rename(archive / "files")
     except Exception:
+        for path, previous in reversed(replaced):
+            replace_config(path, previous)
+            (archive / path.name).unlink()
         if (archive / "site.conf").exists() and not os.path.lexists(site):
             (archive / "site.conf").rename(site)
         for path in reversed(moved):
@@ -294,17 +371,19 @@ def retire(plan, files, units, cron, pool_service):
 
 try:
     if form["action"] == "delete":
+        directory = os.open("/etc", os.O_DIRECTORY | os.O_RDONLY)
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         locks = []
         for name in (key, "nginx", "resource"):
             locks.append(open("/var/lib/harbor/jobs/" + name + ".lock", "a"))
             fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
-    plan, revision, files, units, cron, pool_service = review()
+    plan, revision, files, units, cron, pool_service, changes = review()
     if form["action"] == "preview":
         reply.update(ok=True, text=plan, revision=revision, message="Review these changes.")
     elif revision != form["revision"] or form["confirm"] != p["name"]:
         reply["message"] = "Plan changed. Preview again."
     else:
-        retire(plan, files, units, cron, pool_service)
+        retire(plan, files, units, cron, pool_service, changes)
 except Exception:
     pass
 print(json.dumps(reply))

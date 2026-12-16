@@ -28,8 +28,10 @@ def provision_database(project, checking):
         if path.resolve(strict=True) != path or path.stat().st_uid or path.stat().st_mode & 0o022:
             raise ValueError("Untrusted provisioning record")
     spec = json.loads((metadata/"plan.json").read_text())
+    managed = spec.get("profile") == "laravel-production-v1" or (
+        not spec.get("profile") and spec.get("environment") in ("development", "staging"))
     if (spec.get("database") is not True or spec.get("kind") != "Laravel PHP"
-            or spec.get("profile") != "laravel-production-v1"
+            or not managed
             or any(spec[k] != project[k] for k in ("root","owner","domain","repo","branch","php"))
             or (metadata/"account").read_text() != str(pwd.getpwnam(owner).pw_uid)
             or (metadata/"environment").read_text() != "ready"):

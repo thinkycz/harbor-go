@@ -11,9 +11,9 @@ On a new Mac, choose **Create profile** only if you intend to start with an empt
 ## Add a server
 
 1. Open **Add Server** and enter the SSH host or alias, port, account and identity. Verify the host key independently. Use **Connect an existing server** for any machine already serving applications.
-2. Choose **Provision a fresh server** only for an empty Ubuntu 22.04 or 24.04 or Debian 12 or 13 VPS. Review the environment, timezone, architecture, resources and administrative account. A root bootstrap creates harboradmin and verifies its login before access restrictions. Enter the new password in the native dialog.
+2. Choose **Provision a fresh server** only for an empty Ubuntu 22.04 or 24.04 or Debian 12 or 13 VPS. Review the environment, timezone, architecture, resources and administrative account. A root bootstrap creates harboradmin and verifies its login before access restrictions. For a trusted root connection, Harbor generates the new sudo password in Keychain and transfers trust to the verified harboradmin connection. Manual setup still uses the native password dialog.
 3. In **Software**, approve the package index refresh and inspect the resulting package plan. Review the firewall ports, public-key SSH, system updates, nginx, Certbot, scheduled jobs and monitoring. Application dependencies are selected later.
-4. Watch **Activity**. Review any reboot separately. Wait for a different boot identity, SSH access and the service checks. Refresh the server inventory and unlock protected checks as needed. Expand **Server readiness** to see outstanding evidence. Results expire after 15 minutes.
+4. Watch **Activity**. A reboot uses a separate ticket under the same trust policy. Wait for a different boot identity, SSH access and the service checks. Refresh the server inventory and unlock protected checks as needed. Expand **Server readiness** to see outstanding evidence. Results expire after 15 minutes.
 5. For an interrupted operation, compare Activity with the current SSH session, boot state, package manager and server configuration. If access fails, use the provider console. Never retry an unknown write blindly. Repair incomplete package state before requesting a fresh review. For a changed host key, confirm the new identity outside Harbor first.
 
 ## Add a website
@@ -31,7 +31,7 @@ On a new Mac, choose **Create profile** only if you intend to start with an empt
 | Task | Tools |
 | --- | --- |
 | Find the saved SSH target | `list_servers`, `get_server_readiness`, `get_server_provision_status` |
-| Review one base setup stage | `plan_server_provision` |
+| Plan the next base setup stage and follow the returned `resume` after success | `plan_server_provision` |
 | Match the application to the host | `detect_project`, `get_server_capabilities`, `check_project_compatibility` |
 | Review one missing dependency | `plan_software_install` |
 | Prepare and finish the website | `plan_provision`, then repeat with the returned provisionId and identical selections after key registration |

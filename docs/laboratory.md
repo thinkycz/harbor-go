@@ -2,6 +2,16 @@
 
 Use the development build for isolated work. Never point automated tests at the live profile. The live app can stay open. See [current workflows](harbor-workflows.md) for operational health. Backups remain deferred.
 
+## Unattended Laravel lifecycle
+
+Run `bash scripts/acceptance.sh lifecycle` on an Apple Silicon Mac with Lima, Go, Git, Python 3 and the local MySQL restore tools. The command creates a new mountless Ubuntu 24.04 guest, a temporary Harbor database and a synthetic Git origin. Package downloads require network access. The guest hosts its own DNS entries and Pebble certificate authority. No public DNS, repository or cloud account is required.
+
+The MCP test starts with a registered root connection and a synthetic trust grant. Its private test peer provides the generated credential and accepts the verified account handoff. Any user dialog fails the test. It exercises bootstrap, package refresh, base installation, reboot when required, software installation, autodeploy, read-only key registration, HTTPS, monitoring, queued mail, cron, encrypted backup, restore verification and website retirement. The test checks the live site after a further reboot.
+
+The paired-site test exercises Harbor’s remote provisioning and release programs directly. It checks an additive migration, a failed release, rollback, Redis expiry, Scout indexing, cross-site isolation, interrupted retirement and stale reviews. Both paths compare inventory before VM teardown. The comparison covers site resources, including accounts, databases, FPM pools, nginx sites and service definitions. Shared software and audit history are outside that comparison.
+
+Normal retirement keeps recovery data. Only the disposable lab runs `scripts/purge-fixture.py` against its own retired development sites. The harness destroys the temporary profile and guest on exit, including the local recovery keys and the guest-only Git and ACME infrastructure.
+
 ## Local build
 
 Run `npm ci` once if dependencies are missing. Run `npm run package` for the packaged web edition in `dist/harbor-dev`. Start that executable with `serve` and open `http://127.0.0.1:8010`. Run `bash scripts/desktop.sh --dmg` for the Apple Silicon Mac app and ad hoc signed disk image. The app needs macOS 14 or later and the build needs Swift and Apple command line tools. Quit the web edition before starting the Mac app against the same directory.

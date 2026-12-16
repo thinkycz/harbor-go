@@ -617,6 +617,9 @@ func callAgent(ctx context.Context, name string, a toolArgs) (answer object, fai
 	storeProposal(ticket, q)
 	response := object{"ticket": ticket, "status": "requires_approval", "summary": q.Summary, "expires": q.Expires, "nextAction": "Call execute_approved_operation once to request native approval."}
 	describeTrust(ctx, s, response)
+	if name == "plan_server_provision" {
+		response["stage"] = q.Setup.Software
+	}
 	if q.Release.Migrations != "" {
 		response["migration"] = json.RawMessage(q.Release.Migrations)
 	}
@@ -825,7 +828,21 @@ func executeAgent(ctx context.Context, ticket string) (answer object, failure er
 		if a.Path != "" && a.Domain != "" {
 			return object{"message": message, "status": "success", "stage": q.Setup.Software, "serverId": s.ID, "resume": autoResume(a), "nextAction": "Wait for fresh inventory, then continue plan_autodeploy."}, nil
 		}
-		return object{"message": message, "status": "success", "stage": q.Setup.Software, "serverId": s.ID, "nextAction": "Check get_server_provision_status and wait for inventory before requesting another plan."}, nil
+		out := object{"message": message, "status": "success", "stage": q.Setup.Software, "serverId": s.ID, "nextAction": "Wait for the inventory refresh and check get_server_readiness."}
+		if q.Tool == "plan_server_provision" {
+			history, err := actions.ServerHistory(ctx, s.ID)
+			if err != nil || len(history) == 0 || history[0].Stage != q.Setup.Software || history[0].Status != "success" {
+				out["nextAction"] = "Check get_server_provision_status before continuing."
+				return out, nil
+			}
+			last := history[0]
+			out["operationId"] = last.OperationID
+			if last.Stage == "bootstrap" || last.Stage == "refresh" || last.Spec.V["reboot"] == "yes" {
+				out["resume"] = object{"tool": q.Tool, "arguments": object{"serverId": s.ID, "timezone": q.Setup.Timezone}}
+				out["nextAction"] = "Continue with the next setup stage using resume. Request a fresh ticket for that stage."
+			}
+		}
+		return out, nil
 	case "plan_service_action":
 		result, e := actions.ServiceAction(ctx, s, p, a.Service, a.Action, a.Class)
 		return object{"service": result, "status": "success", "nextAction": "Check managed service health with inspect_project."}, e

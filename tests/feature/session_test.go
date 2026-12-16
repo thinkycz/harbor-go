@@ -30,6 +30,23 @@ func TestSessionIsReadOnly(t *testing.T) {
 	c.GetJSON("/servers/2/sudo-session").AssertStatus(404)
 }
 
+func TestBootstrapTrustTarget(t *testing.T) {
+	c := tests.New(t)
+	ctx := c.Context()
+	s := models.Server{Name: "fixture", Host: "alias", RemoteUser: "root", Username: "root", CheckedAt: date.Now(ctx)}
+	if err := model.Create(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	target := s
+	target.RemoteUser, target.Username = "harboradmin", "harboradmin"
+	c.GetJSON("/servers/1/sudo-session").AssertOK().AssertSee(services.SessionScope(s)).AssertSee(services.SessionScope(target))
+	s.RemoteUser, s.Username = "operator", "operator"
+	if err := model.Save(ctx, &s); err != nil {
+		t.Fatal(err)
+	}
+	c.GetJSON("/servers/1/sudo-session").AssertOK().AssertDontSee(services.SessionScope(target))
+}
+
 func TestUbuntuWebsiteSession(t *testing.T) {
 	if !services.Laboratory() || os.Getenv("HARBOR_SESSION_TEST") == "" {
 		t.Skip("requires disposable password fixture")

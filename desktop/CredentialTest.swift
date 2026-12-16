@@ -25,6 +25,10 @@ struct CredentialTest {
     defer { context.invalidate() }
     guard try item.read(context: context) == first, try other.read() == nil else { fatalError("Incorrect scope") }
     guard try item.readSilently() == first else { fatalError("Noninteractive read failed") }
+    let generated = try other.generatedPassword()
+    guard generated.count == 64, try other.generatedPassword() == generated, try item.read() == first else {
+      fatalError("Bootstrap credentials must stay stable and scoped")
+    }
     let site = SudoCredential(site: true, account: item.account, store: keychain)
     let secret = try site.siteSecret()
     try site.save(second)

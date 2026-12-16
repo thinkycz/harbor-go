@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-    all|app|codex|bootstrap|ubuntu-26.04|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
-    *) echo 'Choose app, codex, bootstrap, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
+    all|app|codex|lifecycle|bootstrap|ubuntu-26.04|ubuntu-22.04|ubuntu-24.04|debian-12|debian-13|amd64) ;;
+    *) echo 'Choose app, codex, lifecycle, bootstrap, an Ubuntu or Debian release, amd64 or all.' >&2; exit 2 ;;
 esac
 [[ $(uname -sm) == 'Darwin arm64' ]]
 command -v limactl >/dev/null
@@ -31,6 +31,11 @@ start_guest() {
         --set='.ssh.overVsock = false | .portForwards = [{"guestPortRange":[1,65535],"ignore":true}]' "template:$2"
     [[ $(limactl shell "$1" -- hostname) == "lima-$1" ]]
 }
+if [[ $1 == lifecycle ]]; then
+    go test -count=1 -run 'TestAutodeploy|TestTrustedCommandWithoutNativeDialogs' .
+    lifecycle=1
+    set -- ubuntu-24.04
+fi
 if [[ $1 == ubuntu-26.04 || $1 == all ]]; then
     start_guest harbor-bootstrap ubuntu-26.04 2
     vm=harbor-bootstrap
@@ -67,16 +72,20 @@ check_release() {
     export TEST_VM="$vm"
     if [[ $vm == harbor-bootstrap ]]; then
         limactl shell "$vm" -- sh -ec 'sudo install -d -m 700 /root/.ssh; sudo install -m 600 -o root -g root "$HOME"/.ssh/authorized_keys /root/.ssh/authorized_keys'
-        HARBOR_MODE= HARBOR_FRESH_VM=1 go test -timeout=25m -count=1 -run '^TestDisposableFreshServer$' -v ./tests/feature
+        if [[ ${lifecycle:-0} == 1 ]]; then
+            HARBOR_MODE= HARBOR_LIFECYCLE=1 go test -timeout=25m -count=1 -run '^TestTrustedFreshLifecycle$' -v .
+        else
+            HARBOR_MODE= HARBOR_FRESH_VM=1 go test -timeout=25m -count=1 -run '^TestDisposableFreshServer$' -v ./tests/feature
+        fi
     else
         python3 -B scripts/test-server-setup.py refresh base
     fi
-    python3 -B scripts/test-server-setup.py interrupt
+    if [[ ${lifecycle:-0} != 1 ]]; then python3 -B scripts/test-server-setup.py interrupt; fi
     bash scripts/monitor-fixture.sh "$vm"
     if [[ $1 == debian-13 ]]; then bash scripts/second-pool.sh prepare; fi
-    python3 -B scripts/test-server-setup.py "php$php" mysql redis "node-$node"
+    if [[ ${lifecycle:-0} != 1 ]]; then python3 -B scripts/test-server-setup.py "php$php" mysql redis "node-$node"; fi
     if [[ $1 == debian-13 ]]; then bash scripts/second-pool.sh verify; fi
-    if [[ $vm == harbor-bootstrap ]]; then bash scripts/laravel-fixture.sh; fi
+    if [[ $vm == harbor-bootstrap && ${lifecycle:-0} != 1 ]]; then bash scripts/laravel-fixture.sh; fi
     python3 -B scripts/test-server-setup.py services website occupied
     limactl stop "$vm"
     limactl start -y "$vm"
@@ -134,6 +143,6 @@ fi
 if [[ $1 == all || $1 == amd64 ]]; then
     start_guest harbor-lab-primary ubuntu-24.04 4
     limactl shell harbor-lab-primary -- sudo bash -ec 'apt-get update -qq; apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils'
-    COPYFILE_DISABLE=1 tar --no-xattrs -cf - scripts/{amd64-lab.sh,site-fixture.py,test-server-setup.py} actions/remote ops/retention.py |
+    COPYFILE_DISABLE=1 tar --no-xattrs -cf - scripts/{amd64-lab.sh,site-fixture.py,purge-fixture.py,test-server-setup.py} actions/remote ops/retention.py |
         limactl shell harbor-lab-primary -- bash -ec 'cd "$(mktemp -d)"; tar xf -; for release in debian-12 ubuntu-22.04 debian-13 ubuntu-24.04; do bash scripts/amd64-lab.sh "$release"; done'
 fi

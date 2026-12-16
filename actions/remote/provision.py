@@ -288,6 +288,8 @@ def setup():
                     "Resume with the original preview password.")
         preview = setup_preview(metadata, owner, args["preview"], run, write_once)
         service_env = dedicated_redis(metadata, owner, run, write_once)
+        redis_unit = "harbor-" + owner + "-redis.service"
+        write_once(metadata / (redis_unit + ".sha256"), hashlib.sha256((Path("/etc/systemd/system") / redis_unit).read_bytes()).hexdigest())
         service_env += ("MAIL_DRIVER=smtp\nMAIL_MAILER=smtp\nQUEUE_DRIVER=redis\nQUEUE_CONNECTION=redis\n"
                         "CACHE_STORE=redis\nSESSION_DRIVER=redis\nREDIS_QUEUE_RETRY_AFTER=360\nDB_PORT=3306\n" + extra)
         bindir = Path("/opt/harbor/sites") / owner / "bin"
@@ -453,7 +455,7 @@ def setup():
             )
         if spec.get("profile"):
             require(preview in site.read_text(), "Review nginx preview protection.")
-            (metadata / "site.sha256").write_text(hashlib.sha256(site.read_bytes()).hexdigest())
+        (metadata / "site.sha256").write_text(hashlib.sha256(site.read_bytes()).hexdigest())
         write_once(metadata / "tls", "ready")
     if spec["tls"]:
         try:

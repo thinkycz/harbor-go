@@ -261,6 +261,9 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       if (1...1024).contains(secret.count) { reply.append(secret) }
       secret.resetBytes(in: 0..<secret.count)
     }
+    sendPrivateReply(&reply)
+  }
+  func sendPrivateReply(_ reply: inout Data) {
     var frame = Data(count: 8)
     withUnsafeBytes(of: UInt32(reply.count).bigEndian) { frame.append(contentsOf: $0) }
     frame.append(reply)
@@ -271,6 +274,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   func manage(_ action: String, _ id: UInt64, _ info: SessionInfo) {
     guard desktopActive, !opening, pendingAttempt == nil else { return }
     let item = SudoCredential(account: preferenceKey + "-" + info.scope)
+    let destination = SudoCredential(account: preferenceKey + "-bootstrap-" + info.scope)
     if action == "resume" {
       resumeTrust()
       if !activeScopes.contains(info.scope) { manage("repair", id, info) }
@@ -281,6 +285,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       sendTrust(info.scope, 0)
       do {
         try marker(info.scope).forget()
+        if info.user == "root" { try destination.forget() }
         if action == "forget" {
           try item.forget()
           UserDefaults.standard.removeObject(forKey: item.account)
@@ -295,6 +300,22 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     let alert = NSAlert()
     alert.messageText = "Trust \(info.user)@\(info.host) (port \(info.port)) for automatic access?"
     alert.informativeText = "While this Mac is unlocked, Harbor and connected agents can run any command as root, delete data and share filtered output without asking. Filtering can miss secrets. The sudo password stays in Keychain."
+    if info.user == "root" {
+      alert.informativeText += " Harbor will create harboradmin on an empty server, generate its sudo password and transfer trust to that account after verification."
+      alert.addButton(withTitle: "Cancel")
+      alert.addButton(withTitle: "Trust this server")
+      guard alert.runModal() == .alertSecondButtonReturn, generation == version, desktopActive else { return }
+      do {
+        guard info.bootstrapScope.utf8.count == 64 else { return }
+        var secret = try item.generatedPassword()
+        defer { secret.resetBytes(in: 0..<secret.count) }
+        try destination.save(Data(info.bootstrapScope.utf8))
+        try marker(info.scope).save(Data(info.scope.utf8))
+        scopes.insert(info.scope)
+        sendTrust(info.scope, 1)
+      } catch { NSAlert(error: error).runModal() }
+      return
+    }
     var saved = action == "trust" ? try? item.readSilently() : nil
     defer { if let count = saved?.count { saved?.resetBytes(in: 0..<count) } }
     let field = NSSecureTextField(frame: NSRect(x:0,y:0,width:350,height:26))
@@ -324,7 +345,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   }
 
   struct SessionInfo: Decodable {
-    let scope, state, user, host, socket, trust, port: String
+    let scope, state, user, host, socket, trust, port, bootstrapScope: String
   }
 
   func sessionInfo(_ id: UInt64, _ ticket: String?, _ action: String? = nil) {
@@ -400,6 +421,32 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       if line.hasPrefix("HARBOR_DIALOG "),let data=String(line.dropFirst(14)).data(using:.utf8),
          let q=try? JSONDecoder().decode([String:String].self,from:data),
          let key=q["key"],let kind=q["kind"],let title=q["title"],let body=q["body"] {
+        if kind == "bootstrapVerified" {
+          var reply = Data(key.utf8)
+          reply.append(0)
+          defer { sendPrivateReply(&reply) }
+          guard desktopActive, activeScopes.contains(title), title != body,
+            body.utf8.count == 64, body.allSatisfy({ $0.isHexDigit && $0.isASCII }) else { continue }
+          do {
+            let destination = SudoCredential(account: preferenceKey + "-bootstrap-" + title)
+            guard try destination.readSilently() == Data(body.utf8),
+              var secret = try SudoCredential(account: preferenceKey + "-" + title).readSilently() else { continue }
+            defer { secret.resetBytes(in: 0..<secret.count) }
+            let target = SudoCredential(account: preferenceKey + "-" + body)
+            try target.save(secret)
+            guard try target.readSilently() == secret else { continue }
+            try marker(body).save(Data(body.utf8))
+            scopes.insert(body)
+            sendTrust(body, 1)
+            scopes.remove(title)
+            sendTrust(title, 0)
+            try? marker(title).forget()
+            try? SudoCredential(account: preferenceKey + "-" + title).forget()
+            try? destination.forget()
+            reply.append(1)
+          } catch { continue }
+          continue
+        }
         if kind == "siteSecret" { savedReply(title,key,site:true); continue }
         if kind == "credential" { savedReply(title,key); continue }
         let alert=NSAlert()

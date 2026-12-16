@@ -162,20 +162,42 @@ def deploy(rollback="", fail=False):
         assert str((root / "current").resolve()) == cfg["current"]
 
 
+def artisan(*args):
+    return run("runuser", "-u", owner, "--", "php"+php, "artisan", *args, cwd=root/"current")
+
+
+def verify_release(version, check_schedule=False):
+    import time
+    storage = root/"shared/storage"
+    assert run("curl", "-fsS", "--max-time", "10", "-H", "Host: "+domain,
+               "http://127.0.0.1/fixture") == version
+    assert (root/"current/public/build/manifest.json").is_file()
+    assert (root/"current/public/storage/probe").read_text().strip() == token
+    processed = storage/"processed"
+    before = processed.read_text() if processed.exists() else ""
+    count = service("mailpit", "status")["count"]
+    tick = storage/"tick"
+    if check_schedule:
+        tick.unlink(missing_ok=True)
+    artisan("fixture:dispatch")
+    for _ in range(90):
+        if processed.exists() and processed.read_text() != before and (not check_schedule or tick.exists() and tick.read_text() == version):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError("Missing worker result or scheduler tick for "+version)
+    assert processed.read_text() == before + version + "\n"
+    assert service("mailpit", "status")["count"] == count + 1
+    print(version, "HTTP, assets, storage, queued job and Mailpit OK")
+    if check_schedule:
+        print("Scheduler executed naturally")
+
+
 deploy()
 first = cfg["current"]
 if laravel:
-    user(
-        "sh",
-        "-c",
-        "cd "
-        + first
-        + " && php -r "
-        + """'require "vendor/autoload.php"; $app=require "bootstrap/app.php"; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); if(!app()->environment("development") || config("app.debug")) exit(1); Illuminate\\Support\\Facades\\Mail::raw("Testing",fn($m)=>$m->to("test@example.invalid")->subject("Smoke"));'""",
-    )
-    print("Laravel deployment and email delivery OK")
     import time
-
+    user("sh", "-c", "echo "+token+" > "+str(root/"shared/storage/app/public/probe"))
     run("mysql", owner, "-e", "INSERT INTO users(name,email,password) VALUES ('Fixture', 'test@example.invalid', 'disabled')")
     helpers = {}
     exec(addons, helpers)
@@ -183,7 +205,7 @@ if laravel:
         return helpers["service_action"](dict(name=name, action=action, token=token, owner=owner, domain=domain,
                                             model=r"App\Models\User", current=cfg["current"]))
 
-    assert service("mailpit", "status")["count"] == 1
+    verify_release("first", check_schedule=True)
     service("meilisearch", "reindex")
     meta = Path("/var/lib/harbor/projects", token)
     info = json.loads((meta / "meilisearch.json").read_text())
@@ -199,30 +221,51 @@ if laravel:
         raise AssertionError("Search index did not receive the fixture")
     verify_index()
     print("Laravel Scout import and authenticated search OK")
-    cfg["migrate"] = ""
+    user("sh", "-c", """cat > group/team/site.git/database/migrations/2030_01_01_000000_add_probe.php <<'PHP'
+<?php
+return new class extends Illuminate\\Database\\Migrations\\Migration {
+    public function up(): void {
+        Illuminate\\Support\\Facades\\Schema::table('users', fn ($table) => $table->string('probe')->nullable());
+    }
+};
+PHP""")
 commit("second")
 deploy()
+if laravel:
+    verify_release("second")
+    assert run("mysql", "-N", owner, "-e", "SELECT COUNT(*) FROM users WHERE probe IS NULL") == "1"
 deploy(fail=True)
 deploy(first)
 if laravel:
     verify_index()
-    assert service("mailpit","status")["count"] == 1
+    verify_release("first")
+    assert service("mailpit","status")["count"] == 3
     assert service("mailpit","clear")["count"] == 0
     print("Search and captured email survived rollback")
 print("Nested SSH Git, PHP, MySQL, managed services, redeploy, failed build and rollback OK")
-delete = delete.replace(
-    "except Exception:\n    pass\nprint(json.dumps(reply))",
-    "except Exception:\n    raise\nprint(json.dumps(reply))",
-)
 
 
 def retire():
     preview = execute(delete, dict(project=project, form=dict(action="preview")))
     assert preview.get("revision"), preview["message"]
-    result = execute(
-        delete, dict(project=project, form=dict(action="delete", confirm=owner, revision=preview["revision"]))
-    )
+    request = dict(project=project, form=dict(action="delete", confirm=owner, revision=preview["revision"]))
+    if laravel:
+        # Interrupt after disabling the route. Restoration must work before another review.
+        interrupted = delete.replace(
+            "        detached = True", "        detached = True\n        raise RuntimeError('interrupted')", 1
+        )
+        assert interrupted != delete
+        failure = execute(interrupted, request)
+        assert not failure["ok"] and "Previous configuration restored" in failure["message"], failure
+        assert run("curl", "-fsS", "-H", "Host: "+domain, "http://127.0.0.1/fixture") == "first"
+        assert not execute(delete, request)["ok"], "stale review accepted after link replacement"
+        preview = execute(delete, dict(project=project, form=dict(action="preview")))
+        assert preview.get("revision"), preview["message"]
+        request["form"]["revision"] = preview["revision"]
+    result = execute(delete, request)
     assert result["ok"], result["message"]
+    if laravel:
+        assert not execute(delete, request)["ok"], "retirement replay accepted"
     print("Retirement OK")
 
 
@@ -230,6 +273,11 @@ def check_isolation(other):
     assert owner != other["owner"] and token != other["token"]
     assert root != other["root"] and info["port"] != other["info"]["port"]
     assert info["app"] != other["info"]["app"]
+    assert artisan("fixture:cache", "write") == "live"
+    assert other["artisan"]("fixture:cache", "read") == "expired"
+    assert artisan("fixture:cache", "read") == "live"
+    time.sleep(3)
+    assert artisan("fixture:cache", "read") == "expired"
     query = r"""require "vendor/autoload.php";
     $app = require "bootstrap/app.php";
     $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
@@ -243,3 +291,20 @@ def check_isolation(other):
 
 if not globals().get("paired"):
     retire()
+
+
+def verify_restore():
+    database = owner + "_restore"
+    dump = run("mysqldump", "--single-transaction", "--no-tablespaces", owner)
+    run("mysql", "-e", "CREATE DATABASE " + database)
+    try:
+        run("mysql", database, data=dump)
+        assert run("mysql", "-N", database, "-e", "SELECT email FROM users") == "test@example.invalid"
+        assert run("mysql", "-N", database, "-e", "SELECT COUNT(*) FROM users WHERE probe IS NULL") == "1"
+    finally:
+        run("mysql", "-e", "DROP DATABASE " + database)
+    print("Isolated MySQL restore includes user and additive migration")
+
+
+def purge_fixture():
+    exec(cleanup, {"token": token, "expected_owner": owner})

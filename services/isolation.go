@@ -21,7 +21,8 @@ var ErrDatabaseLayout = errors.New("Database grants and migration lock verified.
 // This is separate from the two-account isolation workflow for adopted sites.
 func ProvisionedMySQL(p models.Project) bool {
 	cfg := p.Settings.V
-	return p.Kind == "Laravel PHP" && cfg["profile"] == "laravel-production-v1" &&
+	managed := cfg["profile"] == "laravel-production-v1" || cfg["profile"] == "" && (cfg["environment"] == "development" || cfg["environment"] == "staging")
+	return p.Kind == "Laravel PHP" && managed &&
 		regexp.MustCompile("^[a-f0-9]{32}$").MatchString(cfg["provision"]) &&
 		regexp.MustCompile("^[a-z][a-z0-9_]{1,25}$").MatchString(p.Owner) &&
 		p.Root == "/var/www/"+p.Owner+"/"+p.Owner && p.Links.V["mysql:"+p.Owner] == "exclusive" &&

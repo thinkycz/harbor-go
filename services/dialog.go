@@ -35,7 +35,7 @@ func Dialog(ctx context.Context, title, body, kind string) ([]byte, error) {
 	}
 	if kind == "siteSecret" {
 		Stage(ctx, "Preparing private credentials in Keychain")
-	} else if kind == "credential" {
+	} else if kind == "credential" || kind == "bootstrapVerified" {
 		Stage(ctx, "Connecting with saved administrator access")
 	} else if kind == "secret" {
 		Milestone(ctx, "authentication", "Waiting for secure input on this Mac")

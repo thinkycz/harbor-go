@@ -84,6 +84,14 @@ func TestProvisionedDatabaseReceipt(t *testing.T) {
 	p := models.Project{ID: 1, ServerID: 2, Root: "/var/www/app/app", Owner: "app", Kind: "Laravel PHP", Domain: "app.test"}
 	p.Settings.V = models.Resource{"provision": strings.Repeat("a", 32), "profile": "laravel-production-v1", "php": "8.5", "current": p.Root + "/releases/one"}
 	p.Links.V = map[string]string{"mysql:app": "exclusive"}
+	p.Settings.V["profile"] = ""
+	for _, env := range []string{"development", "staging", "production", ""} {
+		p.Settings.V["environment"] = env
+		if ProvisionedMySQL(p) != (env == "development" || env == "staging") {
+			t.Fatal(env)
+		}
+	}
+	p.Settings.V["profile"] = "laravel-production-v1"
 	d := models.Deployment{ProjectID: p.ID, Status: "success", Candidate: p.Settings.V["current"], Revision: strings.Repeat("b", 40)}
 	c := Connection{Username: "forge"}
 	if _, err := databaseSpec(c, p, d, true); err != nil {

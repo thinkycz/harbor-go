@@ -53,6 +53,10 @@ struct SudoCredential {
 
   func siteSecret() throws -> Data {
     guard site else { throw failure(errSecParam) }
+    return try generatedPassword()
+  }
+
+  func generatedPassword() throws -> Data {
     if let existing = try readSilently() { return existing }
     var random = [UInt8](repeating: 0, count: 32)
     guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {

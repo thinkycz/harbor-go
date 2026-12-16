@@ -123,8 +123,8 @@ def website():
         "actions/remote/release.py",
     )
     delete = source("actions/remote/nginx.py", "actions/remote/delete.py")
-    program = "setup,runner,delete,addons,fixture=" + repr(
-        (setup, runner, delete, source("actions/remote/addons.py"), source("scripts/site-fixture.py"))
+    program = "setup,runner,delete,addons,fixture,cleanup=" + repr(
+        (setup, runner, delete, source("actions/remote/addons.py"), source("scripts/site-fixture.py"),source("scripts/purge-fixture.py"))
     )
     print(guest(program + """
 from pathlib import Path
@@ -132,20 +132,41 @@ if not Path("/opt/larafixture/artisan").is_file():
     exec(fixture)
 else:
     def site():
-        scope=dict(setup=setup,runner=runner,delete=delete,addons=addons,paired=True)
+        scope=dict(setup=setup,runner=runner,delete=delete,addons=addons,paired=True,cleanup=cleanup)
         exec(fixture,scope)
         return scope
+    import subprocess
+    def inventory():
+        def sql(query):
+            return subprocess.check_output(["mysql","-NBe", query],text=True).splitlines()
+        paths = ("/home","/var/www","/var/lib/harbor/projects","/etc/nginx/sites-enabled",
+                 "/etc/nginx/sites-available","/var/spool/cron/crontabs","/var/lib/private",
+                 "/etc/systemd/system","/etc/php/8.3/fpm/pool.d","/run/php")
+        return {
+            "files": {str(p) for base in paths for p in Path(base).glob("*")},
+            "accounts": set(Path("/etc/passwd").read_text().splitlines()),
+            "databases": set(sql("SHOW DATABASES")),
+            "users": set(sql("SELECT user,host FROM mysql.user")),
+        }
+    baseline = inventory()
     a,b=site(),site()
+    a["verify_restore"]()
     a["check_isolation"](b)
     b["check_isolation"](a)
-    print("Both Laravel sites reject cross-database reads")
+    print("Both Laravel sites reject cross-database reads and use separate expiring Redis keys")
     a["retire"]()
+    a["purge_fixture"]()
     b["verify_index"]()
     assert b["service"]("mailpit","status")["state"]=="active"
     assert b["run"]("mysql","-N",b["owner"],"-e","SELECT COUNT(*) FROM users")=="1"
     assert (b["root"]/"current").resolve()==Path(b["first"])
     print("Second website kept release, data, inbox and index after first retirement")
     b["retire"]()
+    b["purge_fixture"]()
+    final = inventory()
+    for key in baseline:
+        assert baseline[key] == final[key], (key, baseline[key] ^ final[key])
+    print("Both sites removed. Initial accounts, databases, routes, pools and service inventory restored.")
 """))
 
 

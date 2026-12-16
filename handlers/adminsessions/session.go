@@ -18,13 +18,20 @@ func Show(r *web.Request) *web.Response {
 	if s.Port != 0 {
 		port = strconv.Itoa(s.Port)
 	}
+	bootstrapScope := ""
+	if s.RemoteUser == "root" {
+		next := s
+		next.RemoteUser, next.Username = "harboradmin", "harboradmin"
+		bootstrapScope = services.SessionScope(next)
+	}
 	return web.JSON(map[string]string{
-		"trust":  services.From(r).Administrator.Trust(s),
-		"socket": commands.TerminalSocket,
-		"scope":  services.SessionScope(s),
-		"state":  services.From(r).Administrator.Status(s),
-		"user":   s.RemoteUser,
-		"port":   port,
-		"host":   s.Host,
+		"bootstrapScope": bootstrapScope,
+		"trust":          services.From(r).Administrator.Trust(s),
+		"socket":         commands.TerminalSocket,
+		"scope":          services.SessionScope(s),
+		"state":          services.From(r).Administrator.Status(s),
+		"user":           s.RemoteUser,
+		"port":           port,
+		"host":           s.Host,
 	}).WithHeader("Cache-Control", "no-store")
 }

@@ -768,3 +768,51 @@ with patch("subprocess.check_output", return_value="SAN\n DNS:invoice.test") as 
     rejected()
 `)
 }
+
+func TestRetirementKeepsOtherCertificatesAndMonitoring(t *testing.T) {
+	_, body, found := strings.Cut(deleteScript, "def review_registries")
+	body, _, end := strings.Cut(body, "def replace_config")
+	if !found || !end {
+		t.Fatal("missing registry review")
+	}
+	python(t, `
+import json, re, subprocess
+from pathlib import Path
+from unittest.mock import patch
+def review_registries`+body+`
+domain = "app.test"
+p = {"domain":domain}
+spec = {"tls":True}
+reply = {}
+unit = "harbor-app-worker-0.service"
+def digest(path): return "pinned"
+def raw(path):
+    if path.name == "renewals.json":
+        return json.dumps(registry).encode()
+    return json.dumps(config).encode()
+config = dict(mode="local", services=[unit,"nginx.service"], renewals=[domain,"other.test"],
+              routes={"https://app.test/":200, "https://app.test.other.test/":302})
+registry = {domain:[domain],"other.test":["other.test"]}
+with patch.object(Path,"exists",return_value=True), patch.object(Path,"resolve",lambda self:self), \
+     patch.object(Path,"read_bytes",raw), patch.object(Path,"read_text",return_value="cert = /etc/letsencrypt/live/app.test/cert.pem"), \
+     patch.object(subprocess,"check_output",return_value="names\nDNS:app.test") as names:
+    files = {}
+    updates = review_registries(spec,files,[unit])
+    assert updates[Path("/etc/harbor/renewals.json")] == ("pinned",{"other.test":["other.test"]})
+    assert updates[Path("/etc/harbor/continuity.json")][1] == dict(mode="local",services=["nginx.service"],
+        renewals=["other.test"],routes={"https://app.test.other.test/":302})
+    assert Path("/etc/letsencrypt/renewal/app.test.conf") in files
+    def blocked():
+        try: review_registries(spec,{},[unit])
+        except ValueError: return
+        raise AssertionError("unsafe retirement")
+    registry["other.test"].append(domain)
+    blocked()
+    registry["other.test"].pop()
+    names.return_value = "names\nDNS:app.test, DNS:other.test"
+    blocked()
+    names.return_value = "names\nDNS:app.test"
+    config.update(observationEnabled=True,renewals=[domain])
+    blocked()
+`)
+}

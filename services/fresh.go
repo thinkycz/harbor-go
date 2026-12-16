@@ -68,8 +68,11 @@ func Bootstrap(ctx context.Context, s models.Server) (models.Server, error) {
 	}
 	var secret []byte
 	var err error
-	if !root && From(ctx).Administrator.Trust(s) == "trusted" {
-		secret, err = Dialog(ctx, SessionScope(s), "", "credential")
+	admin := From(ctx).Administrator
+	source := SessionScope(s)
+	trusted := admin.Trust(s) == "trusted"
+	if trusted {
+		secret, err = Dialog(ctx, source, "", "credential")
 	} else {
 		secret, err = Dialog(ctx, title, "Enter privately to prepare Python and sudo.", "secret")
 	}
@@ -79,6 +82,9 @@ func Bootstrap(ctx context.Context, s models.Server) (models.Server, error) {
 	defer clear(secret)
 	if strings.ContainsAny(string(secret), "\r\n\x00:") || len(secret) > 1024 || root && len(secret) < 12 {
 		return s, errors.New("Check password format and length")
+	}
+	if trusted && (admin.Trust(s) != "trusted" || SessionScope(s) != source) {
+		return s, ErrLocked
 	}
 	cmd := "sudo -k -S -p '' env SSH_CONNECTION=\"$SSH_CONNECTION\" " + freshCommand("user")
 	input := string(secret) + "\n"
@@ -97,7 +103,16 @@ func Bootstrap(ctx context.Context, s models.Server) (models.Server, error) {
 	if _, err = FreshProbe(ctx, s); err != nil {
 		return s, err
 	}
-	return s, From(ctx).Administrator.Unlock(ctx, s, secret)
+	if err = admin.Unlock(ctx, s, secret); err != nil {
+		return s, err
+	}
+	if root && trusted {
+		if _, err = Dialog(ctx, source, SessionScope(s), "bootstrapVerified"); err != nil {
+			admin.Disconnect(s)
+			return s, errors.New("Administrator verified but trust transfer failed. Check Keychain access before resuming")
+		}
+	}
+	return s, nil
 }
 
 func VerifyBoot(ctx context.Context, s models.Server) error {
