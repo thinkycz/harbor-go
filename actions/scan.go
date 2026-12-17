@@ -74,12 +74,19 @@ func reconcileInventory(obs *models.Observation, result *report) int {
 		for i, m := range obs.Missing.V {
 			obs.Missing.V[i].Resolution = ""
 			for _, unit := range result.Items {
-				if unit["state"] == "active" && unit["enabled"] == "enabled" && unit["name"] == "snap."+strings.TrimSuffix(m.NativeID, ".service")+"."+m.NativeID {
+				switch {
+				case strings.HasPrefix(m.NativeID, "modprobe@") && m.NativeID != "modprobe@.service" && unit["name"] == "modprobe@.service" && unit["enabled"] == "static":
+					// systemd unloads one-shot module loader instances after boot.
+					obs.Missing.V[i].Resolution = "Module loader instance unloaded · static template installed"
+				case unit["state"] == "active" && unit["enabled"] == "enabled" && unit["name"] == "snap."+strings.TrimSuffix(m.NativeID, ".service")+"."+m.NativeID:
 					obs.Missing.V[i].Resolution = "Active Snap service · " + unit["name"]
-					if obs.CheckedAt != nil && m.LastSeen.Equal(*obs.CheckedAt) && count > 0 {
-						count--
-					}
+				default:
+					continue
 				}
+				if m.LastSeen.Equal(*obs.CheckedAt) && count > 0 {
+					count--
+				}
+				break
 			}
 		}
 	}

@@ -115,3 +115,27 @@ func TestExpiredCertificateIsCriticalWithoutRenewalHook(t *testing.T) {
 		t.Fatal("expected one notice")
 	}
 }
+
+func TestUnloadedModprobeInstanceRequiresInstalledTemplate(t *testing.T) {
+	now := time.Now()
+	obs := models.Observation{Kind: "systemd", CheckedAt: &now, Items: db.NewJSON([]models.Resource{
+		{"name": "modprobe@sd_mod.service"},
+		{"name": "queue@billing.service"},
+	})}
+	current := report{Items: []models.Resource{
+		{"name": "modprobe@.service", "enabled": "static"},
+		{"name": "queue@.service", "enabled": "static"},
+	}}
+	if n := reconcileInventory(&obs, &current); n != 1 {
+		t.Fatalf("unexpected disappearance count %d", n)
+	}
+	obs.Items = db.NewJSON(current.Items)
+	if issues := Attention([]models.Observation{obs}, now); len(issues) != 1 || issues[0].Check != "queue@billing.service" {
+		t.Fatal(issues)
+	}
+	current.Items[0]["enabled"] = "masked"
+	reconcileInventory(&obs, &current)
+	if len(Attention([]models.Observation{obs}, now)) != 2 {
+		t.Fatal("masked template should require review")
+	}
+}
