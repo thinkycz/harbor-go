@@ -17,6 +17,32 @@ import (
 	"go.laravel.com/model"
 )
 
+// Read the initial trust frames before startup queues the first server scans.
+func initialTrust(ctx context.Context, reader io.Reader, count int) error {
+	for range count {
+		var header [12]byte
+		if _, err := io.ReadFull(reader, header[:]); err != nil {
+			return err
+		}
+		if int64(binary.BigEndian.Uint64(header[:8])) != -1 || binary.BigEndian.Uint32(header[8:]) != 65 || !readTrust(ctx, reader) {
+			return fmt.Errorf("invalid initial trust frame")
+		}
+	}
+	return nil
+}
+
+func readTrust(ctx context.Context, reader io.Reader) bool {
+	var frame [65]byte
+	if _, err := io.ReadFull(reader, frame[:]); err != nil || frame[0] > 2 {
+		return false
+	}
+	if _, err := hex.DecodeString(string(frame[1:])); err != nil {
+		return false
+	}
+	services.From(ctx).Administrator.SetTrust(ctx, string(frame[1:]), map[byte]string{1: "trusted", 2: "paused"}[frame[0]])
+	return true
+}
+
 // The first 32 bytes of the parent pipe authenticate WKWebView. Remaining
 // frames are native-only, never decoded from an HTTP request.
 func nativeInput(ctx context.Context, reader io.Reader, cancel context.CancelFunc) {
@@ -31,14 +57,9 @@ func nativeInput(ctx context.Context, reader io.Reader, cancel context.CancelFun
 		id := int64(binary.BigEndian.Uint64(header[:8]))
 		n := binary.BigEndian.Uint32(header[8:])
 		if id == -1 && n == 65 {
-			var frame [65]byte
-			if _, err := io.ReadFull(reader, frame[:]); err != nil {
+			if !readTrust(ctx, reader) {
 				return
 			}
-			if _, err := hex.DecodeString(string(frame[1:])); err != nil {
-				return
-			}
-			session.SetTrust(ctx, string(frame[1:]), map[byte]string{1: "trusted", 2: "paused"}[frame[0]])
 			continue
 		}
 		if id == 0 && n > 0 && n <= 4096 {

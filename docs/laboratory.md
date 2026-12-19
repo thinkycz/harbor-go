@@ -14,6 +14,8 @@ Normal retirement keeps recovery data. Only the disposable lab runs `scripts/pur
 
 ## Local build
 
+For personal production updates, see [Keep Keychain access across personal Mac updates](harbor-workflows.md#keep-keychain-access-across-personal-mac-updates). Run `bash scripts/test-local-signing.sh` to verify migration and access across three different builds in a temporary keychain.
+
 Run `npm ci` once if dependencies are missing. Run `npm run package` for the packaged web edition in `dist/harbor-dev`. Start that executable with `serve` and open `http://127.0.0.1:8010`. Run `bash scripts/desktop.sh --dmg` for the Apple Silicon Mac app and ad hoc signed disk image. The app needs macOS 14 or later and the build needs Swift and Apple command line tools. Quit the web edition before starting the Mac app against the same directory.
 
 The default development profile is a private Harbor Dev directory under Application Support. An empty profile has no servers. The application rejects the production directory, non-lab databases, unknown SSH targets and custom keys. The SSH connection pins the registered Lima host key, uses loopback, disables the agent and ignores ordinary OpenSSH configuration. Public checks require explicit .test port mappings. Guest machines can still access package repositories. Use only synthetic projects and data.

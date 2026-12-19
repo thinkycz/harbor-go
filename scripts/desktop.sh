@@ -31,22 +31,51 @@ mkdir "$icons/Harbor.iconset"
 swift desktop/Icon.swift "$icons/Harbor.iconset"
 iconutil -c icns "$icons/Harbor.iconset" -o "$app/Contents/Resources/Harbor.icns"
 cp "dist/$service" "$app/Contents/Resources/"
-swiftc "${flags[@]}" desktop/Credential.swift desktop/main.swift -o "$app/Contents/MacOS/$launcher"
 identity="${HARBOR_SIGN_IDENTITY:--}"
+pin="$HOME/Library/Application Support/Harbor Signing/identity"
+local_sign=()
+if [[ $name == Harbor && -z ${HARBOR_SIGN_IDENTITY:-} && ${HARBOR_MODE:-} != lab && -f $pin ]]; then
+    identity=$(cat "$pin")
+    [[ $identity =~ ^[[:xdigit:]]{40}$ ]] || { echo "Invalid Harbor signing identity pin." >&2; exit 1; }
+    flags+=(-D HARBOR_STABLE_SIGNING)
+    local_sign=(--keychain "$HOME/Library/Keychains/login.keychain-db" --timestamp=none)
+fi
 if [[ $identity != - && ! $identity =~ ^[[:xdigit:]]{40}$ ]]; then
     echo 'Choose the certificate fingerprint of a valid signing identity.' >&2
     exit 1
 fi
 sign=(--force --sign "$identity")
-if [[ $identity != - ]]; then sign+=(--options runtime --timestamp); fi
+if (( ${#local_sign[@]} )); then
+    sign+=(--options runtime "${local_sign[@]}")
+elif [[ $identity != - ]]; then
+    sign+=(--options runtime --timestamp)
+fi
+helper="$app/Contents/Helpers/HarborKeychain"
+if (( ${#local_sign[@]} )); then
+    mkdir -p "$app/Contents/Helpers"
+    printf 'let harborSigner = "%s"\n' "$identity" > "$icons/Signer.swift"
+    swiftc "${flags[@]}" -D HARBOR_KEYCHAIN_HELPER desktop/Credential.swift desktop/CredentialBridge.swift "$icons/Signer.swift" -o "$helper"
+    codesign "${sign[@]}" --identifier local.harbor.keychain "$helper"
+    swiftc "${flags[@]}" desktop/CredentialBridge.swift "$icons/Signer.swift" desktop/main.swift -o "$app/Contents/MacOS/$launcher"
+else
+    if [[ -f $helper ]]; then rm "$helper"; fi
+    swiftc "${flags[@]}" desktop/Credential.swift desktop/main.swift -o "$app/Contents/MacOS/$launcher"
+fi
 codesign "${sign[@]}" "$app/Contents/Resources/$service"
 codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict "$app"
+if (( ${#local_sign[@]} )); then
+    codesign --verify -R="identifier \"local.harbor.mac\" and certificate leaf = H\"$identity\"" "$app"
+fi
 if [[ ${1:-} == --dmg ]]; then
     mkdir "$icons/installer"
     ditto "$app" "$icons/installer/$name.app"
     ln -s /Applications "$icons/installer/Applications"
     hdiutil create -ov -format UDZO -volname "$name" -srcfolder "$icons/installer" "dist/${name// /-}.dmg"
-    if [[ $identity != - ]]; then codesign --force --timestamp --sign "$identity" "dist/${name// /-}.dmg"; fi
+    if (( ${#local_sign[@]} )); then
+        codesign --force "${local_sign[@]}" --sign "$identity" "dist/${name// /-}.dmg"
+    elif [[ $identity != - ]]; then
+        codesign --force --timestamp --sign "$identity" "dist/${name// /-}.dmg"
+    fi
     hdiutil verify "dist/${name// /-}.dmg"
 fi

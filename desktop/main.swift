@@ -151,6 +151,10 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     } else if let dir = ProcessInfo.processInfo.environment["HARBOR_DATA_DIR"] {
       env["HARBOR_DATA_DIR"] = dir
     }
+    let initialScopes: Set<String> = smoke || !desktopActive ? [] : scopes.filter {
+      $0.utf8.count == 64 && $0.allSatisfy({ $0.isHexDigit && $0.isASCII })
+    }
+    env["HARBOR_INITIAL_SCOPES"] = String(initialScopes.count)
     child.environment = env
     child.standardInput = pipe
     child.standardOutput = acknowledgements
@@ -176,7 +180,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       fail("Could not launch the bundled service.")
       return
     }
-    resumeTrust()
+    restoreTrust(initialScopes)
     ready(80)
     if smoke {
       DispatchQueue.main.asyncAfter(deadline: .now() + 55) { self.fail("Window test timed out") }
@@ -243,8 +247,11 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   }
   @objc func resumeTrust() {
     guard !smoke, !closing, child.isRunning, desktopActive else { return }
-    for scope in scopes.subtracting(activeScopes) {
-      let valid = (try? marker(scope).readSilently()) == Data(scope.utf8)
+    restoreTrust(scopes.subtracting(activeScopes))
+  }
+  func restoreTrust(_ pending: Set<String>) {
+    for scope in pending {
+      let valid = desktopActive && (try? marker(scope).readSilently()) == Data(scope.utf8) && desktopActive
       sendTrust(scope, valid ? 1 : 2)
     }
   }
@@ -539,7 +546,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       let alert = NSAlert()
       alert.messageText = "Unlock sudo for " + target + "?"
       alert.informativeText =
-        "Authenticate with your Mac. If Keychain asks separately, Always Allow remembers access to this item for this copy of Harbor. Only choose it if you trust this build. Harbor still locks after 15 idle minutes or when your Mac locks."
+        "Authenticate with your Mac. If Keychain asks separately, choose Always Allow only if you trust this build. For personal signed builds, HarborKeychain handles access across updates. Harbor locks after 15 idle minutes or when your Mac locks."
       alert.addButton(withTitle: "Use Keychain")
       alert.addButton(withTitle: "Enter manually")
       alert.addButton(withTitle: "Forget password")

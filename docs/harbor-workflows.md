@@ -92,7 +92,17 @@ After a successful rehearsal the server compares the Laravel ledger, checks the 
 
 ## Mac administrator unlock
 
-Use Keychain authenticates the Mac owner. A second permission dialog is controlled by macOS. Always Allow remembers the trusted application for that item. Ad hoc updates may require fresh consent. Builds can use HARBOR_SIGN_IDENTITY with an installed signing certificate fingerprint. Idle timeout, Mac lock and quitting end the administrator session.
+Use Keychain authenticates the Mac owner. macOS controls a separate permission dialog for each saved item. **Always Allow** remembers the app’s signing identity for that item. Idle timeout, Mac lock and quitting still end the administrator session.
+
+### Keep Keychain access across personal Mac updates
+
+On the Mac that builds and runs Harbor, run `bash scripts/local-signing.sh` once. The script creates a ten-year personal code signing certificate, imports the key as non-extractable into the login keychain and saves its public fingerprint in `~/Library/Application Support/Harbor Signing/identity`. It does not change system trust settings. Only use this on a trusted build machine. Allowing codesign to use this key lets other processes running as your login invoke codesign with it. Protect your Mac login and only build trusted source.
+
+Use `bash scripts/desktop.sh --production` for updates. The build reuses the pinned identity and fails if the key is unavailable. Keep both the pin and Keychain identity. A new Mac, replacement key or changed signing requirement can require fresh consent. If macOS prompts on the first build, **Always Allow** for codesign and the Harbor Local Code Signing key remembers the signing decision. When migrating from an ad hoc build, existing items may each need **Always Allow** for Harbor once. Only grant it to a build you trust. On first authorized use, the locally signed app saves each legacy item under its v2 Keychain service, verifies the saved bytes, then removes the v1 entry. Keep installing at the same path. Older builds cannot see migrated credentials. Avoid switching back to ad hoc builds on a live profile.
+
+The local build includes a signed `HarborKeychain` helper. Harbor verifies its identifier and certificate before launching it. The helper requires a live parent signed with Harbor’s identifier and the same certificate. It only handles one operation at a time through private pipes. Server and site secrets never appear in command arguments. Choose **Always Allow** on first access for this helper if you trust the installed build. UI and Go service changes do not change the helper’s code hash. Changes to the helper, Swift toolchain or signing key can require another Keychain approval.
+
+An explicit `HARBOR_SIGN_IDENTITY` overrides the local selection. Development and lab builds do not automatically use the personal key. Without setup, builds remain ad hoc. The personal identity is for local use only. Distribution still requires Developer ID signing and notarization.
 
 ## Verification
 

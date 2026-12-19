@@ -21,5 +21,6 @@ npm run check
 node scripts/check-domain-groups.mjs
 python3 -B -m unittest discover -s ops -p 'test_*.py'
 python3 -B -m unittest discover -s services -p 'test_*.py'
+bash scripts/test-local-signing.sh
 bash scripts/desktop.sh
 "dist/Harbor Dev.app/Contents/MacOS/HarborDev" --smoke-test

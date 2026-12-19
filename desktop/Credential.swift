@@ -13,7 +13,14 @@ struct SudoCredential {
     private let baseLabel = "Harbor Dev · sudo"
   #endif
   var site = false
-  private var service: String { site ? baseService.replacingOccurrences(of: ".sudo.", with: ".site.") : baseService }
+  private var legacyService: String { site ? baseService.replacingOccurrences(of: ".sudo.", with: ".site.") : baseService }
+  private var service: String {
+    #if HARBOR_STABLE_SIGNING
+      return legacyService.replacingOccurrences(of: ".v1", with: ".v2")
+    #else
+      return legacyService
+    #endif
+  }
   private var label: String { site ? "Harbor · " + account : baseLabel }
   let account: String
   var store: SecKeychain? = nil
@@ -33,6 +40,24 @@ struct SudoCredential {
   }
 
   func read(context: LAContext? = nil) throws -> Data? {
+    if let value = try lookup(query, context: context) { return value }
+    guard service != legacyService else { return nil }
+
+    // Old ad hoc ACLs can keep prompting even after a signing identity is pinned.
+    var old = query
+    old[kSecAttrService as String] = legacyService
+    guard var value = try lookup(old, context: context) else { return nil }
+    defer { value.resetBytes(in: 0..<value.count) }
+    try insert(value)
+    guard let verified = try lookup(query, context: context), verified == value else {
+      throw failure(errSecAuthFailed)
+    }
+    old[kSecMatchLimit as String] = kSecMatchLimitOne
+    try remove(old)
+    return verified
+  }
+
+  private func lookup(_ query: [String: Any], context: LAContext?) throws -> Data? {
     var attrs = query
     if let context { attrs[kSecUseAuthenticationContext as String] = context }
     attrs[kSecReturnData as String] = true
@@ -73,21 +98,36 @@ struct SudoCredential {
     return saved
   }
 
-  func save(_ password: Data) throws {
+  private func insert(_ password: Data) throws {
     var attrs = identity
     if let store = store { attrs[kSecUseKeychain as String] = store }
     attrs[kSecAttrLabel as String] = label
     attrs[kSecValueData as String] = password
-    var status = SecItemAdd(attrs as CFDictionary, nil)
-    if site && status == errSecDuplicateItem { return }
-    if status == errSecDuplicateItem {
-      status = SecItemUpdate(
-        query as CFDictionary, [kSecValueData as String: password] as CFDictionary)
-    }
+    let status = SecItemAdd(attrs as CFDictionary, nil)
     guard status == errSecSuccess else { throw failure(status) }
   }
 
+  func save(_ password: Data) throws {
+    do {
+      try insert(password)
+    } catch let error as NSError where error.domain == NSOSStatusErrorDomain && error.code == Int(errSecDuplicateItem) {
+      if site { return }
+      let status = SecItemUpdate(
+        query as CFDictionary, [kSecValueData as String: password] as CFDictionary)
+      guard status == errSecSuccess else { throw failure(status) }
+    }
+  }
+
   func forget() throws {
+    if service != legacyService {
+      var old = query
+      old[kSecAttrService as String] = legacyService
+      try remove(old)
+    }
+    try remove(query)
+  }
+
+  private func remove(_ query: [String: Any]) throws {
     let status = SecItemDelete(query as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else { throw failure(status) }
   }

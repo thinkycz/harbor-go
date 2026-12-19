@@ -104,6 +104,15 @@ func run() error {
 	if err := services.RestoreActivity(app.Context(ctx)); err != nil {
 		return err
 	}
+	if raw := os.Getenv("HARBOR_INITIAL_SCOPES"); os.Getenv("HARBOR_DESKTOP") == "1" && raw != "" {
+		count, err := strconv.Atoi(raw)
+		if err != nil || count < 0 {
+			return errors.New("invalid initial trust count")
+		}
+		if err := initialTrust(app.Context(ctx), os.Stdin, count); err != nil {
+			return err
+		}
+	}
 	if err := actions.Startup(app.Context(ctx)); err != nil {
 		return err
 	}
