@@ -40,7 +40,7 @@ with sqlite3.connect(profile / "harbor.sqlite") as db:
     db.commit()
 op = operations["structuredContent"]["operations"][0]["operationId"]
 connection = dict(name="Lab",host="harbor-lab-password",username="harborprompt",port=22,environment="development")
-configs = dict(plan_preferences_update=dict(username="",folder="html",php="8.4",port="",incidentNotifications=False),
+configs = dict(plan_preferences_update=dict(username="",folder="html",php="8.4",port=""),
     plan_monitoring_update=dict(mode="local",routes={"https://app.test/":302},services=[],workers=[],renewals=[],
                                 schedulers={},diskWarning=85,diskCritical=95,memoryWarning=90,observationEnabled=False),
     plan_resource_change=dict(kind="nginx",action="test",name="app.test"),plan_batch_adoption=[],plan_update_project={})

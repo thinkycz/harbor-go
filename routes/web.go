@@ -59,7 +59,6 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Get("/projects/{project}/script-versions", scriptversions.Index)
 	route.Post("/projects/{project}/script-versions", scriptversions.Store)
 	route.Post("/projects/{project}/deployment-previews", deploymentpreviews.Store)
-	route.Post("/settings/codex", settings.Connect)
 	route.Get("/settings", settings.Show)
 	route.Post("/settings", settings.Store)
 	route.Get("/dashboard", dashboard.Show)

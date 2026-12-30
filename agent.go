@@ -150,36 +150,19 @@ func toolSchemas() []object {
 	}
 	return out
 }
-func agentBridge(dir string) error {
-	key, err := os.ReadFile(filepath.Join(dir, "agent.key"))
-	if err != nil {
-		return errors.New("open Harbor.app before connecting Codex")
-	}
-	conn, err := net.Dial("unix", filepath.Join(dir, "agent.sock"))
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if _, err = fmt.Fprintln(conn, string(key)); err != nil {
-		return err
-	}
-	go func() { io.Copy(conn, os.Stdin); conn.(*net.UnixConn).CloseWrite() }()
-	_, err = io.Copy(os.Stdout, conn)
-	return err
-}
 func agentListener(ctx context.Context, dir string) (func(), error) {
 	key := rand.Text()
 	path := filepath.Join(dir, "agent.sock")
 	keypath := filepath.Join(dir, "agent.key")
 	os.Remove(path)
 	os.Remove(keypath)
-	listener, e := net.Listen("unix", path)
-	if e != nil {
-		return nil, e
+	if err := os.WriteFile(keypath, []byte(key), 0600); err != nil {
+		return nil, err
 	}
-	if e = os.WriteFile(keypath, []byte(key), 0600); e != nil {
-		listener.Close()
-		return nil, e
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		os.Remove(keypath)
+		return nil, err
 	}
 	go func() {
 		for {
@@ -200,7 +183,11 @@ func serveAgent(ctx context.Context, c net.Conn, key string) {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	enc := json.NewEncoder(c)
+	serveMCP(ctx, scan, c, nil)
+}
+
+func serveMCP(ctx context.Context, scan *bufio.Scanner, out io.Writer, forward func([]byte) (json.RawMessage, error)) error {
+	enc := json.NewEncoder(out)
 	for scan.Scan() {
 		var req struct {
 			ID     json.RawMessage
@@ -229,6 +216,17 @@ func serveAgent(ctx context.Context, c net.Conn, key string) {
 		case "tools/list":
 			reply["result"] = object{"tools": toolSchemas()}
 		case "tools/call":
+			if forward != nil {
+				raw, err := forward(scan.Bytes())
+				if err == nil {
+					if err := enc.Encode(raw); err != nil {
+						return err
+					}
+					continue
+				}
+				reply["error"] = object{"code": -32603, "message": err.Error()}
+				break
+			}
 			args, e := parseToolArguments(req.Params.Name, req.Params.Arguments)
 			var res object
 			if e == nil {
@@ -260,10 +258,11 @@ func serveAgent(ctx context.Context, c net.Conn, key string) {
 		default:
 			reply["error"] = object{"code": -32601, "message": "Unsupported method"}
 		}
-		if enc.Encode(reply) != nil {
-			return
+		if err := enc.Encode(reply); err != nil {
+			return err
 		}
 	}
+	return scan.Err()
 }
 func projectInfo(p models.Project) object {
 	return object{"id": p.ID, "serverId": p.ServerID, "name": p.Name, "domain": p.Domain, "kind": p.Kind, "branch": p.Branch, "updatedAt": p.UpdatedAt, "root": p.Root, "current": p.Settings.V["current"]}

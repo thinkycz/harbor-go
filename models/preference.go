@@ -12,15 +12,14 @@ import (
 )
 
 type Preference struct {
-	IncidentNotifications bool      `json:"incidentNotifications"`
-	ID                    int64     `json:"-"`
-	Username              string    `json:"username"`
-	Port                  string    `json:"port"`
-	KeyPath               string    `json:"keyPath"`
-	Folder                string    `json:"folder"`
-	PHP                   string    `json:"php"`
-	CreatedAt             time.Time `json:"-"`
-	UpdatedAt             time.Time `json:"-"`
+	ID        int64     `json:"-"`
+	Username  string    `json:"username"`
+	Port      string    `json:"port"`
+	KeyPath   string    `json:"keyPath"`
+	Folder    string    `json:"folder"`
+	PHP       string    `json:"php"`
+	CreatedAt time.Time `json:"-"`
+	UpdatedAt time.Time `json:"-"`
 }
 
 func Defaults(ctx context.Context) (Preference, error) {

@@ -128,6 +128,9 @@ func run() error {
 			return err
 		}
 		defer stopAgent()
+		if distribution == "production" && !services.Laboratory() {
+			go registerCodex(host)
+		}
 		go nativeInput(host, os.Stdin, cancel)
 	}
 	return app.Serve(ctx, addr)

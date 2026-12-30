@@ -161,7 +161,7 @@ func TestAgentLocalWorkflows(t *testing.T) {
 	b := newFixtureBridge(t, ctx)
 	site := object{"projectId": p.ID}
 	server := object{"serverId": s.ID}
-	b.review("plan_preferences_update", object{"configuration": `{"username":"","folder":"html","php":"8.4","port":"","incidentNotifications":false}`})
+	b.review("plan_preferences_update", object{"configuration": `{"username":"","folder":"html","php":"8.4","port":""}`})
 	if b.call("get_preferences", object{})["preferences"].(map[string]any)["folder"] != "html" {
 		t.Fatal("preferences")
 	}

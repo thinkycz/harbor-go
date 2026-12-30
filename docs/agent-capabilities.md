@@ -1,6 +1,6 @@
 # Harbor agent capabilities
 
-Harbor serves local MCP requests over the private desktop bridge. Restart the rebuilt desktop app and reconnect the client to discover new tools. Use list_capabilities and describe_capability for the running version. Native credential entry, enabling the Codex connection and personal evidence attestations remain under the Mac owner's control.
+Harbor serves local MCP requests over the private desktop bridge. The desktop app registers its tools at startup. The bridge reconnects on each tool call. Use list_capabilities and describe_capability for the running version. Native credential entry and personal evidence attestations remain under the Mac owner's control.
 
 | Workflow | Inspect | Request a change |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ The packaged desktop bridge received all 72 tool calls against an isolated Ubunt
 | Partial | plan_autodeploy | Checkout matching, first-run defaults and prerequisite planning. External provider access and public launch remain separate. |
 | Verified | detect_project, match_project, check_project_compatibility, plan_provision, plan_fix | Local Git bundle, SSH deployment key, two reviewed provisioning stages, HTTPS response, route match and Certbot renewal rehearsal with Pebble inside the guest. |
 | Verified | plan_rebuild | Rewritten migration fixture, missing rehearsal refusal, isolated MySQL switch, old data preservation, paired rollback and two verified snapshots. Uses a minimal PHP command fixture with real MySQL, Git, nginx and Composer. |
-| Human-only | Mac approval, separate administrator approval, Keychain input, Codex connection and personal handover attestations | The bridge cannot authorize its own requests. |
+| Human-only | Mac approval, separate administrator approval, Keychain input and personal handover attestations | The bridge cannot authorize its own requests. |
 
 Run `node scripts/check-ui.mjs` after packaging to compare the screens and MCP views on one isolated profile. Run `bash scripts/acceptance.sh app` and `bash scripts/acceptance.sh codex` on a disposable lab host. The packaged sweep prints tool names and result categories only. Never copy a lab approval responder to the installed application.
 

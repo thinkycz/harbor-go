@@ -47,7 +47,50 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
   var closing = false
   var passed = false
 
+  private func sendNotice(_ title: String) async throws -> String? {
+    let center = UNUserNotificationCenter.current()
+    switch await center.notificationSettings().authorizationStatus {
+    case .notDetermined:
+      guard try await center.requestAuthorization(options: [.provisional, .alert]) else { return nil }
+    case .authorized, .provisional:
+      break
+    default:
+      return nil
+    }
+    let content = UNMutableNotificationContent()
+    content.title = "Harbor"
+    content.body = title
+    let id = UUID().uuidString
+    try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    return id
+  }
+
+  private func checkNotification() async {
+    do {
+      guard let id = try await sendNotice("Test oznámení z Harboru") else {
+        fputs("Notifications are disabled by macOS.\n", stderr)
+        exit(2)
+      }
+      let center = UNUserNotificationCenter.current()
+      for _ in 0..<20 {
+        try await Task.sleep(for: .milliseconds(500))
+        if await center.deliveredNotifications().contains(where: { $0.request.identifier == id }) {
+          print("PASS: Harbor notification delivered to Notification Center")
+          exit(0)
+        }
+      }
+      fputs("Notification accepted but delivery could not be verified.\n", stderr)
+    } catch {
+      fputs("Notification failed: \(error)\n", stderr)
+    }
+    exit(1)
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
+    if CommandLine.arguments.contains("--check-notification") {
+      Task { await checkNotification() }
+      return
+    }
     let bar = NSMenu()
     let appMenu = NSMenu()
     let toggle = appMenu.addItem(
@@ -122,7 +165,7 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
     view.uiDelegate = self
     view.allowsBackForwardNavigationGestures = true
     window.contentView = view
-    if !smoke { showWindow() }
+    if !smoke && !CommandLine.arguments.contains("--background") { showWindow() }
     child.executableURL =
       Bundle.main.url(forResource: "harbor-service", withExtension: nil)
       ?? Bundle.main.url(forResource: "harbor-dev", withExtension: nil)
@@ -415,13 +458,9 @@ final class Harbor: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       }
       if line.hasPrefix("HARBOR_NOTICE "), !smoke, let data=String(line.dropFirst(14)).data(using:.utf8),
         let title=try? JSONDecoder().decode(String.self,from:data) {
-        let center=UNUserNotificationCenter.current()
-        center.requestAuthorization(options:[.alert]) { allowed,_ in
-          guard allowed else {return}
-          let content=UNMutableNotificationContent()
-          content.title="Harbor"
-          content.body=title
-          center.add(UNNotificationRequest(identifier:UUID().uuidString,content:content,trigger:nil))
+        Task {
+          do { _ = try await sendNotice(title) }
+          catch { NSLog("Harbor notification failed: %@", error.localizedDescription) }
         }
         continue
       }
@@ -1013,5 +1052,5 @@ umask(0o077)
 let app = NSApplication.shared
 let delegate = Harbor()
 app.delegate = delegate
-app.setActivationPolicy(delegate.smoke ? .accessory : .regular)
+app.setActivationPolicy(delegate.smoke || CommandLine.arguments.contains("--check-notification") ? .accessory : .regular)
 app.run()

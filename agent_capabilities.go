@@ -102,7 +102,7 @@ func capabilityDescription(name string) string {
 		"plan_batch_adoption":        "configuration is a JSON array string of 1–100 reviewed mappings from discover_websites. Include serverId, root, current, checkedAt, name, kind, domain, repo, branch, links and workflow.",
 		"plan_update_project":        "Use the plan_batch_adoption format with one mapping, updatedAt, previousRoot and trigger.",
 		"plan_resource_change":       "configuration is a JSON string with kind, action, name and optional account, value, revision, confirm, projectId. Read list_admin_actions for supported resource types and actions. Confirm the exact target for changes.",
-		"plan_preferences_update":    "configuration is a JSON string with username, port (string), folder, php and incidentNotifications. Preserve private key selection on the Mac.",
+		"plan_preferences_update":    "configuration is a JSON string with username, port (string), folder and php. Preserve private key selection on the Mac.",
 		"plan_script_update":         "Save a version of the build, migrate and post steps. Saving does not execute them.",
 		"get_deployment_script":      "Retrieve filtered deployment script versions under the server trust policy.",
 		"get_monitoring_config":      "Read local drafts separately from observed expectations. A saved draft is not proof of installation.",

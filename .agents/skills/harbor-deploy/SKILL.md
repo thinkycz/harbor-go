@@ -5,7 +5,7 @@ description: Use the local Harbor integration when the owner asks Codex to deplo
 
 # Harbor deployments
 
-Use Harbor's local MCP tools. Harbor.app must be running. If the tools are absent, check Settings → Connect Codex in Harbor and reconnect Codex. Do not fetch passwords, open private application storage, read server environment files or use a shell to bypass approval.
+Use Harbor's local MCP tools. Harbor.app registers its tools automatically and starts in the background when called. If the tools are absent on first use, open Harbor once and restart Codex only if needed. Resume the same thread. Do not fetch passwords, open private application storage, read server environment files or use a shell to bypass approval.
 
 ## Default deployment workflow
 

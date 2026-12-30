@@ -333,11 +333,9 @@ func scan(ctx context.Context, s models.Server, op *models.Operation) error {
 		}
 		return nil
 	})
-	if err == nil && len(notices) > 0 {
-		if prefs, e := models.Defaults(ctx); e == nil && prefs.IncidentNotifications {
-			for _, message := range notices {
-				services.Notify(s.Name + " · " + message)
-			}
+	if err == nil {
+		for _, message := range notices {
+			services.Notify(s.Name + " · " + message)
 		}
 	}
 	return err

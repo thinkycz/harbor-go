@@ -17,7 +17,8 @@ import (
 
 func TestSettingsPersist(t *testing.T) {
 	c := tests.New(t)
-	c.Get("/settings").AssertInertia("Settings").AssertProp("defaults.php", "8.4")
+	c.Get("/settings").AssertInertia("Settings").AssertProp("defaults.php", "8.4").AssertPropMissing("defaults.incidentNotifications")
+	c.PostJSON("/settings/codex", map[string]string{}).AssertStatus(404)
 	c.PostJSON("/settings", map[string]string{"folder": "../", "php": "8.5"}).AssertStatus(422)
 	c.PostJSON("/settings", map[string]string{"folder": "site", "php": "8.5", "port": "2200", "username": "fixture"}).AssertRedirect("/settings")
 	c.Get("/servers").AssertInertia("Servers").AssertProp("defaults.folder", "site").AssertProp("defaults.port", "2200")

@@ -1,5 +1,3 @@
-import { useState } from 'react';
-import { postLocal } from '../components/Manage';
 import { useDefaults } from '../useDefaults';
 import { useForm } from '@inertiajs/react';
 import Shell from '../layouts/Shell';
@@ -7,7 +5,7 @@ import { Panel } from '../components/Resources';
 
 export default function Settings() {
     const form = useForm({ ...useDefaults() });
-    function field(key: Exclude<keyof typeof form.data, 'incidentNotifications'>, label: string, placeholder = '') {
+    function field(key: keyof typeof form.data, label: string, placeholder = '') {
         return (
             <label>
                 {label}
@@ -21,7 +19,6 @@ export default function Settings() {
     }
     return (
         <Shell title="Settings">
-            <ConnectCodex />
             <form
                 className="max-w-3xl space-y-5"
                 onSubmit={(e) => {
@@ -29,16 +26,6 @@ export default function Settings() {
                     form.post('/settings');
                 }}
             >
-                <Panel title="Notifications">
-                    <label className="flex items-center gap-3 p-5">
-                        <input
-                            type="checkbox"
-                            checked={form.data.incidentNotifications}
-                            onChange={(e) => form.setData('incidentNotifications', e.target.checked)}
-                        />
-                        Notify me on this Mac when a scan finds a new critical incident or confirms recovery.
-                    </label>
-                </Panel>
                 <Panel title="New SSH connections">
                     <div className="grid gap-4 p-5 sm:grid-cols-2">
                         {field('username', 'User', 'SSH config or local user')}
@@ -70,38 +57,5 @@ export default function Settings() {
                 </button>
             </form>
         </Shell>
-    );
-}
-
-function ConnectCodex() {
-    const [message, setMessage] = useState('');
-    return (
-        <Panel title="Codex">
-            <div className="space-y-3 p-5">
-                <p>
-                    Use Harbor from your local Codex projects. Trusted servers allow automatic root commands,
-                    destructive changes and filtered output sharing while this Mac is unlocked. Other servers ask for
-                    approval.
-                </p>
-                <button
-                    type="button"
-                    className="cta"
-                    onClick={async () => {
-                        try {
-                            setMessage('Checking connection…');
-                            await postLocal('/settings/codex', {});
-                            setMessage('Connected. Start a new Codex session with Harbor open.');
-                        } catch {
-                            setMessage(
-                                'Connection not confirmed. Open the installed Harbor app and check the local Codex installation.',
-                            );
-                        }
-                    }}
-                >
-                    Connect Codex
-                </button>
-                <p role="status">{message}</p>
-            </div>
-        </Panel>
     );
 }
